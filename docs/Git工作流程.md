@@ -19,7 +19,7 @@
 
 - 分支名用小写英文 kebab-case，可带序号：`feat/editor-tabs`、`fix/lsp-crash-42`
 - 短分支合并前先 rebase 到最新 `main`，解决冲突后再合并
-- `main`、`release/*` 禁止 force push；标签推送后禁止移动或重打
+- `main` 由仓库保护规则强制禁止 force push 与删除；`release/*` 的同等限制属于团队约定，仓库层面未配置规则；标签推送后禁止移动或重打
 - 所有改动通过 Pull Request（个人仓库可自审）：描述写清变更内容与验证方式，PR 标题沿用提交规范
 - 仓库接入 CI 前，合并前在本地完成 `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`
 
@@ -57,7 +57,7 @@ docs: 补充 Git 工作流程
 | `v0.1.0` | 阶段 0 完成：工程骨架与关键验证 |
 | `v0.2.0` 起 | 阶段 1 各模块阶段性交付，按里程碑递增 MINOR |
 | `v1.0.0` | 阶段 1 完成：本地完整闭环，满足产品定义的成功标准 |
-| `v1.x.0` | 阶段 2：远端工作区、知识库与增强 |
+| `v1.x.0` | 阶段 2：远端工作区与知识库；阶段 3：增强 |
 | `vX.Y.Z+1` | hotfix，仅递增 PATCH |
 
 ## Release 流程
@@ -91,6 +91,6 @@ docs: 补充 Git 工作流程
 - `main` 保护分支（对管理员同样生效）：禁止 force push 与删除；要求通过 PR 合并（0 个必需审批，可自审自合）；要求线性历史
 - 合并方式仅允许 Squash；PR 合并后自动删除源分支；禁用 Rebase merge 与 Merge commit
 - Squash 提交标题取 PR 标题，正文取提交信息（PR 标题与提交规范一致）
-- Topics：`code-editor`、`rust`、`windows`、`gpui`、`ide`
+- Topics：`code-editor`、`rust`、`windows`、`gpui`、`ide`、`java`
 - Releases 附件统一 MSI + `SHA256SUMS.txt`，`openstark-agent` 随安装包内置
 - 接入 CI 后开启合并前检查通过要求

@@ -17,6 +17,7 @@
 - 仅 Windows 桌面；不做跨平台兼容
 - 不做扩展 / 插件机制；所有能力内置
 - 不做调试器（DAP）、AI 助手、主题市场、Jupyter 笔记本
+- 不内置 JDK、Node 等语言运行时与语言服务器，从本机环境探测
 - 配置与临时数据只写安装目录 `data/`，禁止写 `%APPDATA%` 与系统临时目录
 - UI 技术栈固定为 gpui + gpui-component；文本模型先 ropey 封装在 TextBuffer trait 后
 - 所有耗时操作异步执行，不阻塞 UI 线程

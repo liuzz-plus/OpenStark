@@ -34,7 +34,7 @@
 ### LSP
 
 - [ ] LSP 客户端（lsp-types + JSON-RPC 传输）
-- [ ] 适配语言服务器：jdtls、typescript-language-server、HTML/CSS、JSON
+- [ ] 适配语言服务器：jdtls、typescript-language-server、HTML/CSS、JSON（探测本机环境，不内置运行时）
 - [ ] 补全、悬停、跳转定义、查找引用、诊断、格式化、重命名、代码操作
 
 ### 终端
@@ -52,7 +52,7 @@
 ### 预览
 
 - [ ] WebView2 子窗口宿主与三级降级（Edge/Chrome 窗口 → gpui 原生渲染）
-- [ ] Markdown 预览、HTML 预览、图片查看
+- [ ] Markdown 预览（markdown-it + KaTeX + Mermaid + 双向滚动同步）、HTML 预览、图片查看
 
 ### 外壳
 
@@ -70,7 +70,7 @@
 - [ ] 知识库：data/knowledge/ 笔记浏览、新建/重命名/删除、双链与反向链接、标签筛选、全文搜索
 - [ ] 知识库卸载备份提示入口
 
-## 阶段 2：增强
+## 阶段 3：增强
 
 - [ ] 分屏、大纲/符号面板、面包屑、标签拖拽排序
 - [ ] 任务运行器（Maven/Gradle/npm）与运行配置
