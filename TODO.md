@@ -4,12 +4,12 @@
 
 ## 阶段 0：工程骨架与关键验证
 
-- [ ] 初始化 Cargo workspace 与基础模块划分（app、ui、editor-core、lsp、terminal、git、search、preview、agent）
-- [ ] gpui 窗口与 DX11 渲染跑通
+- [x] 初始化 Cargo workspace 与基础模块划分（app、ui、editor-core、lsp、terminal、git、search、preview、agent）
+- [x] gpui 窗口与 DX11 渲染跑通
 - [ ] 大文件滚动与 IME 输入验证
 - [ ] WebView2 嵌入 gpui 窗口验证（句柄获取、子窗口层级、焦点转发、DPI 缩放、窗口缩放同步）
 - [ ] 终端渲染验证（alacritty_terminal + portable-pty）
-- [ ] WiX MSI 安装包骨架：bin/ 与 data/ 分离、MajorUpgrade、卸载保留 data 与备份提示
+- [x] WiX MSI 安装包骨架：bin/ 与 data/ 分离、MajorUpgrade、卸载保留 data 与备份提示
 
 ## 阶段 1：本地完整闭环
 

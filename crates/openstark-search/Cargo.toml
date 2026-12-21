@@ -1,0 +1,16 @@
+[package]
+name = "openstark-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

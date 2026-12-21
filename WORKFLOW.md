@@ -42,8 +42,9 @@
 
 ## 文档
 
-- `docs/` 存放产品与技术文档（中文文件名）
+- `docs/` 存放产品与技术文档（中文文件名）；`docs/开发环境.md` 记录工具链、首次初始化与数据目录约定
 - 根目录 `README.md`（入口）、`TODO.md`（任务状态）、`WORKFLOW.md`（本文件）、`CHANGELOG.md`（版本变更）、`AGENTS.md`（AI 协作约束）
+- 工程文件：`Cargo.toml`（workspace）、`crates/`（各模块 crate）、`installer/OpenStark.wxs`（MSI 定义）、`scripts/build-msi.ps1`（打包脚本）、`rust-toolchain.toml`（固定 Rust 版本）、`.config/dotnet-tools.json`（固定 WiX 版本）
 - `docs/Git工作流程.md` 为分支、提交、标签与 Release 的详细规则
 - 写文档只保留终态结论
 - 任务状态变化时同步更新 `TODO.md`
