@@ -43,6 +43,7 @@
 ## 文档
 
 - `docs/` 存放产品与技术文档（中文文件名）
-- 根目录 `README.md`（入口）、`TODO.md`（任务状态）、`WORKFLOW.md`（本文件）、`AGENTS.md`（AI 协作约束）
+- 根目录 `README.md`（入口）、`TODO.md`（任务状态）、`WORKFLOW.md`（本文件）、`CHANGELOG.md`（版本变更）、`AGENTS.md`（AI 协作约束）
+- `docs/Git工作流程.md` 为分支、提交、标签与 Release 的详细规则
 - 写文档只保留终态结论
 - 任务状态变化时同步更新 `TODO.md`
