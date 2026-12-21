@@ -1,0 +1,13 @@
+[package]
+name = "openstark-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "openstark-agent"
+path = "src/main.rs"
+
+[lints]
+workspace = true

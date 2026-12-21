@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/openstark-app",
+  "crates/openstark-ui",
+  "crates/openstark-editor-core",
+  "crates/openstark-lsp",
+  "crates/openstark-terminal",
+  "crates/openstark-git",
+  "crates/openstark-search",
+  "crates/openstark-preview",
+  "crates/openstark-agent",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/liuzz-plus/OpenStark"
+
+[workspace.dependencies]
+openstark-ui = { path = "crates/openstark-ui" }
+
+# GUI：锁定 gpui 0.3 与 gpui-component 1.1（Windows 使用 DX11 后端）
+gpui = "=0.3.0"
+gpui-component = "=1.1.0"
+gpui-kit-assets = "=1.1.0"
+gpui_platform = "=0.3.0"
+
+# 基础
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# 编辑器核心
+ropey = "1.6"
+
+# 语言智能 / 搜索 / 终端 / Git
+lsp-types = "0.97"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+alacritty_terminal = "0.26"
+portable-pty = "0.9"
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
+
+# 预览与系统
+webview2-com = "0.39"
+windows = "0.62"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+# 依赖按优化编译，保证 gpui 界面在调试构建下仍可交互
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

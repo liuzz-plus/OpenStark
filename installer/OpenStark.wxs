@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?define ProductVersion = "0.1.0" ?>
+  <?define UpgradeCode = "70D2BB3F-F591-4FC3-9123-153B9A6F9FA2" ?>
+
+  <Package
+    Name="OpenStark"
+    Manufacturer="OpenStark"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="$(var.UpgradeCode)"
+    Scope="perUser"
+    Compressed="yes"
+    Language="2052"
+    Codepage="65001">
+
+    <SummaryInformation Description="OpenStark 代码编辑器" />
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="已安装更高版本的 OpenStark，请先在“应用和功能”中卸载。" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- 按用户安装到可写的 %LOCALAPPDATA%\OpenStark -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="OpenStark">
+        <Directory Id="BINFOLDER" Name="bin">
+          <Component Id="MainExecutable" Guid="*">
+            <File Id="OpenStarkExe" Source="$(var.BinaryDir)\OpenStark.exe" KeyPath="yes" />
+          </Component>
+          <Component Id="AgentsComponent" Guid="*">
+            <File Id="OpenStarkAgent" Source="$(var.AgentDir)\openstark-agent" Name="openstark-agent" KeyPath="yes" />
+          </Component>
+        </Directory>
+        <!-- data/ 不声明为组件：升级只替换 bin/，data/ 由应用自管理，卸载后保留 -->
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="OpenStark" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="AgentsComponent" />
+    </Feature>
+
+    <!-- 卸载时提示备份 data/knowledge，并由用户决定是否删除 data -->
+    <CustomAction
+      Id="UninstallBackupPrompt"
+      FileRef="OpenStarkExe"
+      ExeCommand="--uninstall-prompt &quot;[INSTALLFOLDER]&quot;"
+      Execute="deferred"
+      Impersonate="yes"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="UninstallBackupPrompt" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UILevel&gt;=3" />
+    </InstallExecuteSequence>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+  </Package>
+</Wix>

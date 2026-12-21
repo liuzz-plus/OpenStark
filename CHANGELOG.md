@@ -8,3 +8,7 @@
 
 - 项目文档、技术栈选型、产品定义与开发规范
 - Git 工作流程与变更日志
+- Cargo workspace 与基础 crate 骨架（app、ui、editor-core、lsp、terminal、git、search、preview、agent）
+- gpui 0.3 + gpui-component 1.1 窗口外壳：沉浸式无标题栏、左侧工具栏、侧栏、标签栏、状态栏
+- WiX 6 MSI 安装包骨架：bin/data 分离、MajorUpgrade、卸载时提示备份并询问是否删除 data
+- 开发环境文档与 MSI 构建脚本
