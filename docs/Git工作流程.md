@@ -1,0 +1,93 @@
+# Git 工作流程
+
+## 分支模型
+
+单人开发 + AI 辅助，采用主线 + 短生命周期分支，不设长期 `develop`。
+
+| 分支 | 来源 | 合并到 | 合并方式 | 用途 | 生命周期 |
+|---|---|---|---|---|---|
+| `main` | — | — | — | 唯一长期分支，始终可构建、可发布；禁止直接推送、force push、删除 | 长期 |
+| `feat/<主题>` | `main` | `main` | Squash | 新功能 | 合并后删除 |
+| `fix/<主题>` | `main` | `main` | Squash | 缺陷修复 | 合并后删除 |
+| `docs/<主题>` | `main` | `main` | Squash | 文档 | 合并后删除 |
+| `refactor/<主题>` `perf/<主题>` `chore/<主题>` | `main` | `main` | Squash | 重构 / 性能 / 杂务 | 合并后删除 |
+| `spike/<主题>` | `main` | `main` | Squash，或记录结论后直接删除 | 限时技术验证（阶段 0 使用） | 合并或废弃后删除 |
+| `release/<版本>` | `main` | `main` | Merge commit（`--no-ff`） | 发布稳定期：版本号提升、安装包验证，只接受修复 | 发布后删除 |
+| `hotfix/<版本>` | 对应发布 tag | `main` | Merge commit（`--no-ff`） | 已发布版本的紧急修复 | 发布后删除 |
+
+约定：
+
+- 分支名用小写英文 kebab-case，可带序号：`feat/editor-tabs`、`fix/lsp-crash-42`
+- 短分支合并前先 rebase 到最新 `main`，解决冲突后再合并
+- `main`、`release/*` 禁止 force push；标签推送后禁止移动或重打
+- 所有改动通过 Pull Request（个人仓库可自审）：描述写清变更内容与验证方式，PR 标题沿用提交规范
+- 仓库接入 CI 前，合并前在本地完成 `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`
+
+## 提交规范
+
+格式：`<type>(<scope>): <摘要>`
+
+- `type`：`feat`（新功能）、`fix`（修复）、`docs`（文档）、`refactor`（重构）、`perf`（性能）、`test`（测试）、`build`（构建/依赖/打包）、`chore`（杂务）
+- `scope`：模块名，如 `editor`、`ui`、`lsp`、`terminal`、`git`、`search`、`preview`、`agent`、`installer`、`docs`；跨模块可省略
+- 摘要：中文祈使句，不加句号
+- 正文：解释为什么改、影响范围；标题说不清时补充，每行不超过 72 字符
+- 破坏性变更：正文后另起一段 `BREAKING CHANGE: <说明>`
+- 一个提交只做一件事；不提交 `target/`、`data/`、`dist/`、安装包产物
+
+示例：
+
+```text
+feat(editor): 实现多标签与未保存提示
+fix(lsp): 修复 rust-analyzer 进程退出后未重启的问题
+docs: 补充 Git 工作流程
+```
+
+## 标签
+
+- 使用 annotated tag：`v<MAJOR>.<MINOR>.<PATCH>`，版本号遵循 SemVer
+- 预发布：`v0.2.0-alpha.1`、`v0.2.0-beta.1`、`v0.2.0-rc.1`
+- 只在 `main` 上打标签（`release/`、`hotfix/` 先合并回 `main`）
+- 标签说明写一行版本主题，详情放 `CHANGELOG.md`
+- 推送：`git push origin v0.1.0`
+
+版本与阶段对应：
+
+| 版本 | 里程碑 |
+|---|---|
+| `v0.1.0` | 阶段 0 完成：工程骨架与关键验证 |
+| `v0.2.0` 起 | 阶段 1 各模块阶段性交付，按里程碑递增 MINOR |
+| `v1.0.0` | 阶段 1 完成：本地完整闭环，满足产品定义的成功标准 |
+| `v1.x.0` | 阶段 2：远端工作区、知识库与增强 |
+| `vX.Y.Z+1` | hotfix，仅递增 PATCH |
+
+## Release 流程
+
+1. 从 `main` 创建 `release/<版本>` 分支
+2. 更新 `CHANGELOG.md`：将本次内容从 `Unreleased` 移到对应版本标题并写日期
+3. 核对 `TODO.md`：本次完成的阶段项勾选
+4. 同步版本号：workspace `Cargo.toml`、安装包 `ProductVersion`、`openstark-agent` 版本（与本地同版本）
+5. 本地验证：`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`、`cargo build --release`、生成 MSI
+6. 在干净机器验证：全新安装、旧版升级（`data/` 保留）、卸载（默认保留 data 并有知识库备份提示）
+7. 通过 PR 将 `release/<版本>` 合并到 `main`（merge commit）
+8. 在 `main` 合并提交上创建 annotated tag 并推送
+9. 创建 GitHub Release：标题 `vX.Y.Z`，正文取自 `CHANGELOG.md` 对应版本，附件为 `OpenStark-<版本>-x64.msi` 与 `SHA256SUMS.txt`；预发布勾选 Pre-release
+10. 删除 `release/<版本>` 分支
+
+## Hotfix 流程
+
+1. 从对应版本 tag 创建 `hotfix/<版本>`，仅包含最小修复
+2. 按 Release 流程第 2–6 步更新 `CHANGELOG.md`、递增 PATCH、验证安装包
+3. 合并回 `main`（merge commit），在合并提交上打新 tag 并发布 GitHub Release
+4. 删除 `hotfix/<版本>` 分支
+
+## 回滚策略
+
+- 已发布的 tag 与 GitHub Release 不删除、不重写
+- 发布版本存在严重问题时，发新 PATCH（hotfix），并在 GitHub Release 说明问题与建议版本
+- 用户侧回滚：安装目录 `data/rollback/<version>/` 保留的上一版二进制
+
+## GitHub 仓库设置
+
+- `main` 设为保护分支：禁止 force push 与删除；开启线性历史（接入 CI 后要求检查通过）
+- 合并 PR 后删除源分支
+- Releases 附件统一 MSI + `SHA256SUMS.txt`，`openstark-agent` 随安装包内置

@@ -9,8 +9,9 @@
 
 ## 分支与提交
 
-- `main` 保持可构建、可运行
-- 功能与修复使用短分支：`feat/<主题>`、`fix/<主题>`、`docs/<主题>`
+详细规则见 [Git 工作流程](docs/Git工作流程.md)。
+
+- `main` 保持可构建、可运行；功能与修复使用短分支（`feat/<主题>`、`fix/<主题>`、`docs/<主题>`、`spike/<主题>` 等），squash 合并
 - 提交信息格式：`<type>(<scope>): <一句话>`，type 取 `feat` / `fix` / `docs` / `refactor` / `perf` / `test` / `build` / `chore`
 - 仅在明确要求时执行 commit / push
 
@@ -31,7 +32,10 @@
 
 ## 版本与发布
 
-- 版本号遵循 SemVer：`MAJOR.MINOR.PATCH`
+详细流程见 [Git 工作流程](docs/Git工作流程.md)。
+
+- 版本号遵循 SemVer：`MAJOR.MINOR.PATCH`，标签格式 `vX.Y.Z`（annotated tag）
+- 发布走 `release/<版本>` 分支与 GitHub Release，变更写入 `CHANGELOG.md`
 - MSI 升级使用同一 UpgradeCode + 递增 ProductVersion，只替换 `bin/`，不触碰 `data/`
 - 发布前：构建 release、生成 MSI、在干净机器上验证安装/升级/卸载与 data 保留
 - 远端 openstark-agent 与本地应用同版本发布，连接时校验版本并自动更新

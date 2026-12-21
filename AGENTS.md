@@ -8,8 +8,9 @@
 
 - `docs/产品定义.md` — 功能边界与非目标
 - `docs/技术栈选型.md` — 技术栈与性能要求
+- `docs/Git工作流程.md` — 分支模型、提交规范、标签与 Release 流程
 - `TODO.md` — 当前阶段任务
-- `WORKFLOW.md` — 提交与编码约定
+- `WORKFLOW.md` — 编码与测试约定
 
 ## 项目约束
 
