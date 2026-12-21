@@ -12,8 +12,8 @@
 | `docs/<主题>` | `main` | `main` | Squash | 文档 | 合并后删除 |
 | `refactor/<主题>` `perf/<主题>` `chore/<主题>` | `main` | `main` | Squash | 重构 / 性能 / 杂务 | 合并后删除 |
 | `spike/<主题>` | `main` | `main` | Squash，或记录结论后直接删除 | 限时技术验证（阶段 0 使用） | 合并或废弃后删除 |
-| `release/<版本>` | `main` | `main` | Merge commit（`--no-ff`） | 发布稳定期：版本号提升、安装包验证，只接受修复 | 发布后删除 |
-| `hotfix/<版本>` | 对应发布 tag | `main` | Merge commit（`--no-ff`） | 已发布版本的紧急修复 | 发布后删除 |
+| `release/<版本>` | `main` | `main` | Squash | 发布稳定期：版本号提升、安装包验证，只接受修复 | 发布后删除 |
+| `hotfix/<版本>` | 对应发布 tag | `main` | Squash | 已发布版本的紧急修复 | 发布后删除 |
 
 约定：
 
@@ -68,7 +68,7 @@ docs: 补充 Git 工作流程
 4. 同步版本号：workspace `Cargo.toml`、安装包 `ProductVersion`、`openstark-agent` 版本（与本地同版本）
 5. 本地验证：`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`、`cargo build --release`、生成 MSI
 6. 在干净机器验证：全新安装、旧版升级（`data/` 保留）、卸载（默认保留 data 并有知识库备份提示）
-7. 通过 PR 将 `release/<版本>` 合并到 `main`（merge commit）
+7. 通过 PR 将 `release/<版本>` 以 Squash 方式合并到 `main`
 8. 在 `main` 合并提交上创建 annotated tag 并推送
 9. 创建 GitHub Release：标题 `vX.Y.Z`，正文取自 `CHANGELOG.md` 对应版本，附件为 `OpenStark-<版本>-x64.msi` 与 `SHA256SUMS.txt`；预发布勾选 Pre-release
 10. 删除 `release/<版本>` 分支
@@ -77,7 +77,7 @@ docs: 补充 Git 工作流程
 
 1. 从对应版本 tag 创建 `hotfix/<版本>`，仅包含最小修复
 2. 按 Release 流程第 2–6 步更新 `CHANGELOG.md`、递增 PATCH、验证安装包
-3. 合并回 `main`（merge commit），在合并提交上打新 tag 并发布 GitHub Release
+3. 通过 PR 以 Squash 方式合并回 `main`，在 `main` 上打新 tag 并发布 GitHub Release
 4. 删除 `hotfix/<版本>` 分支
 
 ## 回滚策略
@@ -88,6 +88,9 @@ docs: 补充 Git 工作流程
 
 ## GitHub 仓库设置
 
-- `main` 设为保护分支：禁止 force push 与删除；开启线性历史（接入 CI 后要求检查通过）
-- 合并 PR 后删除源分支
+- `main` 保护分支（对管理员同样生效）：禁止 force push 与删除；要求通过 PR 合并（0 个必需审批，可自审自合）；要求线性历史
+- 合并方式仅允许 Squash；PR 合并后自动删除源分支；禁用 Rebase merge 与 Merge commit
+- Squash 提交标题取 PR 标题，正文取提交信息（PR 标题与提交规范一致）
+- Topics：`code-editor`、`rust`、`windows`、`gpui`、`ide`
 - Releases 附件统一 MSI + `SHA256SUMS.txt`，`openstark-agent` 随安装包内置
+- 接入 CI 后开启合并前检查通过要求
