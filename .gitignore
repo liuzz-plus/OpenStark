@@ -1,0 +1,9 @@
+/target/
+/data/
+/dist/
+*.pdb
+*.msi
+*.wixpdb
+.idea/
+.vscode/
+.DS_Store
