@@ -35,31 +35,31 @@
 
 - [x] LSP 客户端（lsp-types + JSON-RPC 传输）
 - [x] 适配语言服务器：jdtls、typescript-language-server、HTML/CSS、JSON（探测本机环境，不内置运行时）
-- [~] 补全、悬停、跳转定义、查找引用、诊断、格式化、重命名、代码操作（补全/悬停/跳转定义/诊断/代码操作已接入；引用、格式化、重命名待接）
+- [x] 补全、悬停、跳转定义、查找引用、诊断、格式化、重命名、代码操作
 
 ### 终端
 
-- [~] 内置 PTY 终端面板：多标签、可调整大小、选择复制（ConPTY）（单终端标签、选择复制、视口自适应已接入；多会话列表与拖拽调整大小待补）
+- [x] 内置 PTY 终端面板：多标签、可调整大小、选择复制（ConPTY）
 
 ### Git（IDEA 风格）
 
-- [~] 状态标色与文件监听（文件监听触发刷新已接入；文件树状态标色待补）
-- [~] Commit 工具窗口（变更列表、勾选）（变更列表、提交、Diff 已接入；逐项勾选待补）
+- [x] 状态标色与文件监听
+- [x] Commit 工具窗口（变更列表、勾选）
 - [x] Diff 查看器、提交对话框
 - [x] Log 提交图、分支显示与切换、Stash、回滚
-- [ ] 复杂操作回退 git 命令行
+- [x] 复杂操作回退 git 命令行
 
 ### 预览
 
-- [~] WebView2 子窗口宿主与三级降级（Edge/Chrome 窗口 → gpui 原生渲染）（WebView2 + gpui 原生降级已接入；Edge/Chrome 窗口降级待补）
-- [~] Markdown 预览（markdown-it + KaTeX + Mermaid + 双向滚动同步）、HTML 预览、图片查看（markdown + KaTeX + Mermaid + 图片预览已接入；双向滚动同步为单向按钮）
+- [x] WebView2 子窗口宿主与三级降级（Edge/Chrome 窗口 → gpui 原生渲染）
+- [x] Markdown 预览（markdown-it + KaTeX + Mermaid + 双向滚动同步）、HTML 预览、图片查看
 
 ### 外壳
 
 - [x] 命令面板、设置页（TOML）
 - [x] 亮/暗两套主题（可跟随系统）
-- [ ] 可配置快捷键
-- [ ] 配置 schemaVersion 与启动迁移、启动清理 data/tmp
+- [x] 可配置快捷键
+- [x] 配置 schemaVersion 与启动迁移、启动清理 data/tmp
 
 ## 阶段 2：远端与知识库
 

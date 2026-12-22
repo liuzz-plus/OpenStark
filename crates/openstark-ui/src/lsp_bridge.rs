@@ -592,6 +592,123 @@ pub fn diagnostics_for_state(
     });
 }
 
+/// 把 `file://` URI 还原为本地路径（Windows 路径去掉前导斜杠）。
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let decoded = percent_decode(rest);
+    let path = if cfg!(target_os = "windows") {
+        let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
+        trimmed.to_owned()
+    } else {
+        decoded
+    };
+    Some(PathBuf::from(path))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 解析 `textDocument/references` 或 `definition` 响应中的 Location 列表。
+pub fn parse_locations(value: &serde_json::Value) -> Vec<Location> {
+    if value.is_null() {
+        return Vec::new();
+    }
+    if let Ok(locations) = serde_json::from_value::<Vec<Location>>(value.clone()) {
+        return locations;
+    }
+    if let Ok(location) = serde_json::from_value::<Location>(value.clone()) {
+        return vec![location];
+    }
+    Vec::new()
+}
+
+/// 解析 `textDocument/formatting` / `rename` 响应中的 TextEdit 列表。
+pub fn parse_text_edits(value: &serde_json::Value) -> Vec<lsp_types::TextEdit> {
+    if value.is_null() {
+        return Vec::new();
+    }
+    if let Ok(edits) = serde_json::from_value::<Vec<lsp_types::TextEdit>>(value.clone()) {
+        return edits;
+    }
+    Vec::new()
+}
+
+/// 把 TextEdit 列表应用到文本文本（从后往前替换，按 UTF-16 转换后的字节范围）。
+pub fn apply_edits_to_text(text: &str, edits: &[lsp_types::TextEdit]) -> String {
+    let rope = Rope::from(text);
+    let mut ranges: Vec<(std::ops::Range<usize>, String)> = edits
+        .iter()
+        .map(|edit| {
+            let range = lsp_range_to_offsets(&rope, edit.range);
+            (range, edit.new_text.clone())
+        })
+        .collect();
+    ranges.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut out = text.to_owned();
+    for (range, new_text) in ranges {
+        let start = range.start.min(out.len());
+        let end = range.end.min(out.len()).max(start);
+        if out.is_char_boundary(start) && out.is_char_boundary(end) {
+            out.replace_range(start..end, &new_text);
+        }
+    }
+    out
+}
+
+/// 取得某语言的 LSP `(Client, 就绪通道, URI)`，用于发引用/格式化/重命名请求。
+pub fn session_for_language(
+    manager: &LspManager,
+    language: LanguageKind,
+    path: &Path,
+) -> Option<(LspClient, async_channel::Receiver<()>, String)> {
+    let kind = language_to_server(language)?;
+    let (client, ready) = server_handle(manager, kind)?;
+    Some((client, ready, path_to_uri(path)))
+}
+
+/// 在后台任务中向 LSP 发请求并等待结果。
+pub fn request_async(
+    client: LspClient,
+    ready: async_channel::Receiver<()>,
+    method: &str,
+    params: serde_json::Value,
+) -> impl std::future::Future<Output = Result<serde_json::Value>> + 'static {
+    let method = method.to_owned();
+    async move {
+        let _ = ready.recv().await;
+        let rx = client.request(&method, params)?;
+        let value = rx.recv().await.map_err(|_| anyhow!("LSP 连接已关闭"))?;
+        if let Some(error) = value.get("error")
+            && !error.is_null()
+        {
+            anyhow::bail!("LSP 错误: {error}");
+        }
+        Ok(value
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{lsp_position_to_offset, offset_to_lsp_position};
@@ -617,5 +734,53 @@ mod tests {
             Position::new(1, 4)
         );
         let _ = text.lines_len();
+    }
+
+    #[test]
+    fn uri_to_path_round_trips_windows_path() {
+        let uri = openstark_lsp::path_to_uri(std::path::Path::new("C:/Work/项目/a.java"));
+        let path = super::uri_to_path(&uri).expect("可还原路径");
+        assert!(path.to_string_lossy().contains("项目"));
+        assert!(path.to_string_lossy().ends_with("a.java"));
+    }
+
+    #[test]
+    fn parse_locations_accepts_single_and_array() {
+        let one = serde_json::json!({
+            "uri": "file:///a.java",
+            "range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 5}}
+        });
+        assert_eq!(super::parse_locations(&one).len(), 1);
+        let many = serde_json::json!([one, one]);
+        assert_eq!(super::parse_locations(&many).len(), 2);
+        assert!(super::parse_locations(&serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn apply_edits_to_text_applies_in_reverse_order() {
+        let edits = vec![
+            lsp_types::TextEdit {
+                range: lsp_types::Range::new(
+                    lsp_types::Position::new(0, 0),
+                    lsp_types::Position::new(0, 3),
+                ),
+                new_text: "Out".into(),
+            },
+            lsp_types::TextEdit {
+                range: lsp_types::Range::new(
+                    lsp_types::Position::new(1, 0),
+                    lsp_types::Position::new(1, 1),
+                ),
+                new_text: "IN".into(),
+            },
+        ];
+        assert_eq!(
+            super::apply_edits_to_text(
+                "old
+a", &edits
+            ),
+            "Out
+IN"
+        );
     }
 }

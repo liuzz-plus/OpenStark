@@ -21,8 +21,9 @@ use openstark_preview::markdown::{self, PreviewKind};
 use openstark_search::{CancelFlag, SearchHit, SearchOptions};
 
 use crate::actions::{
-    CloseTab, CommandPalette, GitCommitWindow, NewFile, NewTerminal, NextTab, OpenFolder,
-    OpenSettings, PrevTab, QuickOpen, SaveFile, ToggleFocusMode, ToggleSidebar,
+    CloseTab, CommandPalette, FindReferences, FormatDocument, GitCommitWindow, NewFile,
+    NewTerminal, NextTab, OpenFolder, OpenSettings, PrevTab, QuickOpen, RenameSymbol, SaveFile,
+    ToggleFocusMode, ToggleSidebar,
 };
 use crate::lsp_bridge::{self, LspManager};
 use crate::preview::PreviewView;
@@ -94,10 +95,12 @@ pub enum TabContent {
         /// 图片预览的缩放倍数。
         zoom: f32,
     },
-    /// 内置终端。
+    /// 内置终端（左侧会话列表 + 右侧终端内容区，可拖拽调整列表宽度）。
     Terminal {
-        /// 终端视图。
-        view: Entity<TerminalView>,
+        /// 会话列表。
+        sessions: Vec<Entity<TerminalView>>,
+        /// 当前激活的会话下标。
+        active: usize,
     },
     /// 应用内设置页。
     Settings,
@@ -183,6 +186,10 @@ pub struct GitCommitState {
     message: SharedString,
     diff: Option<openstark_git::FileDiff>,
     changes: Vec<openstark_git::Change>,
+    /// 勾选待提交的文件（相对路径）。
+    checked: std::collections::HashSet<String>,
+    /// 是否并排 Diff。
+    side_by_side: bool,
     selected_file: Option<String>,
     branch: String,
     branches: Vec<openstark_git::BranchInfo>,
@@ -201,6 +208,8 @@ enum PromptAction {
     NewFolder,
     Rename(PathBuf),
     NewBranch,
+    LspRename,
+    Shortcut(crate::settings::ShortcutAction),
 }
 
 /// 轻量输入弹层的状态。
@@ -240,6 +249,12 @@ pub struct AppShell {
     toast: Option<String>,
     subscriptions: Vec<Subscription>,
     pending_open: Option<PathBuf>,
+    /// LSP 查找引用结果列表（弹出面板）。
+    references: Option<Vec<lsp_types::Location>>,
+    /// 重命名目标：文件路径与光标位置（UTF-16）。
+    rename_target: Option<(PathBuf, lsp_types::Position)>,
+    /// 待应用的格式化 / 重命名结果（在渲染阶段用 Window 应用）。
+    pending_edits: Option<(Entity<EditorState>, Vec<lsp_types::TextEdit>)>,
 }
 
 impl AppShell {
@@ -327,6 +342,9 @@ impl AppShell {
             toast: None,
             subscriptions: Vec::new(),
             pending_open: None,
+            references: None,
+            rename_target: None,
+            pending_edits: None,
         };
         shell.tabs.push(Tab {
             id: 0,
@@ -410,11 +428,14 @@ impl AppShell {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(400))
+                    .timer(Duration::from_millis(300))
                     .await;
                 let updated = this.update(cx, |shell, cx| {
                     if shell.lsp.poll() {
                         shell.apply_lsp_diagnostics(cx);
+                        cx.notify();
+                    }
+                    if shell.sync_preview_scroll_to_editor(cx) {
                         cx.notify();
                     }
                 });
@@ -424,6 +445,45 @@ impl AppShell {
             }
         })
         .detach();
+    }
+
+    /// 预览页滚动 → 反向同步对应的源编辑器（按滚动比例映射到编辑器内容高度）。
+    fn sync_preview_scroll_to_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return false;
+        };
+        let (view, preview_path) = match &tab.content {
+            TabContent::Preview { view, .. } => (view.clone(), tab.path.clone()),
+            _ => return false,
+        };
+        let Some((scroll_top, scroll_height, client_height)) = view.read(cx).take_scroll_report()
+        else {
+            return false;
+        };
+        let max_scroll = (scroll_height - client_height).max(1.0);
+        let ratio = (scroll_top / max_scroll).clamp(0.0, 1.0) as f64;
+        let Some(preview_path) = preview_path else {
+            return false;
+        };
+        let Some(state) = self.tabs.iter().find_map(|tab| {
+            if tab.path.as_deref() != Some(preview_path.as_path()) {
+                return None;
+            }
+            match &tab.content {
+                TabContent::Editor { state, .. } => Some(state.clone()),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let content_height = state.read(cx).content_height_f64();
+        if content_height <= 0.0 {
+            return false;
+        }
+        state.update(cx, |state, cx| {
+            state.set_scroll_y_f64(-(content_height * ratio), cx);
+        });
+        true
     }
 
     fn apply_lsp_diagnostics(&mut self, cx: &mut Context<Self>) {
@@ -990,13 +1050,42 @@ impl AppShell {
 
     // ---- 终端 ----
 
-    fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_terminal_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
         let view = cx.new(|cx| {
             let view = TerminalView::new(110, 30);
             view.spawn_refresh(cx);
             view
         });
         view.update(cx, |view, cx| view.focus(window, cx));
+        view
+    }
+
+    /// 打开终端标签页；已存在终端标签时追加会话并切换过去。
+    fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.new_terminal_session(window, cx);
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab.content, TabContent::Terminal { .. }))
+        {
+            if let TabContent::Terminal { sessions, active } = &mut self.tabs[index].content {
+                sessions.push(view);
+                *active = sessions.len() - 1;
+            }
+            if let Some(TabContent::Terminal { sessions, active }) =
+                self.tabs.get(index).map(|tab| &tab.content)
+            {
+                let _ = (sessions, active);
+            }
+            self.active_tab = index;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
@@ -1004,11 +1093,30 @@ impl AppShell {
             title: "终端".into(),
             path: None,
             dirty: false,
-            content: TabContent::Terminal { view },
+            content: TabContent::Terminal {
+                sessions: vec![view],
+                active: 0,
+            },
         });
         self.active_tab = self.tabs.len() - 1;
         self.sync_preview_visibility(cx);
         cx.notify();
+    }
+
+    /// 向终端标签页追加一个新会话（不切换标签页）。
+    fn add_terminal_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.new_terminal_session(window, cx);
+        if let Some(TabContent::Terminal { sessions, active }) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .map(|tab| &mut tab.content)
+        {
+            sessions.push(view);
+            *active = sessions.len() - 1;
+            cx.notify();
+        } else {
+            self.open_terminal(window, cx);
+        }
     }
 
     // ---- 设置与 Git 提交标签 ----
@@ -1128,17 +1236,27 @@ impl AppShell {
             cx.notify();
             return;
         }
-        // 暂存全部变更后提交
+        // 有勾选时仅提交勾选文件；未勾选任何文件时提交全部变更
+        let selected: Vec<String> = self.git.checked.iter().cloned().collect();
         let result = (|| -> Result<(), openstark_git::GitError> {
-            openstark_git::stage_all(&root)?;
+            if selected.is_empty() {
+                openstark_git::stage_all(&root)?;
+            } else {
+                openstark_git::stage_selection(&root, &selected)?;
+            }
             openstark_git::commit(&root, message.trim())?;
             Ok(())
         })();
         match result {
             Ok(()) => {
-                self.git.feedback = Some("提交成功".into());
+                self.git.feedback = Some(if selected.is_empty() {
+                    "提交成功（全部变更）".into()
+                } else {
+                    format!("提交成功（{} 个文件）", selected.len())
+                });
                 self.git.message = SharedString::default();
                 self.git.selected_file = None;
+                self.git.checked.clear();
                 self.git_message.update(cx, |state, cx| {
                     state.set_value("", window, cx);
                 });
@@ -1148,6 +1266,49 @@ impl AppShell {
                 self.git.feedback = Some(format!("提交失败：{err}"));
             }
         }
+        cx.notify();
+    }
+
+    /// Git 侧栏：执行简单 git 子命令（pull/push/fetch 等回退命令行）。
+    fn git_cli_action(&mut self, args: &[&str], cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        match openstark_git::git_cli(&root, args) {
+            Ok(output) => {
+                let summary = output.lines().next().unwrap_or("完成").to_owned();
+                self.git.feedback = Some(format!("git {} 完成：{summary}", args.join(" ")));
+            }
+            Err(err) => self.git.feedback = Some(format!("git {} 失败：{err}", args.join(" "))),
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    /// 合并选定分支进当前分支。
+    fn git_merge_branch_action(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        match openstark_git::merge_branch(&root, &name) {
+            Ok(conflicts) if conflicts.is_empty() => {
+                self.git.feedback = Some(format!("已合并 {name}"));
+            }
+            Ok(conflicts) => {
+                self.git.feedback = Some(format!(
+                    "合并 {name} 有 {} 个冲突：{}",
+                    conflicts.len(),
+                    conflicts
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Err(err) => self.git.feedback = Some(format!("合并失败：{err}")),
+        }
+        self.git.branch_popover = false;
+        self.refresh_git(cx);
         cx.notify();
     }
 
@@ -1259,6 +1420,179 @@ impl AppShell {
                 );
             });
         }
+    }
+
+    /// 当前活动编辑器标签的（状态、语言、路径、光标字节偏移）。
+    fn active_editor(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(Entity<EditorState>, LanguageKind, PathBuf, usize)> {
+        let tab = self.tabs.get(self.active_tab)?;
+        let TabContent::Editor { state, language } = &tab.content else {
+            return None;
+        };
+        let path = tab.path.clone()?;
+        let offset = state.read(cx).cursor();
+        Some((state.clone(), *language, path, offset))
+    }
+
+    /// 查找引用：请求 LSP `textDocument/references` 并以弹出列表展示。
+    fn lsp_find_references(&mut self, cx: &mut Context<Self>) {
+        let Some((state, language, path, offset)) = self.active_editor(cx) else {
+            self.show_toast("当前标签不是可编辑代码文件");
+            cx.notify();
+            return;
+        };
+        let Some((client, ready, uri)) =
+            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        else {
+            self.show_toast("未检测到该语言的语言服务器");
+            cx.notify();
+            return;
+        };
+        let position = {
+            let text = state.read(cx).text().clone();
+            lsp_bridge::offset_to_lsp_position(&text, offset)
+        };
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "position": position,
+            "context": { "includeDeclaration": true },
+        });
+        cx.spawn(async move |this, cx| {
+            let result =
+                lsp_bridge::request_async(client, ready, "textDocument/references", params).await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(value) => {
+                        let locations = lsp_bridge::parse_locations(&value);
+                        if locations.is_empty() {
+                            shell.show_toast("未找到引用");
+                            shell.references = None;
+                        } else {
+                            shell.references = Some(locations);
+                        }
+                    }
+                    Err(err) => shell.show_toast(format!("查找引用失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 格式化文档：请求 LSP `textDocument/formatting`，结果在渲染阶段应用。
+    fn lsp_format_document(&mut self, cx: &mut Context<Self>) {
+        let Some((state, language, path, _offset)) = self.active_editor(cx) else {
+            self.show_toast("当前标签不是可编辑代码文件");
+            cx.notify();
+            return;
+        };
+        let Some((client, ready, uri)) =
+            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        else {
+            self.show_toast("未检测到该语言的语言服务器");
+            cx.notify();
+            return;
+        };
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "options": {
+                "tabSize": self.settings.editor.tab_size.max(1),
+                "insertSpaces": true,
+            },
+        });
+        cx.spawn(async move |this, cx| {
+            let result =
+                lsp_bridge::request_async(client, ready, "textDocument/formatting", params).await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(value) => {
+                        let edits = lsp_bridge::parse_text_edits(&value);
+                        if edits.is_empty() {
+                            shell.show_toast("无需格式化");
+                        } else {
+                            shell.pending_edits = Some((state, edits));
+                        }
+                    }
+                    Err(err) => shell.show_toast(format!("格式化失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 重命名符号：打开输入弹层，确认后发 `textDocument/rename`。
+    fn lsp_start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((state, language, path, offset)) = self.active_editor(cx) else {
+            self.show_toast("当前标签不是可编辑代码文件");
+            cx.notify();
+            return;
+        };
+        if lsp_bridge::language_to_server(language).is_none() {
+            self.show_toast("当前语言不支持重命名");
+            cx.notify();
+            return;
+        }
+        let position = {
+            let text = state.read(cx).text().clone();
+            lsp_bridge::offset_to_lsp_position(&text, offset)
+        };
+        self.rename_target = Some((path, position));
+        self.open_prompt(
+            "重命名符号（输入新名称）",
+            "新名称",
+            "",
+            PromptAction::LspRename,
+            window,
+            cx,
+        );
+    }
+
+    fn perform_rename(&mut self, new_name: String, cx: &mut Context<Self>) {
+        let Some((path, position)) = self.rename_target.take() else {
+            return;
+        };
+        let Some((state, language, _, _)) = self.active_editor(cx) else {
+            return;
+        };
+        let Some((client, ready, uri)) =
+            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        else {
+            self.show_toast("未检测到该语言的语言服务器");
+            return;
+        };
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "position": position,
+            "newName": new_name,
+        });
+        cx.spawn(async move |this, cx| {
+            let result =
+                lsp_bridge::request_async(client, ready, "textDocument/rename", params).await;
+            let _ = this.update(cx, |shell, _cx| match result {
+                Ok(value) => match serde_json::from_value::<lsp_types::WorkspaceEdit>(value) {
+                    Ok(edit) => {
+                        let current_uri = openstark_lsp::path_to_uri(&path);
+                        if let Some(changes) = &edit.changes
+                            && let Some((_, edits)) =
+                                changes.iter().find(|(uri, _)| uri.as_str() == current_uri)
+                        {
+                            shell.pending_edits = Some((state.clone(), edits.clone()));
+                        } else {
+                            shell.show_toast("重命名未产生当前文档的修改");
+                        }
+                    }
+                    Err(_) => shell.show_toast("重命名失败：服务器返回格式无法解析"),
+                },
+                Err(err) => shell.show_toast(format!("重命名失败：{err}")),
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -2088,6 +2422,55 @@ impl AppShell {
                         .child("＋ 新建分支"),
                 )
                 .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .id("git-pull")
+                                .flex_1()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .hover(move |style| style.bg(p.surface2))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_cli_action(&["pull"], cx);
+                                }))
+                                .child("拉取"),
+                        )
+                        .child(
+                            div()
+                                .id("git-push")
+                                .flex_1()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .hover(move |style| style.bg(p.surface2))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_cli_action(&["push"], cx);
+                                }))
+                                .child("推送"),
+                        )
+                        .child(
+                            div()
+                                .id("git-fetch")
+                                .flex_1()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .hover(move |style| style.bg(p.surface2))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_cli_action(&["fetch"], cx);
+                                }))
+                                .child("获取"),
+                        ),
+                )
+                .child(
                     div()
                         .id("git-open-commit")
                         .px(px(8.))
@@ -2137,11 +2520,23 @@ impl AppShell {
                             this.checkout_branch_action(name.clone(), cx);
                         }))
                         .child(if is_head { "✓ " } else { "" })
-                        .child(format!(
+                        .child(div().flex_1().child(format!(
                             "{}{}",
                             branch.name,
                             if remote { " (远程)" } else { "" }
-                        )),
+                        )))
+                        .when(!is_head, |this| {
+                            let merge_name = branch.name.clone();
+                            this.child(tool_button(
+                                SharedString::from(format!("git-merge-{index}")),
+                                IconName::GitMerge,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.git_merge_branch_action(merge_name.clone(), cx);
+                                }),
+                            ))
+                        }),
                 );
             }
             panel = panel.child(pop);
@@ -2149,11 +2544,55 @@ impl AppShell {
 
         // 变更列表
         let changes = self.git.changes.clone();
+        let checked_count = self.git.checked.len();
         panel = panel.child(
-            div()
-                .text_size(px(11.))
-                .text_color(p.fg_muted)
-                .child(format!("本地更改（{}）", changes.len())),
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child(format!(
+                            "本地更改（{}）{}",
+                            changes.len(),
+                            if checked_count > 0 {
+                                format!(" · 已勾选 {checked_count}")
+                            } else {
+                                String::new()
+                            }
+                        )),
+                )
+                .child(
+                    div()
+                        .id("git-check-all")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(p.surface2)
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.git.checked.len() == this.git.changes.len() {
+                                this.git.checked.clear();
+                            } else {
+                                this.git.checked = this
+                                    .git
+                                    .changes
+                                    .iter()
+                                    .map(|change| {
+                                        change.path.to_string_lossy().replace(['\\', '/'], "/")
+                                    })
+                                    .collect();
+                            }
+                            cx.notify();
+                        }))
+                        .child(if checked_count == changes.len() && !changes.is_empty() {
+                            "取消全选"
+                        } else {
+                            "全选"
+                        }),
+                ),
         );
         let mut list = div()
             .id("git-changes")
@@ -2174,9 +2613,11 @@ impl AppShell {
                 'C' => p.danger,
                 _ => p.warn,
             };
+            let is_checked = self.git.checked.contains(&file);
             let file_for_click = file.clone();
             let file_for_stage = file.clone();
             let file_for_rollback = file.clone();
+            let file_for_check = file.clone();
             list = list.child(
                 div()
                     .id(("git-change", index))
@@ -2192,6 +2633,29 @@ impl AppShell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_git_file(file_for_click.clone(), cx);
                     }))
+                    .child(
+                        div()
+                            .id(("git-check", index))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if is_checked { p.accent } else { p.border })
+                            .when(is_checked, |this| this.bg(p.accent))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.git.checked.remove(&file_for_check) {
+                                    this.git.checked.insert(file_for_check.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .when(is_checked, |this| this.child("✓")),
+                    )
                     .child(
                         div()
                             .w(px(10.))
@@ -2727,6 +3191,42 @@ impl AppShell {
             p,
         ));
         page = page.child(terminal_card);
+
+        // 快捷键卡片：点击后输入新的按键串
+        let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
+        for action in crate::settings::ShortcutAction::ALL {
+            let value = settings.shortcuts.get(action).to_owned();
+            shortcut_card = shortcut_card.child(
+                div()
+                    .id(SharedString::from(format!("shortcut-{}", action.label())))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .hover(move |style| style.bg(p.surface2))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let current = this.settings.shortcuts.get(action).to_owned();
+                        this.prompt_state = Some(InputPrompt {
+                            title: "修改快捷键",
+                            action: PromptAction::Shortcut(action),
+                        });
+                        let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
+                        this.prompt_input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                            state.set_value(current, window, cx);
+                            state.focus(window, cx);
+                        });
+                        cx.notify();
+                    }))
+                    .child(action.label())
+                    .child(div().text_color(p.accent_text).child(value)),
+            );
+        }
+        page = page.child(shortcut_card);
         page
     }
 
@@ -2834,6 +3334,47 @@ impl AppShell {
             .border_color(p.border)
             .pr(px(10.));
         let changes = self.git.changes.clone();
+        let checked_all = !changes.is_empty() && self.git.checked.len() == changes.len();
+        let checked_count = self.git.checked.len();
+        left = left.child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(11.))
+                .text_color(p.fg_muted)
+                .child(
+                    div()
+                        .id("git-window-check-all")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if checked_all { p.accent } else { p.border })
+                        .when(checked_all, |this| this.bg(p.accent))
+                        .cursor_pointer()
+                        .text_size(px(10.))
+                        .text_color(gpui::white())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.git.checked.len() == this.git.changes.len() {
+                                this.git.checked.clear();
+                            } else {
+                                this.git.checked = this
+                                    .git
+                                    .changes
+                                    .iter()
+                                    .map(|change| {
+                                        change.path.to_string_lossy().replace(['\\', '/'], "/")
+                                    })
+                                    .collect();
+                            }
+                            cx.notify();
+                        }))
+                        .when(checked_all, |this| this.child("✓")),
+                )
+                .child(format!("已勾选 {checked_count}/{}", changes.len())),
+        );
         let mut changes_list = div()
             .id("git-commit-changes")
             .flex()
@@ -2843,10 +3384,12 @@ impl AppShell {
             .overflow_y_scroll()
             .gap(px(1.));
         for change in &changes {
-            let file = change.path.to_string_lossy().replace('\\', "/");
+            let file = change.path.to_string_lossy().replace(['\\', '/'], "/");
             let letter = change.letter();
             let selected = self.git.selected_file.as_deref() == Some(file.as_str());
+            let checked = self.git.checked.contains(&file);
             let file_click = file.clone();
+            let file_check = file.clone();
             changes_list = changes_list.child(
                 div()
                     .id(SharedString::from(format!("commit-change-{file}")))
@@ -2861,6 +3404,29 @@ impl AppShell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_git_file(file_click.clone(), cx);
                     }))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("commit-check-{file}")))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if checked { p.accent } else { p.border })
+                            .when(checked, |this| this.bg(p.accent))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.git.checked.remove(&file_check) {
+                                    this.git.checked.insert(file_check.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .when(checked, |this| this.child("✓")),
+                    )
                     .child(
                         div()
                             .w(px(12.))
@@ -2893,12 +3459,28 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(6.))
                     .rounded(px(8.))
-                    .bg(p.accent)
-                    .text_color(gpui::white())
+                    .bg(if checked_count > 0 {
+                        p.accent
+                    } else {
+                        p.surface3
+                    })
+                    .text_color(if checked_count > 0 {
+                        gpui::white()
+                    } else {
+                        p.fg_muted
+                    })
                     .text_size(px(12.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| this.git_commit_action(window, cx)))
-                    .child("提交"),
+                    .when(checked_count > 0, |this| this.cursor_pointer())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.git.checked.is_empty() {
+                            this.git_commit_action(window, cx);
+                        }
+                    }))
+                    .child(if checked_count > 0 {
+                        format!("提交（{checked_count}）")
+                    } else {
+                        "提交（未勾选）".to_owned()
+                    }),
             );
         if let Some(feedback) = &self.git.feedback {
             left = left.child(
@@ -2937,6 +3519,49 @@ impl AppShell {
                         .text_color(p.danger)
                         .text_size(px(12.))
                         .child(format!("−{}", diff.deletions)),
+                )
+                .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .id("diff-unified")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .bg(if self.git.side_by_side {
+                                    p.surface2
+                                } else {
+                                    p.surface3
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git.side_by_side = false;
+                                    cx.notify();
+                                }))
+                                .child("统一"),
+                        )
+                        .child(
+                            div()
+                                .id("diff-side-by-side")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .bg(if self.git.side_by_side {
+                                    p.surface3
+                                } else {
+                                    p.surface2
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git.side_by_side = true;
+                                    cx.notify();
+                                }))
+                                .child("并排"),
+                        ),
                 );
             right = right.child(header);
             let mut diff_list = div()
@@ -2948,35 +3573,139 @@ impl AppShell {
                 .overflow_y_scroll()
                 .bg(p.surface)
                 .rounded(px(8.));
-            for (index, line) in diff.lines.iter().enumerate() {
-                let (bg, fg, prefix) = match line.kind {
-                    DiffLineKind::Added => (Some(p.diff_add_bg), p.fg, "+"),
-                    DiffLineKind::Removed => (Some(p.diff_del_bg), p.fg, "-"),
-                    DiffLineKind::Hunk => (Some(p.surface2), p.accent_text, ""),
-                    _ => (None, p.fg2, " "),
-                };
-                let old_no = line.old_lineno.map(|n| n.to_string()).unwrap_or_default();
-                let new_no = line.new_lineno.map(|n| n.to_string()).unwrap_or_default();
-                diff_list = diff_list.child(
-                    div()
-                        .id(("diff-line", index))
-                        .flex()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .items_center()
-                        .when_some(bg, |this, bg| this.bg(bg))
-                        .text_color(fg)
+            if self.git.side_by_side {
+                // 并排视图：把 hunk 内的删除/新增配对成左右两列
+                let mut pairs: Vec<(
+                    Option<&openstark_git::DiffLine>,
+                    Option<&openstark_git::DiffLine>,
+                )> = Vec::new();
+                let mut idx = 0;
+                while idx < diff.lines.len() {
+                    let line = &diff.lines[idx];
+                    match line.kind {
+                        DiffLineKind::Hunk => {
+                            pairs.push((Some(line), Some(line)));
+                            idx += 1;
+                        }
+                        DiffLineKind::Removed => {
+                            // 收集连续删除，再与后续连续新增配对
+                            let mut removed = Vec::new();
+                            while idx < diff.lines.len()
+                                && diff.lines[idx].kind == DiffLineKind::Removed
+                            {
+                                removed.push(&diff.lines[idx]);
+                                idx += 1;
+                            }
+                            let mut added = Vec::new();
+                            while idx < diff.lines.len()
+                                && diff.lines[idx].kind == DiffLineKind::Added
+                            {
+                                added.push(&diff.lines[idx]);
+                                idx += 1;
+                            }
+                            let max = removed.len().max(added.len());
+                            for i in 0..max {
+                                pairs.push((removed.get(i).copied(), added.get(i).copied()));
+                            }
+                        }
+                        DiffLineKind::Added => {
+                            pairs.push((None, Some(line)));
+                            idx += 1;
+                        }
+                        _ => {
+                            pairs.push((Some(line), Some(line)));
+                            idx += 1;
+                        }
+                    }
+                }
+                for (index, (left_line, right_line)) in pairs.iter().enumerate() {
+                    let mut row = h_flex()
+                        .id(("diff-pair", index))
+                        .gap(px(1.))
                         .text_size(px(12.))
-                        .child(div().w(px(28.)).text_color(p.fg_muted).child(old_no))
-                        .child(div().w(px(28.)).text_color(p.fg_muted).child(new_no))
-                        .child(div().w(px(10.)).child(prefix))
-                        .child(
+                        .items_start();
+                    for (side, line) in [(0, left_line), (1, right_line)] {
+                        let (bg, prefix, content, old_no, new_no) = match line {
+                            Some(line) => match line.kind {
+                                DiffLineKind::Added => (
+                                    Some(p.diff_add_bg),
+                                    "+",
+                                    line.content.clone(),
+                                    String::new(),
+                                    line.new_lineno.map(|n| n.to_string()).unwrap_or_default(),
+                                ),
+                                DiffLineKind::Removed => (
+                                    Some(p.diff_del_bg),
+                                    "-",
+                                    line.content.clone(),
+                                    line.old_lineno.map(|n| n.to_string()).unwrap_or_default(),
+                                    String::new(),
+                                ),
+                                DiffLineKind::Hunk => (
+                                    Some(p.surface2),
+                                    "",
+                                    line.content.clone(),
+                                    String::new(),
+                                    String::new(),
+                                ),
+                                _ => (
+                                    None,
+                                    " ",
+                                    line.content.clone(),
+                                    line.old_lineno.map(|n| n.to_string()).unwrap_or_default(),
+                                    line.new_lineno.map(|n| n.to_string()).unwrap_or_default(),
+                                ),
+                            },
+                            None => (None, "", String::new(), String::new(), String::new()),
+                        };
+                        let no = if side == 0 { old_no } else { new_no };
+                        let _ = prefix;
+                        row = row.child(
                             div()
+                                .flex()
+                                .gap(px(6.))
                                 .flex_1()
-                                .whitespace_nowrap()
-                                .child(line.content.clone()),
-                        ),
-                );
+                                .min_w(px(0.))
+                                .px(px(6.))
+                                .when_some(bg, |this, bg| this.bg(bg))
+                                .child(div().w(px(28.)).text_color(p.fg_muted).child(no))
+                                .child(div().w(px(10.)).child(prefix))
+                                .child(div().flex_1().whitespace_nowrap().child(content)),
+                        );
+                    }
+                    diff_list = diff_list.child(row);
+                }
+            } else {
+                for (index, line) in diff.lines.iter().enumerate() {
+                    let (bg, fg, prefix) = match line.kind {
+                        DiffLineKind::Added => (Some(p.diff_add_bg), p.fg, "+"),
+                        DiffLineKind::Removed => (Some(p.diff_del_bg), p.fg, "-"),
+                        DiffLineKind::Hunk => (Some(p.surface2), p.accent_text, ""),
+                        _ => (None, p.fg2, " "),
+                    };
+                    let old_no = line.old_lineno.map(|n| n.to_string()).unwrap_or_default();
+                    let new_no = line.new_lineno.map(|n| n.to_string()).unwrap_or_default();
+                    diff_list = diff_list.child(
+                        div()
+                            .id(("diff-line", index))
+                            .flex()
+                            .gap(px(8.))
+                            .px(px(8.))
+                            .items_center()
+                            .when_some(bg, |this, bg| this.bg(bg))
+                            .text_color(fg)
+                            .text_size(px(12.))
+                            .child(div().w(px(28.)).text_color(p.fg_muted).child(old_no))
+                            .child(div().w(px(28.)).text_color(p.fg_muted).child(new_no))
+                            .child(div().w(px(10.)).child(prefix))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .whitespace_nowrap()
+                                    .child(line.content.clone()),
+                            ),
+                    );
+                }
             }
             right = right.child(diff_list);
         } else {
@@ -2996,6 +3725,7 @@ impl AppShell {
             h_flex()
                 .flex_1()
                 .min_h(px(0.))
+                .items_stretch()
                 .gap(px(10.))
                 .child(left)
                 .child(right),
@@ -3433,6 +4163,20 @@ impl AppShell {
                     Err(err) => self.git.feedback = Some(format!("新建分支失败：{err}")),
                 }
             }
+            PromptAction::LspRename => {
+                self.perform_rename(value, cx);
+            }
+            PromptAction::Shortcut(action) => {
+                let normalized = value.trim().to_lowercase();
+                if normalized.is_empty() {
+                    self.show_toast("快捷键不能为空");
+                } else {
+                    *self.settings.shortcuts.get_mut(action) = normalized;
+                    self.persist_settings();
+                    crate::actions::rebind_shortcuts(&self.settings.shortcuts, cx);
+                    self.show_toast(format!("已更新 {} 快捷键", action.label()));
+                }
+            }
         }
         self.prompt_state = None;
         cx.notify();
@@ -3516,6 +4260,16 @@ impl Render for AppShell {
         if let Some(path) = self.pending_open.take() {
             self.overlay = OverlayMode::None;
             self.open_file(path, window, cx);
+        }
+        if let Some((state, edits)) = self.pending_edits.take() {
+            let count = edits.len();
+            state.update(cx, |state, cx| {
+                state.apply_lsp_edits(&edits, window, cx);
+            });
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.dirty = true;
+            }
+            self.show_toast(format!("已应用 {count} 处编辑"));
         }
         let p = self.palette();
         let tabbar: gpui::AnyElement = self.render_tabbar(p, cx).into_any_element();
@@ -3659,18 +4413,75 @@ impl Render for AppShell {
                 }
             }
             TabVisual::Terminal => {
-                let view = self.tabs.get(active).and_then(|tab| match &tab.content {
-                    TabContent::Terminal { view } => Some(view.clone()),
-                    _ => None,
-                });
-                let inner: gpui::AnyElement = match view {
+                let sessions: Vec<Entity<TerminalView>> = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Terminal { sessions, .. } => Some(sessions.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let active_session = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Terminal { active, .. } => Some(*active),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+
+                let mut session_list = div()
+                    .id("terminal-sessions")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .p(px(8.))
+                    .gap(px(2.))
+                    .overflow_hidden();
+                for (index, _session) in sessions.iter().enumerate() {
+                    let selected = index == active_session;
+                    session_list = session_list.child(
+                        div()
+                            .id(("terminal-session-row", index))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                            .hover(move |style| style.bg(p.surface2))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(TabContent::Terminal { sessions, active }) = this
+                                    .tabs
+                                    .get_mut(this.active_tab)
+                                    .map(|tab| &mut tab.content)
+                                    && index < sessions.len()
+                                {
+                                    *active = index;
+                                    sessions[index].update(cx, |view, cx| view.focus(window, cx));
+                                }
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::SquareTerminal).with_size(px(13.)))
+                            .child(format!("终端 {}", index + 1)),
+                    );
+                }
+
+                let active_view = sessions.get(active_session).cloned();
+                let active_title = format!("终端 {} · ConPTY", active_session + 1);
+                let inner: gpui::AnyElement = match active_view {
                     Some(view) => div().flex_1().min_h(px(0.)).child(view).into_any_element(),
                     None => div().into_any_element(),
                 };
-                div()
+
+                let content = div()
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(0.))
                     .min_h(px(0.))
                     .child(
                         h_flex()
@@ -3682,8 +4493,21 @@ impl Render for AppShell {
                             .border_color(p.border)
                             .text_color(p.fg_muted)
                             .text_size(px(12.))
-                            .child("终端 · ConPTY")
+                            .child(active_title)
                             .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("terminal-new-session")
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(p.surface2)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_terminal_session(window, cx);
+                                    }))
+                                    .child("新建终端"),
+                            )
                             .child(
                                 div()
                                     .id("terminal-clear")
@@ -3693,10 +4517,9 @@ impl Render for AppShell {
                                     .bg(p.surface2)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(TabContent::Terminal { view }) = this
-                                            .tabs
-                                            .get_mut(this.active_tab)
-                                            .map(|tab| &mut tab.content)
+                                        if let Some(TabContent::Terminal { sessions, active }) =
+                                            this.tabs.get(this.active_tab).map(|tab| &tab.content)
+                                            && let Some(view) = sessions.get(*active)
                                         {
                                             view.update(cx, |view, _| view.clear_screen());
                                         }
@@ -3704,7 +4527,23 @@ impl Render for AppShell {
                                     .child("清空"),
                             ),
                     )
-                    .child(inner)
+                    .child(inner);
+
+                gpui_component::h_resizable("terminal-split")
+                    .child(
+                        gpui_component::resizable_panel()
+                            .size(px(190.))
+                            .size_range(px(120.)..px(420.))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .bg(p.side_bg)
+                                    .border_r_1()
+                                    .border_color(p.border)
+                                    .child(session_list),
+                            ),
+                    )
+                    .child(gpui_component::resizable_panel().child(content))
                     .into_any_element()
             }
             TabVisual::Settings => div()
@@ -3830,7 +4669,16 @@ impl Render for AppShell {
             }))
             .on_action(
                 cx.listener(|this, _: &NewTerminal, window, cx| this.open_terminal(window, cx)),
-            );
+            )
+            .on_action(cx.listener(|this, _: &FindReferences, _, cx| {
+                this.lsp_find_references(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FormatDocument, _, cx| {
+                this.lsp_format_document(cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| {
+                this.lsp_start_rename(window, cx);
+            }));
 
         if !self.focus_mode {
             root = root.child(self.render_activity(p, cx));
@@ -3846,6 +4694,98 @@ impl Render for AppShell {
         }
         if self.overlay != OverlayMode::None {
             root = root.child(self.render_overlay(p, cx));
+        }
+
+        if let Some(locations) = self.references.clone() {
+            let mut list = div()
+                .id("references-list")
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .max_h(px(360.))
+                .overflow_y_scroll();
+            for (index, location) in locations.iter().enumerate() {
+                let path = lsp_bridge::uri_to_path(location.uri.as_str()).unwrap_or_default();
+                let line = location.range.start.line as usize;
+                let col = location.range.start.character as usize;
+                let label = format!(
+                    "{}:{}:{}",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| location.uri.as_str().to_owned()),
+                    line + 1,
+                    col + 1
+                );
+                list = list.child(
+                    div()
+                        .id(("reference-item", index))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.references = None;
+                            this.jump_to_location(path.clone(), line, window, cx);
+                            if let Some(TabContent::Editor { state, .. }) =
+                                this.tabs.get(this.active_tab).map(|tab| &tab.content)
+                            {
+                                let state = state.clone();
+                                state.update(cx, |state, cx| {
+                                    state.set_cursor_position(
+                                        gpui_component::input::Position::new(
+                                            line as u32,
+                                            col as u32,
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+            }
+            let references_panel = div()
+                .id("references-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(80.))
+                .bg(gpui::rgba(0x00000080))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.references = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .w(px(520.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .p(px(14.))
+                        .rounded(px(16.))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("查找引用（{}）", locations.len())),
+                        )
+                        .child(list),
+                );
+            root = root.child(references_panel);
         }
 
         if self.prompt_state.is_some() {
@@ -3969,27 +4909,38 @@ impl AppShell {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let TabContent::Preview { view, .. } = &tab.content else {
-            return;
+        let (view, preview_path) = match &tab.content {
+            TabContent::Preview { view, .. } => (view.clone(), tab.path.clone()),
+            _ => return,
         };
-        let view = view.clone();
-        // 找到最近的源码编辑器标签
-        let source = self.tabs.iter().find_map(|tab| {
-            let path = tab.path.as_ref()?;
-            let preview_path = tab.path.as_ref()?;
-            let _ = preview_path;
-            if let TabContent::Editor { state, .. } = &tab.content {
-                Some((state.clone(), path.clone()))
-            } else {
-                None
-            }
+        // 找到同一源文件的编辑器标签；没有时退回第一个编辑器
+        let source = preview_path.as_deref().and_then(|path| {
+            self.tabs.iter().find_map(|tab| {
+                if tab.path.as_deref() != Some(path) {
+                    return None;
+                }
+                match &tab.content {
+                    TabContent::Editor { state, .. } => Some(state.clone()),
+                    _ => None,
+                }
+            })
         });
-        if let Some((state, _path)) = source {
-            let ratio =
-                state.read(cx).scroll_y_f64().abs() / state.read(cx).content_height_f64().max(1.0);
-            let target = ratio * 4000.0;
+        let source = source.or_else(|| {
+            self.tabs.iter().find_map(|tab| match &tab.content {
+                TabContent::Editor { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+        });
+        if let Some(state) = source {
+            let content_height = state.read(cx).content_height_f64().max(1.0);
+            let ratio = (state.read(cx).scroll_y_f64().abs() / content_height).clamp(0.0, 1.0);
+            let scroll_height = view.read(cx).scroll_height();
+            let target = if scroll_height > 0.0 {
+                ratio * f64::from(scroll_height)
+            } else {
+                ratio * 4000.0
+            };
             view.update(cx, |view, _| view.scroll_to(target as f32));
-            view.update(cx, |_, _| {});
         }
     }
 }

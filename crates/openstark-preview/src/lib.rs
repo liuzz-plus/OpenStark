@@ -41,6 +41,35 @@ pub fn user_data_dir(install_dir: impl AsRef<Path>) -> PathBuf {
         .join("webview2")
 }
 
+/// 用系统 Edge / Chrome 的 `--app` 窗口打开预览页（WebView2 不可用时的第二级降级）。
+///
+/// 使用独立的 user-data-dir（位于 `<data>/cache/browser-app`），窗口尺寸取给定 bounds。
+/// 返回子进程句柄，由调用方决定何时结束进程。
+pub fn launch_browser_app(
+    executable: &str,
+    page_path: &Path,
+    profile_dir: &Path,
+    width: u32,
+    height: u32,
+) -> std::io::Result<std::process::Child> {
+    std::fs::create_dir_all(profile_dir)?;
+    let url = if let Some(path) = page_path.to_str() {
+        format!(
+            "file:///{}",
+            path.replace(['\\', '/'], "/").trim_start_matches('/')
+        )
+    } else {
+        String::new()
+    };
+    std::process::Command::new(executable)
+        .arg(format!("--app={url}"))
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--window-size={width},{height}"))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .spawn()
+}
+
 /// 查找系统 Edge 或 Chrome 可执行文件。
 pub fn find_browser_executable() -> Option<String> {
     let candidates = [
@@ -91,6 +120,25 @@ mod tests {
     fn user_data_dir_lives_under_data_cache() {
         let dir = user_data_dir(r"C:\Apps\OpenStark");
         assert!(dir.ends_with(Path::new("data").join("cache").join("webview2")));
+    }
+
+    #[test]
+    fn browser_app_command_uses_profile_and_page() {
+        let dir =
+            std::env::temp_dir().join(format!("openstark-browser-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("page.html");
+        std::fs::write(&page, "<h1>hi</h1>").unwrap();
+        // 用 cmd 代替浏览器验证参数拼接与 profile 目录创建
+        let child = super::launch_browser_app("cmd", &page, &dir.join("profile"), 640, 480);
+        assert!(child.is_ok());
+        if let Ok(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(dir.join("profile").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

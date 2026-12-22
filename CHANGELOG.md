@@ -24,3 +24,8 @@
 - 应用外壳：文件树与新建/重命名/删除、多标签与未保存确认、搜索面板、Git 面板与提交窗口、终端标签页、命令面板、快速打开、设置页（TOML schemaVersion）、亮/暗主题跟随系统、专注模式（openstark-ui）
 - 终端视图：键盘输入、滚轮回滚、选择复制、按视口自适应行列
 - 语言高亮：启用 tree-sitter 语法包（Java/TypeScript/JavaScript/HTML/CSS/Markdown/YAML/TOML）并注册 XML
+- LSP 查找引用、格式化文档与重命名符号（Shift+F12 / Ctrl+Alt+L / Shift+F6）
+- 终端多会话列表与可拖拽调整宽度；Git 提交窗口逐项勾选、提交按钮禁用态与并排 Diff
+- Git 侧栏全选/勾选、分支合并、拉取/推送/获取（回退 git 命令行）
+- 预览页与编辑器双向滚动同步；WebView2 不可用时回退系统 Edge/Chrome `--app` 窗口再降级 gpui 原生渲染
+- 设置页快捷键改键并即时生效（持久化到 settings.toml）
