@@ -19,6 +19,8 @@ license = "Apache-2.0"
 repository = "https://github.com/liuzz-plus/OpenStark"
 
 [workspace.dependencies]
+openstark-preview = { path = "crates/openstark-preview" }
+openstark-terminal = { path = "crates/openstark-terminal" }
 openstark-ui = { path = "crates/openstark-ui" }
 
 # GUI：锁定 gpui 0.3 与 gpui-component 1.1（Windows 使用 DX11 后端）
@@ -29,6 +31,8 @@ gpui_platform = "=0.3.0"
 
 # 基础
 anyhow = "1.0"
+async-channel = "2"
+raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

@@ -3,6 +3,9 @@
 //! 窗口骨架与 `docs/交互设计.md` 一致：沉浸式无标题栏，标签栏即顶栏；
 //! 左侧 60px 应用工具栏 + 248px 侧栏 + 主区（标签栏 / 面包屑 / 编辑区 / 状态栏）。
 
+pub mod editor;
+pub mod preview;
+pub mod terminal;
 pub mod theme;
 
 use gpui::prelude::*;

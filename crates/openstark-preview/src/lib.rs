@@ -5,6 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "windows")]
+pub mod webview2;
+
 /// 预览渲染后端。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewBackend {
