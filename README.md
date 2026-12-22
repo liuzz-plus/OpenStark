@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-阶段 0 进行中：Cargo workspace 与九个基础 crate 骨架、gpui 0.3 + gpui-component 1.1 窗口外壳、WiX 6 MSI 骨架已落地；大文件滚动与 IME、WebView2 嵌入、终端渲染属于阶段 0 验证项，待开始。下一步：跑通阶段 0 关键验证。
+阶段 0 完成：Cargo workspace 与九个基础 crate 骨架、gpui 0.3 + gpui-component 1.1 窗口外壳、WiX 6 MSI 骨架，以及大文件虚拟化滚动与 IME 输入、WebView2 嵌入 gpui 窗口、终端（ConPTY + alacritty_terminal）gpui 自绘三项关键验证均已落地。下一步：阶段 1 本地完整闭环。
 
 ## 目标速览
 
