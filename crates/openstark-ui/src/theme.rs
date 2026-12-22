@@ -36,6 +36,16 @@ pub struct Palette {
     pub danger: Hsla,
     /// 新增、成功、诊断信息。
     pub success: Hsla,
+    /// 警告、已修改、搜索命中。
+    pub warn: Hsla,
+    /// Diff 新增行背景。
+    pub diff_add_bg: Hsla,
+    /// Diff 删除行背景。
+    pub diff_del_bg: Hsla,
+    /// 查找命中背景。
+    pub find_bg: Hsla,
+    /// 编辑器选区。
+    pub selection: Hsla,
 }
 
 impl Palette {
@@ -56,6 +66,11 @@ impl Palette {
             tint: rgba(0x0a84ff33).into(),
             danger: rgb(0xff8a80).into(),
             success: rgb(0x30d158).into(),
+            warn: rgb(0xff9f0a).into(),
+            diff_add_bg: rgb(0x08210e).into(),
+            diff_del_bg: rgb(0x290b09).into(),
+            find_bg: rgb(0x423803).into(),
+            selection: rgb(0x032a52).into(),
         }
     }
 
@@ -76,6 +91,16 @@ impl Palette {
             tint: rgba(0x007aff24).into(),
             danger: rgb(0xc4000f).into(),
             success: rgb(0x167033).into(),
+            warn: rgb(0xa35200).into(),
+            diff_add_bg: rgb(0xdaf5e1).into(),
+            diff_del_bg: rgb(0xffe4e2).into(),
+            find_bg: rgb(0xffeb99).into(),
+            selection: rgb(0xcce4ff).into(),
         }
+    }
+
+    /// 按主题开关取色板。
+    pub fn for_dark(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
     }
 }

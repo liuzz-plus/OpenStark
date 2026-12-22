@@ -1,0 +1,523 @@
+//! 工作区：文件夹打开、文件树、文件操作、模糊匹配与文件监听。
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+
+/// 文件树中的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRow {
+    /// 绝对路径。
+    pub path: PathBuf,
+    /// 相对工作区根的路径（正斜杠）。
+    pub relative: String,
+    /// 显示名。
+    pub name: String,
+    /// 缩进层级。
+    pub depth: usize,
+    /// 是否为目录。
+    pub is_dir: bool,
+    /// 目录是否展开。
+    pub expanded: bool,
+}
+
+/// 快速打开候选项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickOpenItem {
+    /// 绝对路径。
+    pub path: PathBuf,
+    /// 相对路径（正斜杠）。
+    pub relative: String,
+    /// 匹配得分。
+    pub score: i32,
+}
+
+/// 打开的工作区。
+pub struct Workspace {
+    root: Option<PathBuf>,
+    expanded: HashSet<PathBuf>,
+    /// 所有普通文件（相对路径），用于快速打开。
+    all_files: Vec<PathBuf>,
+    /// 监听器与事件通道（保持 watcher 存活）。
+    watcher: Option<RecommendedWatcher>,
+    events: Option<async_channel::Receiver<()>>,
+    /// 最近一次刷新后文件列表是否变化，用于决定是否重载展开状态。
+    version: u64,
+    /// 是否已排队一次防抖刷新。
+    refresh_scheduled: bool,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Workspace {
+    /// 未打开任何文件夹的空工作区。
+    pub fn new() -> Self {
+        Self {
+            root: None,
+            expanded: HashSet::new(),
+            all_files: Vec::new(),
+            watcher: None,
+            events: None,
+            version: 0,
+            refresh_scheduled: false,
+        }
+    }
+
+    /// 打开文件夹并按默认展开根目录。
+    pub fn open(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        let mut workspace = Self::new();
+        workspace.root = Some(root.clone());
+        workspace.expanded.insert(root);
+        workspace.start_watcher();
+        workspace.refresh_file_index();
+        workspace.version += 1;
+        workspace
+    }
+
+    /// 工作区根目录。
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// 工作区名称（根目录名）。
+    pub fn name(&self) -> String {
+        self.root
+            .as_ref()
+            .and_then(|root| root.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未打开文件夹".into())
+    }
+
+    /// 版本号（内容变化时递增，供 UI 判断是否需要重绘）。
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// 文件监听事件通道；收到事件后调用 [`Self::refresh_file_index`]。
+    pub fn events(&self) -> Option<async_channel::Receiver<()>> {
+        self.events.clone()
+    }
+
+    /// 重新扫描文件索引（跳过 `target`、`.git`、`node_modules` 等目录）。
+    pub fn refresh_file_index(&mut self) {
+        let Some(root) = self.root.clone() else {
+            self.all_files.clear();
+            return;
+        };
+        let mut files = Vec::new();
+        collect_files(&root, &root, &mut files, 0);
+        files.sort();
+        self.all_files = files;
+        self.version += 1;
+    }
+
+    /// 生成当前展开状态下的文件树行。
+    pub fn tree_rows(&self) -> Vec<TreeRow> {
+        let Some(root) = self.root.clone() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        self.push_dir_rows(&root, &root, 0, &mut rows);
+        rows
+    }
+
+    fn push_dir_rows(&self, root: &Path, dir: &Path, depth: usize, rows: &mut Vec<TreeRow>) {
+        let mut entries: Vec<(PathBuf, bool)> = match std::fs::read_dir(dir) {
+            Ok(read_dir) => read_dir
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if is_ignored_name(&name) {
+                        return None;
+                    }
+                    let path = entry.path();
+                    let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    Some((path, is_dir))
+                })
+                .collect(),
+            Err(_) => return,
+        };
+        entries.sort_by(|a, b| {
+            // 目录在前，再按名称不区分大小写排序
+            b.1.cmp(&a.1).then_with(|| {
+                a.0.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .cmp(
+                        &b.0.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_ascii_lowercase(),
+                    )
+            })
+        });
+        for (path, is_dir) in entries {
+            let expanded = self.expanded.contains(&path);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            rows.push(TreeRow {
+                relative: relative_path(root, &path),
+                path: path.clone(),
+                name,
+                depth,
+                is_dir,
+                expanded,
+            });
+            if is_dir && expanded {
+                self.push_dir_rows(root, &path, depth + 1, rows);
+            }
+        }
+    }
+
+    /// 切换目录展开状态。
+    pub fn toggle_dir(&mut self, path: &Path) {
+        if self.expanded.contains(path) {
+            self.expanded.remove(path);
+        } else {
+            self.expanded.insert(path.to_path_buf());
+        }
+        self.version += 1;
+    }
+
+    /// 展开目录（用于定位文件）。
+    pub fn expand_dir(&mut self, path: &Path) {
+        if self.expanded.insert(path.to_path_buf()) {
+            self.version += 1;
+        }
+    }
+
+    /// 收起全部目录，仅保留根。
+    pub fn collapse_all(&mut self) {
+        let root = self.root.clone();
+        self.expanded.clear();
+        if let Some(root) = root {
+            self.expanded.insert(root);
+        }
+        self.version += 1;
+    }
+
+    /// 快速打开候选：按模糊匹配得分排序。
+    pub fn fuzzy_files(&self, query: &str) -> Vec<QuickOpenItem> {
+        let mut items: Vec<QuickOpenItem> = self
+            .all_files
+            .iter()
+            .filter_map(|path| {
+                let relative = relative_path(self.root.as_deref()?, path);
+                let score = fuzzy_score(&relative, query)?;
+                Some(QuickOpenItem {
+                    path: path.clone(),
+                    relative,
+                    score,
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.relative.cmp(&b.relative))
+        });
+        items.truncate(200);
+        items
+    }
+
+    /// 创建空文件并返回路径。
+    pub fn create_file(&self, relative: &str) -> anyhow::Result<PathBuf> {
+        let root = self
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("未打开文件夹"))?;
+        let path = root.join(relative.trim());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if path.exists() {
+            anyhow::bail!("文件已存在: {relative}");
+        }
+        std::fs::write(&path, "")?;
+        Ok(path)
+    }
+
+    /// 创建文件夹并返回路径。
+    pub fn create_dir(&self, relative: &str) -> anyhow::Result<PathBuf> {
+        let root = self
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("未打开文件夹"))?;
+        let path = root.join(relative.trim());
+        std::fs::create_dir_all(&path)?;
+        Ok(path)
+    }
+
+    /// 重命名文件或文件夹，返回新路径。
+    pub fn rename(&self, path: &Path, new_relative: &str) -> anyhow::Result<PathBuf> {
+        let root = self
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("未打开文件夹"))?;
+        let target = root.join(new_relative.trim());
+        if target.exists() {
+            anyhow::bail!("目标已存在: {new_relative}");
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(path, &target)?;
+        Ok(target)
+    }
+
+    /// 删除文件或文件夹（目录递归删除）。
+    pub fn delete(&self, path: &Path) -> anyhow::Result<()> {
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)?;
+        } else if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    fn start_watcher(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (tx, rx) = async_channel::unbounded();
+        let watcher = notify::recommended_watcher(move |event: Result<Event, notify::Error>| {
+            if let Ok(event) = event
+                && !event.paths.is_empty()
+            {
+                let _ = tx.try_send(());
+            }
+        });
+        if let Ok(mut watcher) = watcher
+            && watcher.watch(&root, RecursiveMode::Recursive).is_ok()
+        {
+            self.watcher = Some(watcher);
+            self.events = Some(rx);
+        }
+    }
+
+    /// 触发一次延迟后的刷新（避免 watcher 高频事件导致抖动）。
+    pub fn schedule_refresh(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.events.is_none() {
+            return;
+        }
+        if self.refresh_scheduled {
+            return;
+        }
+        self.refresh_scheduled = true;
+        let Some(events) = self.events.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
+                let mut got = false;
+                while events.try_recv().is_ok() {
+                    got = true;
+                }
+                if !got {
+                    // 等待下次事件：轮询间隔 250ms
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    while events.try_recv().is_ok() {
+                        got = true;
+                    }
+                }
+                if got {
+                    let _ = this.update(cx, |workspace, cx| {
+                        workspace.refresh_scheduled = false;
+                        workspace.refresh_file_index();
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 24 {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.filter_map(|entry| entry.ok()) {
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if is_ignored_name(&name_text) {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => collect_files(root, &path, out, depth + 1),
+            Ok(kind) if kind.is_file() => out.push(path),
+            _ => {}
+        }
+    }
+    let _ = root;
+}
+
+fn is_ignored_name(name: &str) -> bool {
+    matches!(
+        name,
+        "target" | ".git" | "node_modules" | "dist" | "build" | ".idea" | ".vscode" | "__pycache__"
+    )
+}
+
+/// 相对路径（正斜杠）。
+pub fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// 模糊匹配：返回得分，`None` 表示不匹配。
+///
+/// 连续匹配、词首匹配与路径靠后的文件名命中得分更高。
+pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let candidate_lower: Vec<char> = candidate.to_lowercase().chars().collect();
+    let query_lower: Vec<char> = query.to_lowercase().chars().collect();
+    let mut score = 0i32;
+    let mut ci = 0usize;
+    let mut last_match: Option<usize> = None;
+    for &qc in &query_lower {
+        let mut found = None;
+        while ci < candidate_lower.len() {
+            if candidate_lower[ci] == qc {
+                found = Some(ci);
+                break;
+            }
+            ci += 1;
+        }
+        let idx = found?;
+        score += 10;
+        // 词首或路径分隔后的字符
+        if idx == 0 || !candidate_lower[idx - 1].is_alphanumeric() {
+            score += 15;
+        }
+        if let Some(last) = last_match {
+            if idx == last + 1 {
+                score += 20;
+            } else {
+                score -= ((idx - last - 1) as i32).min(10);
+            }
+        }
+        last_match = Some(idx);
+        ci = idx + 1;
+    }
+    // 文件名命中比目录路径命中更重要
+    if let Some(pos) = candidate_lower.iter().rposition(|c| *c == '/') {
+        let name_start = pos + 1;
+        if last_match.is_some_and(|last| last >= name_start) {
+            score += 25;
+        }
+    }
+    if candidate_lower.len() <= query_lower.len() + 4 {
+        score += 10;
+    }
+    Some(score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Workspace, fuzzy_score, relative_path};
+    use std::path::Path;
+
+    fn temp_project(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("openstark-workspace-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/main/java")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(
+            dir.join("src/main/java/OrderService.java"),
+            "class OrderService {}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+        std::fs::write(dir.join("README.md"), "# readme").unwrap();
+        std::fs::write(dir.join("target/ignored.class"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn opens_folder_and_lists_tree_rows() {
+        let dir = temp_project("tree");
+        let mut workspace = Workspace::open(&dir);
+        assert_eq!(workspace.name(), dir.file_name().unwrap().to_string_lossy());
+        let rows = workspace.tree_rows();
+        assert!(rows.iter().any(|row| row.name == "src" && row.is_dir));
+        assert!(rows.iter().any(|row| row.name == "pom.xml"));
+        assert!(!rows.iter().any(|row| row.name == "target"));
+
+        let src = rows.iter().find(|row| row.name == "src").unwrap().clone();
+        assert_eq!(src.depth, 0);
+        workspace.toggle_dir(&src.path);
+        let rows = workspace.tree_rows();
+        let main = rows.iter().find(|row| row.name == "main").unwrap();
+        assert_eq!(main.depth, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuzzy_matching_ranks_filename_hits() {
+        assert!(fuzzy_score("src/main/java/OrderService.java", "orderservice").unwrap() > 0);
+        assert!(fuzzy_score("src/main/java/OrderService.java", "osv").is_some());
+        assert!(fuzzy_score("README.md", "xyz").is_none());
+
+        let dir = temp_project("fuzzy");
+        let workspace = Workspace::open(&dir);
+        let items = workspace.fuzzy_files("order");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].relative, "src/main/java/OrderService.java");
+        // target 目录被忽略
+        assert!(workspace.fuzzy_files("ignored").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_rename_delete_round_trip() {
+        let dir = temp_project("ops");
+        let workspace = Workspace::open(&dir);
+        let file = workspace.create_file("docs/note.md").unwrap();
+        assert!(file.is_file());
+        let renamed = workspace.rename(&file, "docs/renamed.md").unwrap();
+        assert!(renamed.is_file());
+        assert!(!file.exists());
+        workspace.delete(&renamed).unwrap();
+        assert!(!renamed.exists());
+        let folder = workspace.create_dir("empty").unwrap();
+        assert!(folder.is_dir());
+        workspace.delete(&folder).unwrap();
+        assert!(!folder.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_path_uses_forward_slashes() {
+        assert_eq!(
+            relative_path(Path::new(r"C:\proj"), Path::new(r"C:\proj\src\main.java")),
+            "src/main.java"
+        );
+    }
+}

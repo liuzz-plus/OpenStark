@@ -11,6 +11,8 @@ use gpui::prelude::*;
 use gpui::{App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, Theme, ThemeMode};
 use openstark_ui::AppShell;
+use openstark_ui::actions::bind_keys;
+use openstark_ui::syntax::register_extra_languages;
 use tracing_subscriber::EnvFilter;
 
 const DATA_SUBDIRS: [&str; 6] = ["config", "cache", "tmp", "logs", "state", "knowledge"];
@@ -86,7 +88,9 @@ fn run() -> anyhow::Result<()> {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            register_extra_languages();
             Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {

@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod markdown;
+
 #[cfg(target_os = "windows")]
 pub mod webview2;
 

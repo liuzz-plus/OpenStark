@@ -288,11 +288,13 @@ impl TerminalSession {
     pub fn snapshot(&self) -> ScreenSnapshot {
         let grid = self.term.grid();
         let columns = self.size.columns;
+        let display_offset = grid.display_offset() as i32;
         let mut rows = Vec::with_capacity(self.size.screen_lines);
         for line in 0..self.size.screen_lines {
             let mut row = Vec::with_capacity(columns);
+            let grid_line = Line(line as i32 - display_offset);
             for column in 0..columns {
-                let cell = &grid[Point::new(Line(line as i32), Column(column))];
+                let cell = &grid[Point::new(grid_line, Column(column))];
                 row.push((
                     cell.c,
                     CellStyle {
@@ -334,6 +336,39 @@ impl TerminalSession {
     /// 历史缓冲行数。
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()
+    }
+
+    /// 从屏幕末尾（或光标）到可见区域顶部的回车换行序列（供复制选择使用）。
+    pub fn visible_text(&self) -> String {
+        self.screen_lines().join(
+            "
+",
+        )
+    }
+
+    /// 在可见屏幕中查找指定位置，返回 (行, 列)。
+    pub fn cursor_position(&self) -> Option<(usize, usize)> {
+        let point = self.term.grid().cursor.point;
+        let display_offset = self.term.grid().display_offset() as i32;
+        let row = point.line.0 + display_offset;
+        if row < 0 || row as usize >= self.size.screen_lines {
+            return None;
+        }
+        Some((row as usize, point.column.0))
+    }
+
+    /// 终端全部行数（可见 + 历史），用于滚动条。
+    pub fn total_lines(&self) -> usize {
+        self.term.grid().history_size() + self.size.screen_lines
+    }
+
+    /// 向上/向下滚动到指定历史偏移（0 为底部，越大越靠前）。
+    pub fn set_display_offset(&mut self, offset: usize) {
+        let current = self.term.grid().display_offset();
+        let delta = offset as isize - current as isize;
+        if delta != 0 {
+            self.scroll_display(delta);
+        }
     }
 
     /// 当前滚动偏移（0 表示在底部）。
