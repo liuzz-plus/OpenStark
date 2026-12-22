@@ -11,7 +11,8 @@ use gpui::prelude::*;
 use gpui::{App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, Theme, ThemeMode};
 use openstark_ui::AppShell;
-use openstark_ui::actions::bind_keys;
+use openstark_ui::actions::bind_with;
+use openstark_ui::settings::Settings;
 use openstark_ui::syntax::register_extra_languages;
 use tracing_subscriber::EnvFilter;
 
@@ -83,14 +84,15 @@ fn run() -> anyhow::Result<()> {
     init_logging(&data);
     tracing::info!(data_dir = %data.display(), "OpenStark 启动");
 
+    let startup_settings = Settings::load(&data);
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpui_component::init(cx);
             register_extra_languages();
             Theme::change(ThemeMode::Dark, None, cx);
-            bind_keys(cx);
+            bind_with(cx, &startup_settings.shortcuts);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {

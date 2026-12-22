@@ -122,6 +122,194 @@ impl LspSettings {
     }
 }
 
+/// 快捷键设置：动作标识 -> 按键串（如 `ctrl-shift-p`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShortcutSettings {
+    /// 保存。
+    pub save: String,
+    /// 关闭标签。
+    pub close_tab: String,
+    /// 下一个标签。
+    pub next_tab: String,
+    /// 上一个标签。
+    pub prev_tab: String,
+    /// 切换侧栏。
+    pub toggle_sidebar: String,
+    /// 命令面板。
+    pub command_palette: String,
+    /// 快速打开。
+    pub quick_open: String,
+    /// 打开设置。
+    pub open_settings: String,
+    /// Git 提交窗口。
+    pub git_commit: String,
+    /// 专注模式。
+    pub toggle_focus_mode: String,
+    /// 新建文件。
+    pub new_file: String,
+    /// 打开文件夹。
+    pub open_folder: String,
+    /// 新建终端。
+    pub new_terminal: String,
+    /// 查找引用。
+    pub find_references: String,
+    /// 格式化文档。
+    pub format_document: String,
+    /// 重命名符号。
+    pub rename_symbol: String,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            save: "ctrl-s".into(),
+            close_tab: "ctrl-w".into(),
+            next_tab: "ctrl-tab".into(),
+            prev_tab: "ctrl-shift-tab".into(),
+            toggle_sidebar: "ctrl-b".into(),
+            command_palette: "ctrl-shift-p".into(),
+            quick_open: "ctrl-p".into(),
+            open_settings: "ctrl-,".into(),
+            git_commit: "ctrl-shift-k".into(),
+            toggle_focus_mode: "ctrl-shift-f".into(),
+            new_file: "ctrl-n".into(),
+            open_folder: "ctrl-o".into(),
+            new_terminal: "ctrl-shift-backtick".into(),
+            find_references: "shift-f12".into(),
+            format_document: "ctrl-alt-l".into(),
+            rename_symbol: "shift-f6".into(),
+        }
+    }
+}
+
+/// 可在设置中改键的全局动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    /// 保存。
+    Save,
+    /// 关闭标签。
+    CloseTab,
+    /// 下一个标签。
+    NextTab,
+    /// 上一个标签。
+    PrevTab,
+    /// 切换侧栏。
+    ToggleSidebar,
+    /// 命令面板。
+    CommandPalette,
+    /// 快速打开。
+    QuickOpen,
+    /// 打开设置。
+    OpenSettings,
+    /// Git 提交窗口。
+    GitCommit,
+    /// 专注模式。
+    ToggleFocusMode,
+    /// 新建文件。
+    NewFile,
+    /// 打开文件夹。
+    OpenFolder,
+    /// 新建终端。
+    NewTerminal,
+    /// 查找引用。
+    FindReferences,
+    /// 格式化文档。
+    FormatDocument,
+    /// 重命名符号。
+    RenameSymbol,
+}
+
+impl ShortcutAction {
+    /// 全部可配置动作（设置页展示顺序）。
+    pub const ALL: [ShortcutAction; 16] = [
+        ShortcutAction::Save,
+        ShortcutAction::CloseTab,
+        ShortcutAction::NextTab,
+        ShortcutAction::PrevTab,
+        ShortcutAction::ToggleSidebar,
+        ShortcutAction::CommandPalette,
+        ShortcutAction::QuickOpen,
+        ShortcutAction::OpenSettings,
+        ShortcutAction::GitCommit,
+        ShortcutAction::ToggleFocusMode,
+        ShortcutAction::NewFile,
+        ShortcutAction::OpenFolder,
+        ShortcutAction::NewTerminal,
+        ShortcutAction::FindReferences,
+        ShortcutAction::FormatDocument,
+        ShortcutAction::RenameSymbol,
+    ];
+
+    /// 显示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            ShortcutAction::Save => "保存",
+            ShortcutAction::CloseTab => "关闭标签",
+            ShortcutAction::NextTab => "下一个标签",
+            ShortcutAction::PrevTab => "上一个标签",
+            ShortcutAction::ToggleSidebar => "切换侧栏",
+            ShortcutAction::CommandPalette => "命令面板",
+            ShortcutAction::QuickOpen => "快速打开",
+            ShortcutAction::OpenSettings => "打开设置",
+            ShortcutAction::GitCommit => "Git 提交窗口",
+            ShortcutAction::ToggleFocusMode => "专注模式",
+            ShortcutAction::NewFile => "新建文件",
+            ShortcutAction::OpenFolder => "打开文件夹",
+            ShortcutAction::NewTerminal => "新建终端",
+            ShortcutAction::FindReferences => "查找引用",
+            ShortcutAction::FormatDocument => "格式化文档",
+            ShortcutAction::RenameSymbol => "重命名符号",
+        }
+    }
+}
+
+impl ShortcutSettings {
+    /// 读取动作的按键串。
+    pub fn get(&self, action: ShortcutAction) -> &str {
+        match action {
+            ShortcutAction::Save => &self.save,
+            ShortcutAction::CloseTab => &self.close_tab,
+            ShortcutAction::NextTab => &self.next_tab,
+            ShortcutAction::PrevTab => &self.prev_tab,
+            ShortcutAction::ToggleSidebar => &self.toggle_sidebar,
+            ShortcutAction::CommandPalette => &self.command_palette,
+            ShortcutAction::QuickOpen => &self.quick_open,
+            ShortcutAction::OpenSettings => &self.open_settings,
+            ShortcutAction::GitCommit => &self.git_commit,
+            ShortcutAction::ToggleFocusMode => &self.toggle_focus_mode,
+            ShortcutAction::NewFile => &self.new_file,
+            ShortcutAction::OpenFolder => &self.open_folder,
+            ShortcutAction::NewTerminal => &self.new_terminal,
+            ShortcutAction::FindReferences => &self.find_references,
+            ShortcutAction::FormatDocument => &self.format_document,
+            ShortcutAction::RenameSymbol => &self.rename_symbol,
+        }
+    }
+
+    /// 修改动作的按键串。
+    pub fn get_mut(&mut self, action: ShortcutAction) -> &mut String {
+        match action {
+            ShortcutAction::Save => &mut self.save,
+            ShortcutAction::CloseTab => &mut self.close_tab,
+            ShortcutAction::NextTab => &mut self.next_tab,
+            ShortcutAction::PrevTab => &mut self.prev_tab,
+            ShortcutAction::ToggleSidebar => &mut self.toggle_sidebar,
+            ShortcutAction::CommandPalette => &mut self.command_palette,
+            ShortcutAction::QuickOpen => &mut self.quick_open,
+            ShortcutAction::OpenSettings => &mut self.open_settings,
+            ShortcutAction::GitCommit => &mut self.git_commit,
+            ShortcutAction::ToggleFocusMode => &mut self.toggle_focus_mode,
+            ShortcutAction::NewFile => &mut self.new_file,
+            ShortcutAction::OpenFolder => &mut self.open_folder,
+            ShortcutAction::NewTerminal => &mut self.new_terminal,
+            ShortcutAction::FindReferences => &mut self.find_references,
+            ShortcutAction::FormatDocument => &mut self.format_document,
+            ShortcutAction::RenameSymbol => &mut self.rename_symbol,
+        }
+    }
+}
+
 /// 应用设置根结构。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -136,6 +324,8 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     /// 语言服务器。
     pub lsp: LspSettings,
+    /// 快捷键。
+    pub shortcuts: ShortcutSettings,
 }
 
 /// 外观设置。
@@ -162,6 +352,7 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             terminal: TerminalSettings::default(),
             lsp: LspSettings::default(),
+            shortcuts: ShortcutSettings::default(),
         }
     }
 }
@@ -241,6 +432,21 @@ fontSize = 15.0
         assert_eq!(parsed.editor.font_size, 15.0);
         assert!(parsed.editor.auto_close_brackets);
         assert!(parsed.terminal.shell.is_empty());
+    }
+
+    #[test]
+    fn shortcuts_round_trip_and_customize() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.shortcuts.save, "ctrl-s");
+        settings.shortcuts.save = "ctrl-shift-s".into();
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let parsed = Settings::from_toml(&text).unwrap();
+        assert_eq!(parsed.shortcuts.save, "ctrl-shift-s");
+        assert_eq!(parsed.shortcuts.command_palette, "ctrl-shift-p");
+        assert_eq!(
+            settings.shortcuts.get(super::ShortcutAction::Save),
+            "ctrl-shift-s"
+        );
     }
 
     #[test]

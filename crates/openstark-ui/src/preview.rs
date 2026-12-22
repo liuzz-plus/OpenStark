@@ -56,6 +56,9 @@ pub struct PreviewView {
     active: Rc<Cell<bool>>,
     #[cfg(target_os = "windows")]
     error: Rc<RefCell<Option<String>>>,
+    /// 第二级降级：系统 Edge/Chrome 的 `--app` 窗口进程。
+    #[cfg(target_os = "windows")]
+    browser_child: Rc<RefCell<Option<std::process::Child>>>,
     #[cfg(not(target_os = "windows"))]
     error: Option<String>,
 }
@@ -95,6 +98,8 @@ impl PreviewView {
             active: Rc::new(Cell::new(true)),
             #[cfg(target_os = "windows")]
             error: Rc::new(RefCell::new(None)),
+            #[cfg(target_os = "windows")]
+            browser_child: Rc::new(RefCell::new(None)),
             #[cfg(not(target_os = "windows"))]
             error: None,
         }
@@ -239,6 +244,20 @@ impl PreviewView {
         }
     }
 
+    /// 取走页面自上次轮询后的滚动位置（scrollTop, scrollHeight, clientHeight），
+    /// 用于把预览页滚动反向同步到编辑器。
+    pub fn take_scroll_report(&self) -> Option<(f32, f32, f32)> {
+        #[cfg(target_os = "windows")]
+        {
+            self.take_page_messages();
+            self.scroll_metrics.borrow_mut().take()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
+
     /// 页面最近一次报告的滚动高度（逻辑像素）；未知时为 0。
     pub fn scroll_height(&self) -> f32 {
         #[cfg(target_os = "windows")]
@@ -261,6 +280,10 @@ impl Drop for PreviewView {
         {
             // 销毁 WebView2 控制器，释放子窗口与运行时占用。
             self.host.borrow_mut().take();
+            if let Some(mut child) = self.browser_child.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 }
@@ -288,6 +311,7 @@ impl Render for PreviewView {
                     let asset_dir = self.asset_dir.clone();
                     let pending_scroll = self.pending_scroll.clone();
                     let pending_dark = self.pending_dark.clone();
+                    let browser_child_slot = self.browser_child.clone();
                     // 在前台任务中创建 WebView2：初始化内部会泵 Windows 消息，
                     // 不能在 gpui 的借用周期或绘制过程中执行。
                     cx.spawn(async move |this, cx| {
@@ -344,7 +368,36 @@ impl Render for PreviewView {
                                 }
                             }
                             Err(err) => {
-                                *error_slot.borrow_mut() = Some(err.to_string());
+                                // 第二级降级：系统 Edge/Chrome 的 --app 窗口
+                                let mut opened = false;
+                                if let openstark_preview::PreviewBackend::BrowserApp(executable) =
+                                    openstark_preview::detect_backend()
+                                {
+                                    let _ = openstark_preview::markdown::ensure_assets(&asset_dir);
+                                    if let Ok(page_path) =
+                                        openstark_preview::markdown::write_page(&asset_dir, &html)
+                                    {
+                                        let profile_dir = asset_dir
+                                            .parent()
+                                            .map(|cache| cache.join("browser-app"))
+                                            .unwrap_or_else(|| asset_dir.join("browser-app"));
+                                        if let Ok(child) = openstark_preview::launch_browser_app(
+                                            &executable,
+                                            &page_path,
+                                            &profile_dir,
+                                            1000,
+                                            700,
+                                        ) {
+                                            *browser_child_slot.borrow_mut() = Some(child);
+                                            opened = true;
+                                        }
+                                    }
+                                }
+                                *error_slot.borrow_mut() = Some(if opened {
+                                    format!("{err}；已用系统浏览器窗口打开预览")
+                                } else {
+                                    err.to_string()
+                                });
                             }
                         }
                         let _ = this.update(cx, |_, cx| cx.notify());

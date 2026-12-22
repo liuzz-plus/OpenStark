@@ -267,6 +267,40 @@ pub fn stage_all(path: impl AsRef<Path>) -> Result<(), GitError> {
     Ok(())
 }
 
+/// 按勾选集合暂存指定文件（未勾选的变更从索引撤回到工作区状态）。返回暂存数量。
+pub fn stage_selection(path: impl AsRef<Path>, files: &[String]) -> Result<usize, GitError> {
+    let root = path.as_ref();
+    let snapshot = snapshot(root)?;
+    for change in &snapshot.changes {
+        let rel = change.path.to_string_lossy().replace(['\\', '/'], "/");
+        let selected = files.iter().any(|file| file == &rel);
+        if selected {
+            stage(root, &rel)?;
+        } else if change.staged() {
+            unstage(root, &rel)?;
+        }
+    }
+    Ok(files.len())
+}
+
+/// 回退到 `git` 命令行执行复杂操作（交互式 rebase、pull/push/fetch 等）。
+pub fn git_cli(path: impl AsRef<Path>, args: &[&str]) -> Result<String, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let root = repo
+        .workdir()
+        .map_or_else(|| repo.path().to_path_buf(), Path::to_path_buf);
+    let output = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(args)
+        .output()
+        .map_err(|err| git2::Error::from_str(&format!("执行 git 失败: {err}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(git2::Error::from_str(stderr.trim()).into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// 提交已暂存的变更，返回新提交哈希。
 pub fn commit(path: impl AsRef<Path>, message: &str) -> Result<String, GitError> {
     let repo = open_repo(path.as_ref())?;
@@ -627,6 +661,69 @@ mod tests {
         std::fs::write(dir.join(file), content).unwrap();
         stage(dir, file).unwrap();
         commit(dir, "initial").unwrap();
+    }
+
+    #[test]
+    fn stage_selection_only_stages_checked_files() {
+        let dir = init_repo("selection");
+        commit_initial(
+            &dir, "a.txt", "one
+",
+        );
+        std::fs::write(
+            dir.join("a.txt"),
+            "two
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.txt"),
+            "bee
+",
+        )
+        .unwrap();
+
+        let count = super::stage_selection(&dir, &["a.txt".to_string()]).unwrap();
+        assert_eq!(count, 1);
+        let snap = snapshot(&dir).unwrap();
+        let a = snap
+            .changes
+            .iter()
+            .find(|c| c.path.ends_with("a.txt"))
+            .unwrap();
+        let b = snap
+            .changes
+            .iter()
+            .find(|c| c.path.ends_with("b.txt"))
+            .unwrap();
+        assert!(a.staged());
+        assert!(!b.staged());
+
+        // 取消勾选后提交：仅包含勾选文件
+        super::stage_selection(&dir, &[]).unwrap();
+        let snap = snapshot(&dir).unwrap();
+        assert!(snap.changes.iter().all(|c| !c.staged()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_cli_runs_status() {
+        let dir = init_repo("cli");
+        commit_initial(
+            &dir, "a.txt", "one
+",
+        );
+        let output = super::git_cli(&dir, &["status", "--short"]).unwrap();
+        assert!(output.is_empty());
+        std::fs::write(
+            dir.join("a.txt"),
+            "changed
+",
+        )
+        .unwrap();
+        let output = super::git_cli(&dir, &["status", "--short"]).unwrap();
+        assert!(output.contains("a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
