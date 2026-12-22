@@ -18,9 +18,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, wait_with_pump,
+    CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler, wait_with_pump,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::core::PWSTR;
 use windows::core::{HSTRING, Interface as _, PCWSTR};
 
 /// WebView2 宿主：控制器、页面对象与显式用户数据目录。
@@ -28,6 +30,7 @@ pub struct WebView2Host {
     controller: Rc<ICoreWebView2Controller>,
     webview: Rc<ICoreWebView2>,
     user_data_dir: PathBuf,
+    messages: Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 impl WebView2Host {
@@ -116,11 +119,90 @@ impl WebView2Host {
             let _ = controller.SetIsVisible(true);
         }
 
+        let messages: Rc<std::cell::RefCell<Vec<String>>> =
+            Rc::new(std::cell::RefCell::new(Vec::new()));
+        let inbox = messages.clone();
+        // SAFETY: 事件处理器在 UI 线程回调；收到的消息暂存在 Shared 列表由上层排空。
+        unsafe {
+            let mut token = 0;
+            let _ = webview.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_webview, args| {
+                    if let Some(args) = args {
+                        let mut raw = PWSTR::null();
+                        if args.WebMessageAsJson(&mut raw).is_ok() && !raw.is_null() {
+                            if let Ok(text) = raw.to_string() {
+                                inbox.borrow_mut().push(text);
+                            }
+                            CoTaskMemFree(Some(raw.as_ptr().cast()));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
         Ok(Self {
             controller,
             webview,
             user_data_dir,
+            messages,
         })
+    }
+
+    /// 执行页面脚本（`ExecuteScript`），忽略完成回调。
+    pub fn execute_script(&self, script: &str) -> Result<()> {
+        let script = HSTRING::from(script);
+        // SAFETY: 页面在 UI 线程创建。
+        unsafe {
+            self.webview
+                .ExecuteScript(
+                    &script,
+                    &webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                )
+                .map_err(|err| anyhow!("执行脚本失败: {err}"))
+        }
+    }
+
+    /// 取走页面通过 `window.chrome.webview.postMessage` 发来的消息。
+    pub fn take_messages(&self) -> Vec<String> {
+        std::mem::take(&mut *self.messages.borrow_mut())
+    }
+
+    /// 把主机名映射到本地资源目录（`SetVirtualHostNameToFolderMapping`，`https` 访问）。
+    pub fn map_virtual_host(&self, host: &str, folder: &Path) -> Result<()> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        let host = HSTRING::from(host);
+        let folder = HSTRING::from(
+            folder
+                .to_str()
+                .ok_or_else(|| anyhow!("资源目录不是有效 UTF-8"))?,
+        );
+        // SAFETY: 页面在 UI 线程创建；文件夹在映射期间保持存在。
+        unsafe {
+            let webview3 = self
+                .webview
+                .cast::<ICoreWebView2_3>()
+                .map_err(|err| anyhow!("WebView2 版本不支持虚拟主机映射: {err}"))?;
+            webview3
+                .SetVirtualHostNameToFolderMapping(
+                    &host,
+                    &folder,
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                )
+                .map_err(|err| anyhow!("设置虚拟主机映射失败: {err}"))
+        }
+    }
+
+    /// 导航到 URL（`Navigate`，须先调用 [`Self::map_virtual_host`]）。
+    pub fn navigate(&self, url: &str) -> Result<()> {
+        let url = HSTRING::from(url);
+        // SAFETY: 页面在 UI 线程创建。
+        unsafe {
+            self.webview
+                .Navigate(&url)
+                .map_err(|err| anyhow!("导航失败: {err}"))
+        }
     }
 
     /// 展示内联 HTML（`NavigateToString`）。

@@ -19,13 +19,17 @@ license = "Apache-2.0"
 repository = "https://github.com/liuzz-plus/OpenStark"
 
 [workspace.dependencies]
+openstark-editor-core = { path = "crates/openstark-editor-core" }
+openstark-git = { path = "crates/openstark-git" }
+openstark-lsp = { path = "crates/openstark-lsp" }
 openstark-preview = { path = "crates/openstark-preview" }
+openstark-search = { path = "crates/openstark-search" }
 openstark-terminal = { path = "crates/openstark-terminal" }
 openstark-ui = { path = "crates/openstark-ui" }
 
 # GUI：锁定 gpui 0.3 与 gpui-component 1.1（Windows 使用 DX11 后端）
 gpui = "=0.3.0"
-gpui-component = "=1.1.0"
+gpui-component = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-java", "tree-sitter-typescript", "tree-sitter-javascript", "tree-sitter-html", "tree-sitter-css", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-toml"] }
 gpui-kit-assets = "=1.1.0"
 gpui_platform = "=0.3.0"
 
@@ -36,6 +40,11 @@ raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+toml = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+notify = "9"
+tree-sitter = "0.27"
+tree-sitter-xml = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

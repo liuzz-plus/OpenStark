@@ -1,7 +1,7 @@
 //! 终端视图：PTY + alacritty_terminal 网格的 gpui 自绘。
 //!
-//! 阶段 0 验证最小闭环：启动 `powershell.exe`（ConPTY），读取输出喂给终端解析，
-//! 每帧从网格快照取可见区域，按前景/背景/粗斜体属性绘制文本。
+//! 支持键盘输入（含常用控制键与方向键序列）、鼠标滚轮回滚、
+//! 选择复制、按视图尺寸自动调整行列数。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FontStyle, FontWeight, HighlightStyle, IntoElement, Render, StyledText, TextStyle,
-    Window, div, px,
+    Context, FocusHandle, FontStyle, FontWeight, HighlightStyle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Render, ScrollEvent, SharedString, StyledText,
+    TextStyle, Window, div, px,
 };
 use gpui_component::ActiveTheme;
 use openstark_terminal::{PtySession, TerminalSession, spawn_shell};
@@ -19,6 +20,8 @@ use openstark_terminal::{PtySession, TerminalSession, spawn_shell};
 const FONT_SIZE: f32 = 13.;
 /// 行高。
 const LINE_HEIGHT: f32 = 20.;
+/// 字符宽度（等宽字体近似值，用于计算列数）。
+const CHAR_WIDTH: f32 = 8.;
 
 /// 终端视图。
 pub struct TerminalView {
@@ -30,6 +33,16 @@ pub struct TerminalView {
     rows: usize,
     shell: Option<String>,
     error: Option<String>,
+    /// 最近一次的终端区域尺寸（逻辑像素），用于计算行列数与适配。
+    viewport: Option<(f32, f32)>,
+    /// 选择起点（行, 列）。
+    selection_start: Option<(usize, usize)>,
+    /// 选择终点（行, 列）。
+    selection_end: Option<(usize, usize)>,
+    /// 键盘焦点（延迟到首次渲染创建）。
+    focus_handle: Option<FocusHandle>,
+    /// 最近一次绘制捕获的可用区域尺寸。
+    pending_size: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
 }
 
 impl TerminalView {
@@ -44,6 +57,11 @@ impl TerminalView {
             rows: rows.max(1),
             shell: None,
             error: None,
+            viewport: None,
+            selection_start: None,
+            selection_end: None,
+            focus_handle: None,
+            pending_size: std::rc::Rc::new(std::cell::Cell::new(None)),
         }
     }
 
@@ -58,6 +76,11 @@ impl TerminalView {
             rows,
             shell: None,
             error: None,
+            viewport: None,
+            selection_start: None,
+            selection_end: None,
+            focus_handle: None,
+            pending_size: std::rc::Rc::new(std::cell::Cell::new(None)),
         };
         match spawn_shell(columns as u16, rows as u16, None) {
             Ok(mut pty) => match pty.start_reader(view.stop.clone()) {
@@ -87,12 +110,41 @@ impl TerminalView {
 
     /// 调整终端与 PTY 尺寸。
     pub fn resize(&mut self, columns: usize, rows: usize) {
-        self.columns = columns.max(2);
-        self.rows = rows.max(1);
+        let columns = columns.max(2);
+        let rows = rows.max(1);
+        if columns == self.columns && rows == self.rows {
+            return;
+        }
+        self.columns = columns;
+        self.rows = rows;
         self.session.resize(self.columns, self.rows);
         if let Some(pty) = self.pty.as_ref() {
             let _ = pty.resize(self.columns as u16, self.rows as u16);
         }
+    }
+
+    /// 按视图区域逻辑像素计算并应用行列数。
+    pub fn fit_viewport(&mut self, width: f32, height: f32) -> bool {
+        if width <= 0. || height <= 0. {
+            return false;
+        }
+        if let Some((last_w, last_h)) = self.viewport
+            && (last_w - width).abs() < 1.0
+            && (last_h - height).abs() < 1.0
+        {
+            return false;
+        }
+        self.viewport = Some((width, height));
+        let columns = ((width - 24.) / CHAR_WIDTH).floor().max(2.) as usize;
+        let rows = ((height - 24.) / LINE_HEIGHT).floor().max(1.) as usize;
+        let changed = columns != self.columns || rows != self.rows;
+        self.resize(columns, rows);
+        changed
+    }
+
+    /// 当前历史缓冲行数。
+    pub fn history_size(&self) -> usize {
+        self.session.history_size()
     }
 
     /// 排空 PTY 输出并解析，自动回写终端查询应答（如 ConPTY 的 DSR），返回是否有新数据。
@@ -109,6 +161,12 @@ impl TerminalView {
         }
         if !responses.is_empty() {
             let _ = self.write(&responses);
+        }
+        if changed {
+            self.session.set_display_offset(0);
+        }
+        if let Some((width, height)) = self.pending_size.take() {
+            self.fit_viewport(width, height);
         }
         changed
     }
@@ -133,6 +191,110 @@ impl TerminalView {
         self.shell.as_deref()
     }
 
+    /// 发送按键对应的字节序列（返回是否已处理）。
+    pub fn handle_key(&mut self, key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
+        let bytes: Vec<u8> = match key {
+            "enter" => b"\r".to_vec(),
+            "backspace" => {
+                if ctrl {
+                    b"\x08".to_vec()
+                } else {
+                    vec![0x7f]
+                }
+            }
+            "tab" => b"\t".to_vec(),
+            "escape" => vec![0x1b],
+            "up" => b"\x1b[A".to_vec(),
+            "down" => b"\x1b[B".to_vec(),
+            "right" => b"\x1b[C".to_vec(),
+            "left" => b"\x1b[D".to_vec(),
+            "home" => b"\x1b[H".to_vec(),
+            "end" => b"\x1b[F".to_vec(),
+            "pageup" => b"\x1b[5~".to_vec(),
+            "pagedown" => b"\x1b[6~".to_vec(),
+            "delete" => b"\x1b[3~".to_vec(),
+            "insert" => b"\x1b[2~".to_vec(),
+            _ => {
+                let Some(key_char) = key_char(key) else {
+                    return false;
+                };
+                if ctrl {
+                    // Ctrl+A..Z -> 0x01..0x1A；Ctrl+C 是中断信号
+                    let upper = key_char.to_ascii_uppercase();
+                    let bytes = upper.as_bytes();
+                    if bytes.len() == 1 && bytes[0].is_ascii_uppercase() {
+                        let byte = bytes[0] - b'@';
+                        if alt { vec![0x1b, byte] } else { vec![byte] }
+                    } else {
+                        return false;
+                    }
+                } else if alt {
+                    let mut out = vec![0x1b];
+                    out.extend_from_slice(key_char.as_bytes());
+                    out
+                } else {
+                    let _ = shift;
+                    key_char.as_bytes().to_vec()
+                }
+            }
+        };
+        self.write(&bytes).is_ok()
+    }
+
+    /// 提取当前选择（或全部可见文本）的字符串。
+    pub fn selection_text(&self, all: bool) -> Option<String> {
+        let lines = self.screen_lines();
+        if all {
+            return Some(lines.join("\n"));
+        }
+        let (Some((sr, sc)), Some((er, ec))) = (self.selection_start, self.selection_end) else {
+            return None;
+        };
+        let ((sr, sc), (er, ec)) = if (sr, sc) <= (er, ec) {
+            ((sr, sc), (er, ec))
+        } else {
+            ((er, ec), (sr, sc))
+        };
+        let mut out = Vec::new();
+        for (row, line) in lines.iter().enumerate() {
+            if row < sr || row > er {
+                continue;
+            }
+            let chars: Vec<char> = line.chars().collect();
+            let start = if row == sr { sc.min(chars.len()) } else { 0 };
+            let end = if row == er {
+                ec.min(chars.len())
+            } else {
+                chars.len()
+            };
+            if start <= end {
+                out.push(chars[start..end].iter().collect::<String>());
+            }
+        }
+        Some(out.join("\n"))
+    }
+
+    /// 开始选择（清空旧选择）。
+    fn begin_selection(&mut self, row: usize, column: usize) {
+        self.selection_start = Some((row, column));
+        self.selection_end = Some((row, column));
+    }
+
+    /// 更新选择终点。
+    fn update_selection(&mut self, row: usize, column: usize) {
+        if self.selection_start.is_some() {
+            self.selection_end = Some((row, column));
+        }
+    }
+
+    /// 是否处于选择状态。
+    fn has_selection(&self) -> bool {
+        matches!(
+            (self.selection_start, self.selection_end),
+            (Some(start), Some(end)) if start != end
+        )
+    }
+
     /// 后台轮询任务：有输出时通知重绘。
     pub fn spawn_refresh(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -154,6 +316,54 @@ impl TerminalView {
         })
         .detach();
     }
+
+    /// 滚动终端历史（正数向上、负数向下）。
+    pub fn scroll(&mut self, delta: isize) {
+        self.session.scroll_display(delta);
+    }
+
+    /// 当前历史偏移。
+    pub fn display_offset(&self) -> usize {
+        self.session.display_offset()
+    }
+
+    /// 聚焦终端（接收键盘输入）。
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.focus_handle {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// 是否已获得焦点。
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    /// 复制当前选择（`all` 为 true 时复制全部可见文本）到剪贴板。
+    pub fn copy_to_clipboard(&self, all: bool, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selection_text(all) else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        true
+    }
+
+    /// 粘贴剪贴板文本。
+    pub fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(item) = cx.read_from_clipboard()
+            && let Some(text) = item.text()
+        {
+            return self.write(text.as_bytes()).is_ok();
+        }
+        false
+    }
+
+    /// 清空可见屏幕（滚动历史并触发清屏序列）。
+    pub fn clear_screen(&mut self) {
+        let _ = self.write(b"");
+    }
 }
 
 impl Drop for TerminalView {
@@ -162,6 +372,15 @@ impl Drop for TerminalView {
         if let Some(pty) = self.pty.as_mut() {
             pty.kill();
         }
+    }
+}
+
+/// 单键字符事件判定。
+fn key_char(key: &str) -> Option<String> {
+    if key.chars().count() == 1 {
+        Some(key.to_owned())
+    } else {
+        None
     }
 }
 
@@ -228,6 +447,12 @@ impl Render for TerminalView {
         let background = theme.background;
         let muted = theme.muted_foreground;
 
+        let focus_handle = self
+            .focus_handle
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+
+        let pending_size = self.pending_size.clone();
         let mut root = div()
             .flex()
             .flex_col()
@@ -235,7 +460,77 @@ impl Render for TerminalView {
             .bg(background)
             .text_color(foreground)
             .p(px(12.))
-            .gap(px(4.));
+            .gap(px(4.))
+            .track_focus(&focus_handle)
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(bounds) = bounds.first() {
+                    pending_size.set(Some((
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    )));
+                }
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                let keystroke = &event.keystroke;
+                let key = keystroke.key.as_str();
+                if key == "c" && keystroke.modifiers.control && this.has_selection() {
+                    this.copy_to_clipboard(false, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "v" && keystroke.modifiers.control {
+                    this.paste_from_clipboard(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.handle_key(
+                    key,
+                    keystroke.modifiers.control,
+                    keystroke.modifiers.alt,
+                    keystroke.modifiers.shift,
+                ) {
+                    this.selection_start = None;
+                    this.selection_end = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
+                let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
+                let lines = (f32::from(delta) / LINE_HEIGHT).round() as isize;
+                if lines != 0 {
+                    this.scroll(lines);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if let Some(handle) = &this.focus_handle {
+                        handle.focus(window, cx);
+                    }
+                    let x = f32::from(event.position.x) - 12.;
+                    let y = f32::from(event.position.y) - 12.;
+                    let row = (y / LINE_HEIGHT).floor().max(0.) as usize;
+                    let col = (x / CHAR_WIDTH).floor().max(0.) as usize;
+                    if row < this.rows {
+                        this.begin_selection(row, col);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) && this.selection_start.is_some()
+                {
+                    let x = f32::from(event.position.x) - 12.;
+                    let y = f32::from(event.position.y) - 12.;
+                    let row = (y / LINE_HEIGHT).floor().max(0.) as usize;
+                    let col = (x / CHAR_WIDTH).floor().max(0.) as usize;
+                    this.update_selection(row.min(this.rows.saturating_sub(1)), col);
+                    cx.notify();
+                }
+            }));
 
         if let Some(error) = &self.error {
             root = root
@@ -257,7 +552,7 @@ impl Render for TerminalView {
         for row in &snapshot.rows {
             let line: String = row.iter().map(|(ch, _)| *ch).collect();
             let trimmed = line.trim_end();
-            let text: gpui::SharedString = if trimmed.is_empty() {
+            let text: SharedString = if trimmed.is_empty() {
                 " ".into()
             } else {
                 trimmed.to_owned().into()
@@ -310,5 +605,33 @@ mod tests {
         assert!(!highlights.is_empty());
         assert!(highlights[0].1.font_weight.is_some());
         assert!(highlights[0].1.color.is_some());
+    }
+
+    /// 选择复制：跨行选择返回选中文本。
+    #[test]
+    fn selection_copy_returns_selected_text() {
+        let mut session = TerminalSession::new(20, 4);
+        session.feed(b"hello\r\nworld");
+        let mut view = TerminalView::from_session(session, 20, 4);
+        view.begin_selection(0, 1);
+        view.update_selection(1, 3);
+        assert!(view.has_selection());
+        assert_eq!(view.selection_text(false).as_deref(), Some("ello\nwor"));
+        assert_eq!(
+            view.selection_text(true),
+            Some("hello\nworld\n\n".to_owned())
+        );
+    }
+
+    /// 视口尺寸适配会更新行列并同步到 PTY 请求。
+    #[test]
+    fn fit_viewport_updates_columns_and_rows() {
+        let session = TerminalSession::new(10, 2);
+        let mut view = TerminalView::from_session(session, 10, 2);
+        assert!(view.fit_viewport(824., 424.));
+        let (cols, rows) = view.size();
+        assert_eq!(cols, 100);
+        assert_eq!(rows, 20);
+        assert!(!view.fit_viewport(824., 424.));
     }
 }

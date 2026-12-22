@@ -11,9 +11,22 @@ async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
+image.workspace = true
+notify.workspace = true
+openstark-editor-core.workspace = true
+openstark-git.workspace = true
+openstark-lsp.workspace = true
+lsp-types.workspace = true
 openstark-preview.workspace = true
+openstark-search.workspace = true
 openstark-terminal.workspace = true
 raw-window-handle.workspace = true
+ropey.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-xml.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation"] }

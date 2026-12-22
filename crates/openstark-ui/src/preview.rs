@@ -28,8 +28,13 @@ type SharedBounds = Rc<RefCell<Option<(Bounds<Pixels>, f32)>>>;
 /// WebView2 预览宿主视图。
 pub struct PreviewView {
     html: String,
+    /// WebView2 不可用时的原生降级文本。
+    fallback: String,
     #[cfg(target_os = "windows")]
     user_data_dir: PathBuf,
+    /// 预览资源目录（KaTeX / Mermaid），映射为虚拟主机。
+    #[cfg(target_os = "windows")]
+    asset_dir: PathBuf,
     #[cfg(target_os = "windows")]
     host: Rc<RefCell<Option<WebView2Host>>>,
     /// 最近一次绘制捕获的逻辑 bounds 与 DPI 缩放。
@@ -38,6 +43,14 @@ pub struct PreviewView {
     /// 是否已开始创建 WebView2。
     #[cfg(target_os = "windows")]
     started: bool,
+    /// 页面尚未创建时是否已完成加载。
+    #[cfg(target_os = "windows")]
+    pending_scroll: Rc<Cell<Option<f32>>>,
+    #[cfg(target_os = "windows")]
+    pending_dark: Rc<Cell<Option<bool>>>,
+    /// 页面报告的滚动指标：(scrollTop, scrollHeight, clientHeight)。
+    #[cfg(target_os = "windows")]
+    scroll_metrics: Rc<RefCell<Option<(f32, f32, f32)>>>,
     /// 当前是否处于激活（显示）状态。
     #[cfg(target_os = "windows")]
     active: Rc<Cell<bool>>,
@@ -54,16 +67,30 @@ impl PreviewView {
         let user_data_dir = user_data_dir.into();
         #[cfg(not(target_os = "windows"))]
         let _ = user_data_dir.into();
+        #[cfg(target_os = "windows")]
+        let asset_dir = user_data_dir
+            .parent()
+            .map(|cache| cache.join("preview"))
+            .unwrap_or_else(|| PathBuf::from("preview-assets"));
         Self {
             html: html.into(),
+            fallback: String::new(),
             #[cfg(target_os = "windows")]
             user_data_dir,
+            #[cfg(target_os = "windows")]
+            asset_dir,
             #[cfg(target_os = "windows")]
             host: Rc::new(RefCell::new(None)),
             #[cfg(target_os = "windows")]
             bounds: Rc::new(RefCell::new(None)),
             #[cfg(target_os = "windows")]
             started: false,
+            #[cfg(target_os = "windows")]
+            pending_scroll: Rc::new(Cell::new(None)),
+            #[cfg(target_os = "windows")]
+            pending_dark: Rc::new(Cell::new(None)),
+            #[cfg(target_os = "windows")]
+            scroll_metrics: Rc::new(RefCell::new(None)),
             #[cfg(target_os = "windows")]
             active: Rc::new(Cell::new(true)),
             #[cfg(target_os = "windows")]
@@ -77,10 +104,12 @@ impl PreviewView {
     pub fn set_html(&mut self, html: impl Into<String>, cx: &mut Context<Self>) {
         self.html = html.into();
         #[cfg(target_os = "windows")]
-        if let Some(host) = self.host.borrow().as_ref()
-            && let Err(err) = host.navigate_to_string(&self.html)
-        {
-            *self.error.borrow_mut() = Some(err.to_string());
+        if let Some(host) = self.host.borrow().as_ref() {
+            if let Err(err) = openstark_preview::markdown::write_page(&self.asset_dir, &self.html) {
+                *self.error.borrow_mut() = Some(format!("写入预览页面失败: {err}"));
+            } else if let Err(err) = host.navigate(&openstark_preview::markdown::page_url()) {
+                *self.error.borrow_mut() = Some(err.to_string());
+            }
         }
         cx.notify();
     }
@@ -108,6 +137,11 @@ impl PreviewView {
         }
     }
 
+    /// 设置 WebView2 不可用时的原生降级文本。
+    pub fn set_fallback(&mut self, text: impl Into<String>) {
+        self.fallback = text.into();
+    }
+
     /// 当前加载的 HTML。
     pub fn html(&self) -> &str {
         &self.html
@@ -129,6 +163,95 @@ impl PreviewView {
     #[cfg(target_os = "windows")]
     pub fn has_host(&self) -> bool {
         self.host.borrow().is_some()
+    }
+
+    /// 设置页面主题（深浅）。
+    pub fn set_dark(&self, dark: bool) {
+        #[cfg(target_os = "windows")]
+        {
+            self.pending_dark.set(Some(dark));
+            if let Some(host) = self.host.borrow().as_ref() {
+                let script = format!(
+                    "window.postMessage({{type:'setTheme',dark:{}}}, '*');",
+                    if dark { "true" } else { "false" }
+                );
+                let _ = host.execute_script(&script);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = dark;
+    }
+
+    /// 把预览页滚动到指定纵向位置（逻辑像素）。
+    pub fn scroll_to(&self, y: f32) {
+        #[cfg(target_os = "windows")]
+        {
+            self.pending_scroll.set(Some(y.max(0.)));
+            if let Some(host) = self.host.borrow().as_ref() {
+                let script = format!(
+                    "window.postMessage({{type:'scrollTo',y:{}}}, '*');",
+                    y.max(0.).round()
+                );
+                let _ = host.execute_script(&script);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = y;
+    }
+
+    /// 排空页面通过 `window.chrome.webview.postMessage` 发来的消息 JSON。
+    pub fn take_page_messages(&self) -> Vec<String> {
+        #[cfg(target_os = "windows")]
+        {
+            let messages = self
+                .host
+                .borrow()
+                .as_ref()
+                .map(|host| host.take_messages())
+                .unwrap_or_default();
+            for message in &messages {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+                    && value.get("type").and_then(|t| t.as_str()).is_some()
+                {
+                    let scroll_top = value
+                        .get("scrollTop")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.) as f32;
+                    let scroll_height = value
+                        .get("scrollHeight")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.) as f32;
+                    let client_height = value
+                        .get("clientHeight")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.) as f32;
+                    if scroll_height > 0. {
+                        *self.scroll_metrics.borrow_mut() =
+                            Some((scroll_top, scroll_height, client_height));
+                    }
+                }
+            }
+            messages
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// 页面最近一次报告的滚动高度（逻辑像素）；未知时为 0。
+    pub fn scroll_height(&self) -> f32 {
+        #[cfg(target_os = "windows")]
+        {
+            self.scroll_metrics
+                .borrow()
+                .map(|(_, height, _)| height)
+                .unwrap_or(0.)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            0.
+        }
     }
 }
 
@@ -162,6 +285,9 @@ impl Render for PreviewView {
                     let bounds_slot = self.bounds.clone();
                     let error_slot = self.error.clone();
                     let active_slot = self.active.clone();
+                    let asset_dir = self.asset_dir.clone();
+                    let pending_scroll = self.pending_scroll.clone();
+                    let pending_dark = self.pending_dark.clone();
                     // 在前台任务中创建 WebView2：初始化内部会泵 Windows 消息，
                     // 不能在 gpui 的借用周期或绘制过程中执行。
                     cx.spawn(async move |this, cx| {
@@ -169,8 +295,39 @@ impl Render for PreviewView {
                             WebView2Host::new(HWND(hwnd as *mut core::ffi::c_void), &user_data_dir);
                         match created {
                             Ok(host) => {
-                                if let Err(err) = host.navigate_to_string(&html) {
+                                if let Err(err) =
+                                    openstark_preview::markdown::ensure_assets(&asset_dir)
+                                {
+                                    *error_slot.borrow_mut() =
+                                        Some(format!("写入预览资源失败: {err}"));
+                                } else if let Err(err) =
+                                    openstark_preview::markdown::write_page(&asset_dir, &html)
+                                {
+                                    *error_slot.borrow_mut() =
+                                        Some(format!("写入预览页面失败: {err}"));
+                                } else if let Err(err) = host.map_virtual_host(
+                                    openstark_preview::markdown::ASSET_HOST,
+                                    &asset_dir,
+                                ) {
                                     *error_slot.borrow_mut() = Some(err.to_string());
+                                } else if let Err(err) =
+                                    host.navigate(&openstark_preview::markdown::page_url())
+                                {
+                                    *error_slot.borrow_mut() = Some(err.to_string());
+                                }
+                                if let Some(dark) = pending_dark.get() {
+                                    let script = format!(
+                                        "window.postMessage({{type:'setTheme',dark:{}}}, '*');",
+                                        if dark { "true" } else { "false" }
+                                    );
+                                    let _ = host.execute_script(&script);
+                                }
+                                if let Some(y) = pending_scroll.get() {
+                                    let script = format!(
+                                        "window.postMessage({{type:'scrollTo',y:{}}}, '*');",
+                                        y.round()
+                                    );
+                                    let _ = host.execute_script(&script);
                                 }
                                 host.set_visible(active_slot.get());
                                 *host_slot.borrow_mut() = Some(host);
@@ -196,6 +353,38 @@ impl Render for PreviewView {
                 }
             }
 
+            // 首次创建后同步当前 bounds（防止 bounds 捕获晚于同步时机）
+            if let Some(host) = self.host.borrow().as_ref()
+                && let Some((bounds, scale)) = *self.bounds.borrow()
+                && f32::from(bounds.size.width) > 0.
+            {
+                host.sync_bounds(
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                    scale,
+                );
+            }
+            let error = self.error.borrow().clone();
+            if let Some(error) = error {
+                let mut fallback = div()
+                    .size_full()
+                    .bg(gpui::rgb(0x1c1c1e))
+                    .text_color(gpui::rgb(0xe5e5ea))
+                    .p(gpui::px(16.))
+                    .child(format!("WebView2 预览不可用：{error}"))
+                    .child("已降级为原生渲染");
+                if !self.fallback.is_empty() {
+                    fallback = fallback.child(
+                        div()
+                            .mt_2()
+                            .text_size(gpui::px(13.))
+                            .child(self.fallback.clone()),
+                    );
+                }
+                return fallback.into_any_element();
+            }
             let host_slot = self.host.clone();
             let bounds_slot = self.bounds.clone();
             div()

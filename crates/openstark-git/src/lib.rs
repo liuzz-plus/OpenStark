@@ -1,10 +1,12 @@
-//! Git 能力：仓库发现、工作区状态与变更列表。
+//! Git 能力：仓库发现、工作区状态、暂存、提交、分支、日志、Diff、Stash 与回滚。
 //!
 //! 常规操作走 `git2`；交互式 rebase 等复杂操作由上层回退到 git 命令行。
 
 use std::path::{Path, PathBuf};
 
-use git2::{Repository, Status, StatusOptions};
+use git2::{
+    BranchType, DiffFormat, DiffOptions, Oid, Repository, Sort, StashFlags, Status, StatusOptions,
+};
 use thiserror::Error;
 
 /// Git 模块错误。
@@ -13,6 +15,9 @@ pub enum GitError {
     /// 底层 libgit2 错误。
     #[error(transparent)]
     Git(#[from] git2::Error),
+    /// 路径不在仓库内。
+    #[error("路径不在 Git 仓库内: {0}")]
+    NotRepository(PathBuf),
 }
 
 /// 单个变更路径及其状态。
@@ -22,6 +27,51 @@ pub struct Change {
     pub path: PathBuf,
     /// 工作区与暂存区的原始状态位。
     pub status: Status,
+}
+
+impl Change {
+    /// 状态字母（IDEA 风格）：A 新增、M 修改、D 删除、R 重命名、U 未跟踪、C 冲突。
+    pub fn letter(&self) -> char {
+        let status = self.status;
+        if status.is_conflicted() {
+            return 'C';
+        }
+        if status.contains(Status::WT_NEW) || status.contains(Status::INDEX_NEW) {
+            return 'A';
+        }
+        if status.contains(Status::WT_DELETED) || status.contains(Status::INDEX_DELETED) {
+            return 'D';
+        }
+        if status.contains(Status::WT_RENAMED) || status.contains(Status::INDEX_RENAMED) {
+            return 'R';
+        }
+        if status.contains(Status::WT_MODIFIED) || status.contains(Status::INDEX_MODIFIED) {
+            return 'M';
+        }
+        '?'
+    }
+
+    /// 是否未跟踪（仅工作区新文件）。
+    pub fn is_untracked(&self) -> bool {
+        self.status.contains(Status::WT_NEW) && !self.status.contains(Status::INDEX_NEW)
+    }
+
+    /// 是否已暂存（索引中有变更）。
+    pub fn staged(&self) -> bool {
+        self.status.intersects(
+            Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED,
+        )
+    }
+
+    /// 是否有未暂存的工作区变更。
+    pub fn unstaged(&self) -> bool {
+        self.status.intersects(
+            Status::WT_NEW | Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_RENAMED,
+        )
+    }
 }
 
 /// 仓库摘要：根目录、分支与变更。
@@ -35,68 +85,564 @@ pub struct RepoSnapshot {
     pub changes: Vec<Change>,
 }
 
+/// 分支信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchInfo {
+    /// 分支名。
+    pub name: String,
+    /// 是否远程分支。
+    pub remote: bool,
+    /// 是否当前分支。
+    pub is_head: bool,
+}
+
+/// 提交摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    /// 短哈希（前 7 位）。
+    pub id: String,
+    /// 完整哈希。
+    pub full_id: String,
+    /// 提交信息第一行。
+    pub summary: String,
+    /// 作者名。
+    pub author: String,
+    /// 提交时间（Unix 秒）。
+    pub time: i64,
+    /// 父提交短哈希列表。
+    pub parents: Vec<String>,
+}
+
+/// Diff 行类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    /// 上下文行。
+    Context,
+    /// 新增行。
+    Added,
+    /// 删除行。
+    Removed,
+    /// hunk 头。
+    Hunk,
+    /// 文件头。
+    Header,
+}
+
+/// 单行 Diff。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    /// 行类型。
+    pub kind: DiffLineKind,
+    /// 旧文件行号（1 起，hunk 头为 0）。
+    pub old_lineno: Option<u32>,
+    /// 新文件行号（1 起）。
+    pub new_lineno: Option<u32>,
+    /// 行内容（不含前缀符号）。
+    pub content: String,
+}
+
+/// 单文件 Diff 统计与行集合。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileDiff {
+    /// 相对路径。
+    pub path: PathBuf,
+    /// 新增行数。
+    pub additions: usize,
+    /// 删除行数。
+    pub deletions: usize,
+    /// 差异行。
+    pub lines: Vec<DiffLine>,
+}
+
+fn open_repo(path: &Path) -> Result<Repository, GitError> {
+    Repository::discover(path).map_err(|_| GitError::NotRepository(path.to_path_buf()))
+}
+
+fn status_options() -> StatusOptions {
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true);
+    options
+}
+
 /// 打开仓库并读取摘要。
 pub fn snapshot(path: impl AsRef<Path>) -> Result<RepoSnapshot, GitError> {
-    let repo = Repository::discover(path)?;
+    let repo = open_repo(path.as_ref())?;
+    Ok(snapshot_of(&repo))
+}
+
+fn snapshot_of(repo: &Repository) -> RepoSnapshot {
     let root = repo
         .workdir()
-        .map_or_else(|| repo.path().to_path_buf(), Path::to_path_buf);
+        .map_or_else(|| repo.path().to_path_buf(), Path::to_path_buf)
+        .to_path_buf();
     let head_branch = repo
         .head()
         .ok()
         .filter(|head| head.is_branch())
         .and_then(|head| head.shorthand().ok().map(ToOwned::to_owned));
 
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let statuses = repo.statuses(Some(&mut options))?;
-    let changes = statuses
-        .iter()
-        .filter_map(|entry| {
-            let status = entry.status();
-            if status == Status::CURRENT {
-                return None;
-            }
-            let path = entry.path().ok()?;
-            Some(Change {
-                path: PathBuf::from(path),
-                status,
-            })
+    let changes = repo
+        .statuses(Some(&mut status_options()))
+        .map(|statuses| {
+            statuses
+                .iter()
+                .filter_map(|entry| {
+                    let status = entry.status();
+                    if status == Status::CURRENT {
+                        return None;
+                    }
+                    let path = entry.path().ok()?;
+                    Some(Change {
+                        path: PathBuf::from(path.replace('\\', "/")),
+                        status,
+                    })
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
 
-    Ok(RepoSnapshot {
+    RepoSnapshot {
         root,
         head_branch,
         changes,
-    })
+    }
+}
+
+/// 暂存单个路径。
+pub fn stage(path: impl AsRef<Path>, file: &str) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let mut index = repo.index()?;
+    let full = repo.workdir().unwrap_or(Path::new(".")).join(file);
+    if full.exists() {
+        index.add_path(Path::new(file))?;
+    } else {
+        index.remove_path(Path::new(file))?;
+    }
+    index.write()?;
+    Ok(())
+}
+
+/// 取消暂存单个路径（回到 HEAD 的索引状态）。
+pub fn unstage(path: impl AsRef<Path>, file: &str) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    match repo.head() {
+        Ok(head) => {
+            let commit = head.peel_to_commit()?;
+            repo.reset_default(Some(commit.as_object()), [Path::new(file)])?;
+        }
+        Err(_) => {
+            // 尚无提交：直接从索引移除，保留工作区文件
+            let mut index = repo.index()?;
+            index.remove_path(Path::new(file))?;
+            index.write()?;
+        }
+    }
+    Ok(())
+}
+
+/// 暂存全部变更。
+pub fn stage_all(path: impl AsRef<Path>) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let mut index = repo.index()?;
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
+    // 同步删除
+    let head_tree = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    for entry in statuses.iter() {
+        if entry.status().contains(Status::WT_DELETED)
+            && let Ok(p) = entry.path()
+        {
+            index.remove_path(Path::new(p))?;
+        }
+    }
+    let _ = head_tree;
+    index.write()?;
+    Ok(())
+}
+
+/// 提交已暂存的变更，返回新提交哈希。
+pub fn commit(path: impl AsRef<Path>, message: &str) -> Result<String, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let signature = repo
+        .signature()
+        .or_else(|_| git2::Signature::now("OpenStark", "openstark@localhost"))?;
+    let mut index = repo.index()?;
+    let tree_id = index.write_tree()?;
+    let tree = repo.find_tree(tree_id)?;
+    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit> = parent.iter().collect();
+    let oid = repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        message,
+        &tree,
+        &parents,
+    )?;
+    Ok(oid.to_string())
+}
+
+/// 提交信息样本：最近一次提交的说明（用于验证仓库可读）。
+pub fn head_id(path: impl AsRef<Path>) -> Result<Option<String>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    Ok(repo
+        .head()
+        .ok()
+        .map(|head| head.peel_to_commit().map(|c| c.id().to_string()))
+        .transpose()?)
+}
+
+/// 列出本地、远程分支与标签（分支列表）。
+pub fn branches(path: impl AsRef<Path>) -> Result<Vec<BranchInfo>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let head_name = repo
+        .head()
+        .ok()
+        .filter(|head| head.is_branch())
+        .and_then(|head| head.shorthand().ok().map(ToOwned::to_owned));
+
+    let mut result = Vec::new();
+    for entry in repo.branches(None)? {
+        let (branch, kind) = entry?;
+        let Some(name) = branch.name().ok().map(ToOwned::to_owned) else {
+            continue;
+        };
+        result.push(BranchInfo {
+            is_head: kind == BranchType::Local && head_name.as_deref() == Some(name.as_str()),
+            remote: kind == BranchType::Remote,
+            name,
+        });
+    }
+    result.sort_by(|a, b| {
+        a.remote
+            .cmp(&b.remote)
+            .then_with(|| b.is_head.cmp(&a.is_head))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(result)
+}
+
+/// 切换到指定分支。
+pub fn checkout_branch(path: impl AsRef<Path>, name: &str) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let refname = if repo.find_branch(name, BranchType::Local).is_ok() {
+        format!("refs/heads/{name}")
+    } else {
+        format!("refs/remotes/{name}")
+    };
+    let reference = repo.find_reference(&refname)?;
+    let object = reference.peel(git2::ObjectType::Commit)?;
+    repo.checkout_tree(&object, None)?;
+    repo.set_head(&refname)?;
+    Ok(())
+}
+
+/// 以指定提交为起点创建新分支并切换。
+pub fn create_branch(path: impl AsRef<Path>, name: &str) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let head = repo.head()?;
+    let commit = head.peel_to_commit()?;
+    repo.branch(name, &commit, false)?;
+    repo.set_head(&format!("refs/heads/{name}"))?;
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+    Ok(())
+}
+
+/// 把指定分支合并进当前分支，返回冲突文件列表（空表示干净合并）。
+pub fn merge_branch(path: impl AsRef<Path>, name: &str) -> Result<Vec<PathBuf>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let annotated = repo
+        .refname_to_id(&format!("refs/heads/{name}"))
+        .or_else(|_| repo.refname_to_id(&format!("refs/remotes/{name}")))?;
+    let commit = repo.find_annotated_commit(annotated)?;
+    let (analysis, _) = repo.merge_analysis(&[&commit])?;
+    if analysis.is_up_to_date() {
+        return Ok(Vec::new());
+    }
+    if analysis.is_fast_forward() {
+        let mut head = repo.head()?;
+        head.set_target(annotated, "fast-forward")?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+        return Ok(Vec::new());
+    }
+    repo.merge(&[&commit], None, None)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    let mut conflicts = Vec::new();
+    for entry in statuses.iter() {
+        if entry.status().contains(Status::CONFLICTED)
+            && let Ok(p) = entry.path()
+        {
+            conflicts.push(PathBuf::from(p));
+        }
+    }
+    Ok(conflicts)
+}
+
+/// 提交历史（从 HEAD 向前的第一父链，最多 `limit` 条）。
+pub fn log(path: impl AsRef<Path>, limit: usize) -> Result<Vec<CommitInfo>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let mut walk = repo.revwalk()?;
+    if walk.push_head().is_err() {
+        return Ok(Vec::new());
+    }
+    walk.set_sorting(Sort::TIME)?;
+    let mut commits = Vec::new();
+    for oid in walk.flatten().take(limit) {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let summary = commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_owned();
+        let author = commit.author().name().unwrap_or_default().to_owned();
+        let short = oid.to_string();
+        commits.push(CommitInfo {
+            id: short.chars().take(7).collect(),
+            full_id: short,
+            summary,
+            author,
+            time: commit.time().seconds(),
+            parents: commit
+                .parent_ids()
+                .map(|pid| pid.to_string().chars().take(7).collect())
+                .collect(),
+        });
+    }
+    Ok(commits)
+}
+
+/// 计算单个文件相对 HEAD 的 Diff。
+///
+/// 已跟踪文件比较 HEAD 与工作区（含索引）；未跟踪文件把全部内容视为新增。
+pub fn file_diff(path: impl AsRef<Path>, file: &str) -> Result<FileDiff, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let file = file.replace('\\', "/");
+    let workdir = repo.workdir().unwrap_or(Path::new(".")).to_path_buf();
+    let full_path = workdir.join(&file);
+
+    let tracked = repo
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_tree().ok())
+        .and_then(|tree| tree.get_path(Path::new(&file)).ok())
+        .is_some();
+
+    if !tracked {
+        let mut diff = FileDiff {
+            path: PathBuf::from(&file),
+            ..Default::default()
+        };
+        if let Ok(content) = std::fs::read_to_string(&full_path) {
+            for (index, line) in content.lines().enumerate() {
+                diff.additions += 1;
+                diff.lines.push(DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_lineno: None,
+                    new_lineno: Some(index as u32 + 1),
+                    content: line.to_owned(),
+                });
+            }
+        }
+        return Ok(diff);
+    }
+
+    let head_tree = repo.head()?.peel_to_tree()?;
+    let mut options = DiffOptions::new();
+    let _ = options.pathspec(Path::new(&file));
+    options.context_lines(3);
+    let diff = repo.diff_tree_to_workdir_with_index(Some(&head_tree), Some(&mut options))?;
+    let result = collect_diff(&diff, &file);
+    let _ = file;
+    Ok(result)
+}
+
+fn collect_diff(diff: &git2::Diff, file: &str) -> FileDiff {
+    let mut result = FileDiff {
+        path: PathBuf::from(file),
+        ..Default::default()
+    };
+    let _ = diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
+        let origin = line.origin();
+        let content = String::from_utf8_lossy(line.content())
+            .trim_end_matches(['\r', '\n'])
+            .to_owned();
+        let kind = match origin {
+            '+' => {
+                result.additions += 1;
+                DiffLineKind::Added
+            }
+            '-' => {
+                result.deletions += 1;
+                DiffLineKind::Removed
+            }
+            'H' => DiffLineKind::Hunk,
+            'F' => DiffLineKind::Header,
+            _ => DiffLineKind::Context,
+        };
+        let old_lineno = line.old_lineno();
+        let new_lineno = line.new_lineno();
+        // 文件头（diff --git 等）跳过，仅保留 hunk 之后的正文
+        if kind == DiffLineKind::Header {
+            return true;
+        }
+        result.lines.push(DiffLine {
+            kind,
+            old_lineno,
+            new_lineno,
+            content,
+        });
+        true
+    });
+    result
+}
+
+/// 回滚工作区中单个文件的修改到 HEAD（未跟踪文件直接删除）。
+pub fn rollback_file(path: impl AsRef<Path>, file: &str) -> Result<(), GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let workdir = repo.workdir().unwrap_or(Path::new(".")).to_path_buf();
+    let full = workdir.join(file);
+    let tracked = repo
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_tree().ok())
+        .and_then(|tree| tree.get_path(Path::new(file)).ok())
+        .is_some();
+    if !tracked {
+        if full.exists() {
+            std::fs::remove_file(full)
+                .map_err(|err| git2::Error::from_str(&format!("删除文件失败: {err}")))?;
+        }
+        return Ok(());
+    }
+    let mut builder = git2::build::CheckoutBuilder::new();
+    let _ = builder.path(file);
+    builder.force();
+    builder.remove_untracked(false);
+    repo.checkout_head(Some(&mut builder))?;
+    Ok(())
+}
+
+/// Stash 条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashInfo {
+    /// 序号（0 为最新）。
+    pub index: usize,
+    /// 说明。
+    pub message: String,
+}
+
+/// 保存当前变更到 Stash，返回是否创建成功。
+pub fn stash_save(path: impl AsRef<Path>, message: &str) -> Result<bool, GitError> {
+    let mut repo = open_repo(path.as_ref())?;
+    let signature = repo
+        .signature()
+        .or_else(|_| git2::Signature::now("OpenStark", "openstark@localhost"))?;
+    let oid = repo.stash_save(&signature, message, Some(StashFlags::INCLUDE_UNTRACKED))?;
+    let _ = oid;
+    Ok(true)
+}
+
+/// 列出 Stash。
+pub fn stash_list(path: impl AsRef<Path>) -> Result<Vec<StashInfo>, GitError> {
+    let mut repo = open_repo(path.as_ref())?;
+    let mut list = Vec::new();
+    repo.stash_foreach(|index, message, _oid| {
+        list.push(StashInfo {
+            index,
+            message: message.to_owned(),
+        });
+        true
+    })?;
+    Ok(list)
+}
+
+/// 应用指定序号的 Stash（保留），`pop` 为 true 时应用后删除。
+pub fn stash_apply(path: impl AsRef<Path>, index: usize, pop: bool) -> Result<(), GitError> {
+    let mut repo = open_repo(path.as_ref())?;
+    let mut options = git2::StashApplyOptions::new();
+    options.reinstantiate_index();
+    let _ = options;
+    if pop {
+        repo.stash_pop(index, None)?;
+    } else {
+        repo.stash_apply(index, None)?;
+    }
+    Ok(())
+}
+
+/// 丢弃指定序号的 Stash。
+pub fn stash_drop(path: impl AsRef<Path>, index: usize) -> Result<(), GitError> {
+    let mut repo = open_repo(path.as_ref())?;
+    repo.stash_drop(index)?;
+    Ok(())
+}
+
+/// 提交文件列表（用于测试与调试）。
+pub fn is_clean(path: impl AsRef<Path>) -> Result<bool, GitError> {
+    let snapshot = snapshot(path)?;
+    Ok(snapshot.changes.is_empty())
+}
+
+/// 解析提交哈希前缀（供 log 图使用）。
+pub fn resolve_commit(path: impl AsRef<Path>, id: &str) -> Result<Oid, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    Ok(repo.revparse_single(id)?.id())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::snapshot;
+    use super::{
+        DiffLineKind, branches, checkout_branch, commit, create_branch, file_diff, head_id, log,
+        merge_branch, rollback_file, snapshot, stage, stage_all, stash_apply, stash_drop,
+        stash_list, stash_save, unstage,
+    };
     use git2::Repository;
 
-    #[test]
-    fn discovers_untracked_file() {
-        let dir = std::env::temp_dir().join(format!("openstark-git-test-{}", std::process::id()));
+    fn init_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("openstark-git-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let repo = Repository::init(&dir).unwrap();
         drop(repo);
+        dir
+    }
+
+    fn normalized(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    fn commit_initial(dir: &std::path::Path, file: &str, content: &str) {
+        std::fs::write(dir.join(file), content).unwrap();
+        stage(dir, file).unwrap();
+        commit(dir, "initial").unwrap();
+    }
+
+    #[test]
+    fn discovers_untracked_file() {
+        let dir = init_repo("untracked");
         std::fs::write(dir.join("untracked.txt"), "x").unwrap();
 
         let snapshot = snapshot(&dir).unwrap();
         assert!(snapshot.root.ends_with(dir.file_name().unwrap()));
-        assert!(
-            snapshot
-                .changes
-                .iter()
-                .any(|c| c.path.ends_with("untracked.txt"))
-        );
+        let change = snapshot
+            .changes
+            .iter()
+            .find(|c| c.path.ends_with("untracked.txt"))
+            .expect("未跟踪文件应出现在变更列表");
+        assert!(change.is_untracked());
+        assert_eq!(change.letter(), 'A');
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -108,6 +654,123 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let result = snapshot(&dir);
         assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_commit_and_diff_round_trip() {
+        let dir = init_repo("commit");
+        commit_initial(&dir, "a.txt", "hello\n");
+
+        std::fs::write(dir.join("a.txt"), "hello\nworld\n").unwrap();
+        let snap = snapshot(&dir).unwrap();
+        let change = snap
+            .changes
+            .iter()
+            .find(|c| c.path.ends_with("a.txt"))
+            .unwrap();
+        assert!(!change.staged());
+        assert!(change.unstaged());
+        assert_eq!(change.letter(), 'M');
+
+        let diff = file_diff(&dir, "a.txt").unwrap();
+        assert_eq!(diff.additions, 1);
+        assert_eq!(diff.deletions, 0);
+        assert!(
+            diff.lines
+                .iter()
+                .any(|line| { line.kind == DiffLineKind::Added && line.content == "world" })
+        );
+
+        stage(&dir, "a.txt").unwrap();
+        let snap = snapshot(&dir).unwrap();
+        assert!(snap.changes.iter().all(|c| c.staged()));
+
+        unstage(&dir, "a.txt").unwrap();
+        let snap = snapshot(&dir).unwrap();
+        assert!(snap.changes.iter().any(|c| c.unstaged()));
+
+        stage_all(&dir).unwrap();
+        let id = commit(&dir, "add world").unwrap();
+        assert_eq!(id.len(), 40);
+        assert_eq!(head_id(&dir).unwrap().as_deref(), Some(id.as_str()));
+        assert!(snapshot(&dir).unwrap().changes.is_empty());
+
+        let history = log(&dir, 10).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].summary, "add world");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branches_merge_and_checkout() {
+        let dir = init_repo("branch");
+        commit_initial(&dir, "a.txt", "base\n");
+
+        create_branch(&dir, "feature").unwrap();
+        let names: Vec<String> = branches(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert!(names.contains(&"feature".to_string()));
+
+        std::fs::write(dir.join("feature.txt"), "feature\n").unwrap();
+        stage_all(&dir).unwrap();
+        commit(&dir, "feature work").unwrap();
+
+        let base = if names.iter().any(|name| name == "main") {
+            "main"
+        } else {
+            "master"
+        };
+        checkout_branch(&dir, base).unwrap();
+        assert!(!dir.join("feature.txt").exists());
+        let conflicts = merge_branch(&dir, "feature").unwrap();
+        assert!(conflicts.is_empty());
+        assert!(dir.join("feature.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_restores_head_or_removes_untracked() {
+        let dir = init_repo("rollback");
+        commit_initial(&dir, "a.txt", "original\n");
+
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        rollback_file(&dir, "a.txt").unwrap();
+        let text = normalized(&std::fs::read_to_string(dir.join("a.txt")).unwrap());
+        assert_eq!(text, "original\n");
+
+        std::fs::write(dir.join("new.txt"), "temp\n").unwrap();
+        rollback_file(&dir, "new.txt").unwrap();
+        assert!(!dir.join("new.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stash_save_apply_and_drop() {
+        let dir = init_repo("stash");
+        commit_initial(&dir, "a.txt", "original\n");
+
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        assert!(stash_save(&dir, "wip").unwrap());
+        let text = normalized(&std::fs::read_to_string(dir.join("a.txt")).unwrap());
+        assert_eq!(text, "original\n");
+
+        let list = stash_list(&dir).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].message.contains("wip"));
+
+        stash_apply(&dir, 0, false).unwrap();
+        let text = normalized(&std::fs::read_to_string(dir.join("a.txt")).unwrap());
+        assert_eq!(text, "changed\n");
+        stash_drop(&dir, 0).unwrap();
+        assert!(stash_list(&dir).unwrap().is_empty());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
