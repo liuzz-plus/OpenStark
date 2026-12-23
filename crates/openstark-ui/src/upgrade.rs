@@ -212,9 +212,9 @@ fn http_get(url: &str) -> anyhow::Result<String> {
             let _ = WinHttpCloseHandle(session);
             anyhow::bail!("WinHttpOpenRequest 失败");
         }
+        // WinHttpSendRequest 的 headers 长度按切片长度传入，不能包含结尾 NUL
         let headers: Vec<u16> = "Accept: application/vnd.github+json\r\nUser-Agent: OpenStark\r\n"
             .encode_utf16()
-            .chain(std::iter::once(0))
             .collect();
         let send = WinHttpSendRequest(request, Some(&headers), None, 0, 0, 0);
         let mut result = Ok(());

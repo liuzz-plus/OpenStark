@@ -5048,6 +5048,10 @@ impl AppShell {
                 .child("请先打开文件夹")
                 .into_any_element();
         };
+        let commit_tab_active = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|tab| matches!(tab.content, TabContent::GitCommit));
         let mut panel = div()
             .flex()
             .flex_col()
@@ -5436,7 +5440,18 @@ impl AppShell {
                         .border_1()
                         .border_color(p.border)
                         .overflow_hidden()
-                        .child(Textarea::new(&self.git_message).size_full()),
+                        .when(commit_tab_active, |this| {
+                            this.flex()
+                                .items_center()
+                                .justify_center()
+                                .px(px(8.))
+                                .text_size(px(11.))
+                                .text_color(p.fg_muted)
+                                .child("提交信息在提交窗口中填写")
+                        })
+                        .when(!commit_tab_active, |this| {
+                            this.child(Textarea::new(&self.git_message).size_full())
+                        }),
                 )
                 .child(
                     h_flex()
@@ -6237,7 +6252,16 @@ impl AppShell {
                         }),
                 );
             }
-            return page.child(toolbar).child(log_list);
+            let mut log_page = page.child(toolbar).child(log_list);
+            if let Some(feedback) = &self.git.feedback {
+                log_page = log_page.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child(feedback.clone()),
+                );
+            }
+            return log_page;
         }
 
         // 提交视图：左变更列表 / 右 Diff
