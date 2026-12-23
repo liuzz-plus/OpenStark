@@ -51,6 +51,9 @@ pub struct PreviewView {
     /// 页面报告的滚动指标：(scrollTop, scrollHeight, clientHeight)。
     #[cfg(target_os = "windows")]
     scroll_metrics: Rc<RefCell<Option<(f32, f32, f32)>>>,
+    /// 页面点击的 wikilink 目标累计。
+    #[cfg(target_os = "windows")]
+    wikilinks: Rc<RefCell<Vec<String>>>,
     /// 当前是否处于激活（显示）状态。
     #[cfg(target_os = "windows")]
     active: Rc<Cell<bool>>,
@@ -94,6 +97,8 @@ impl PreviewView {
             pending_dark: Rc::new(Cell::new(None)),
             #[cfg(target_os = "windows")]
             scroll_metrics: Rc::new(RefCell::new(None)),
+            #[cfg(target_os = "windows")]
+            wikilinks: Rc::new(RefCell::new(Vec::new())),
             #[cfg(target_os = "windows")]
             active: Rc::new(Cell::new(true)),
             #[cfg(target_os = "windows")]
@@ -216,8 +221,16 @@ impl PreviewView {
                 .unwrap_or_default();
             for message in &messages {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
-                    && value.get("type").and_then(|t| t.as_str()).is_some()
+                    && let Some(kind) = value.get("type").and_then(|t| t.as_str())
                 {
+                    if kind == "wikilink" {
+                        if let Some(target) = value.get("target").and_then(|t| t.as_str())
+                            && !target.trim().is_empty()
+                        {
+                            self.wikilinks.borrow_mut().push(target.to_owned());
+                        }
+                        continue;
+                    }
                     let scroll_top = value
                         .get("scrollTop")
                         .and_then(|v| v.as_f64())
@@ -255,6 +268,20 @@ impl PreviewView {
         #[cfg(not(target_os = "windows"))]
         {
             None
+        }
+    }
+
+    /// 取走页面点击的 wikilink 目标列表（不区分大小写/显示文本已在 HTML 中处理）。
+    pub fn take_wikilink_targets(&self) -> Vec<String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.take_page_messages();
+            let targets: Vec<String> = self.wikilinks.borrow_mut().drain(..).collect();
+            targets
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Vec::new()
         }
     }
 

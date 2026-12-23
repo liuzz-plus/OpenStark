@@ -10,6 +10,7 @@ members = [
   "crates/openstark-search",
   "crates/openstark-preview",
   "crates/openstark-agent",
+  "crates/openstark-remote",
 ]
 
 [workspace.package]
@@ -23,6 +24,7 @@ openstark-editor-core = { path = "crates/openstark-editor-core" }
 openstark-git = { path = "crates/openstark-git" }
 openstark-lsp = { path = "crates/openstark-lsp" }
 openstark-preview = { path = "crates/openstark-preview" }
+openstark-remote = { path = "crates/openstark-remote" }
 openstark-search = { path = "crates/openstark-search" }
 openstark-terminal = { path = "crates/openstark-terminal" }
 openstark-ui = { path = "crates/openstark-ui" }

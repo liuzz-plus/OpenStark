@@ -310,6 +310,16 @@ impl ShortcutSettings {
     }
 }
 
+/// 知识库设置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KnowledgeSettings {
+    /// 上次备份知识库目录。
+    pub last_backup: String,
+    /// 上次备份时间（Unix 秒，0 表示从未备份）。
+    pub last_backup_at: i64,
+}
+
 /// 应用设置根结构。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -323,6 +333,8 @@ pub struct Settings {
     /// 终端。
     pub terminal: TerminalSettings,
     /// 语言服务器。
+    /// 知识库。
+    pub knowledge: KnowledgeSettings,
     pub lsp: LspSettings,
     /// 快捷键。
     pub shortcuts: ShortcutSettings,
@@ -351,6 +363,7 @@ impl Default for Settings {
             appearance: AppearanceSettings::default(),
             editor: EditorSettings::default(),
             terminal: TerminalSettings::default(),
+            knowledge: KnowledgeSettings::default(),
             lsp: LspSettings::default(),
             shortcuts: ShortcutSettings::default(),
         }

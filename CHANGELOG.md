@@ -29,3 +29,7 @@
 - Git 侧栏全选/勾选、分支合并、拉取/推送/获取（回退 git 命令行）
 - 预览页与编辑器双向滚动同步；WebView2 不可用时回退系统 Edge/Chrome `--app` 窗口再降级 gpui 原生渲染
 - 设置页快捷键改键并即时生效（持久化到 settings.toml）
+- 远端工作区：`openstark-agent`（Linux musl 静态链接、逐行 JSON stdio 协议、`--version` 版本校验）、WSL 优先经 `/mnt` 路径运行本地 agent 并回退上传、SSH 经 gzip+base64 上传并校验 sha256、连接配置保存到 `data/config/remote.toml`
+- 远端转发：文件树与读写（新建/重命名/删除）、搜索、LSP（initialize 握手、补全/悬停/定义/代码操作/诊断）、PTY 终端、Git（状态/分支/日志/Diff/暂存/提交/回退/Stash/合并/cli）
+- 远端面板：连接按分组展示、折叠、新建/编辑连接对话框、状态栏远端标识（`SSH host · 项目` / `WSL distro · 项目`）、快速打开远端文件、远端终端
+- 知识库：`data/knowledge/` 多知识库笔记浏览、新建/重命名/删除、双链 `[[页面]]` 与反向链接、`#标签` 筛选、全文搜索、Markdown 预览与双链点击跳转/一键创建、备份知识库入口与设置页备份记录

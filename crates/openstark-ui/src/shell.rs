@@ -25,8 +25,12 @@ use crate::actions::{
     NewTerminal, NextTab, OpenFolder, OpenSettings, PrevTab, QuickOpen, RenameSymbol, SaveFile,
     ToggleFocusMode, ToggleSidebar,
 };
+use crate::knowledge::{KnowledgeBase, Shelf, list_shelves};
 use crate::lsp_bridge::{self, LspManager};
 use crate::preview::PreviewView;
+use openstark_remote::RemoteConnection;
+
+use crate::remote::{ConnectForm, RemotePanelState, RemoteStatus};
 use crate::settings::{Settings, ThemePreference};
 use crate::terminal::TerminalView;
 use crate::theme::Palette;
@@ -41,9 +45,9 @@ pub enum Panel {
     Search,
     /// 源代码管理。
     Git,
-    /// 知识库（阶段 2）。
+    /// 知识库。
     Knowledge,
-    /// 远程资源管理器（阶段 2）。
+    /// 远程资源管理器。
     Remote,
 }
 
@@ -110,6 +114,24 @@ pub enum TabContent {
     Welcome,
 }
 
+/// 远端文件标识：所属连接与相对路径。
+#[derive(Debug, Clone)]
+pub struct RemoteTarget {
+    /// 所属连接（用于匹配当前会话与状态栏）。
+    pub connection: openstark_remote::RemoteConnection,
+    /// 相对工作区根的路径（正斜杠）。
+    pub relative: String,
+}
+
+/// 活动编辑器信息：(状态、语言、路径、光标字节偏移、远端来源)。
+type ActiveEditor = (
+    Entity<EditorState>,
+    LanguageKind,
+    PathBuf,
+    usize,
+    Option<RemoteTarget>,
+);
+
 /// 一个标签页。
 pub struct Tab {
     /// 稳定标识。
@@ -118,6 +140,8 @@ pub struct Tab {
     pub title: String,
     /// 关联的文件路径（编辑器与预览；设置/终端/欢迎页为 None）。
     pub path: Option<PathBuf>,
+    /// 远端文件来源；`None` 表示本地文件。
+    pub remote: Option<RemoteTarget>,
     /// 文件是否未保存。
     pub dirty: bool,
     /// 内容。
@@ -163,6 +187,8 @@ enum CommandAction {
     NewTerminal,
     GitCommit,
     OpenSettings,
+    OpenKnowledge,
+    OpenRemote,
     About,
 }
 
@@ -177,6 +203,8 @@ pub struct SearchPanelState {
     searching: bool,
     cancel: Option<CancelFlag>,
     feedback: Option<String>,
+    /// 命中是否来自远端工作区（路径为远端相对路径）。
+    remote: bool,
 }
 
 /// Git 提交窗口状态。
@@ -210,6 +238,12 @@ enum PromptAction {
     NewBranch,
     LspRename,
     Shortcut(crate::settings::ShortcutAction),
+    KnowledgeNewNote,
+    KnowledgeRenameNote(String),
+    RemoteNewFile,
+    RemoteNewFolder,
+    RemoteRename(String),
+    RemoteNewBranch,
 }
 
 /// 轻量输入弹层的状态。
@@ -217,6 +251,73 @@ enum PromptAction {
 struct InputPrompt {
     title: &'static str,
     action: PromptAction,
+}
+
+/// 知识库面板状态。
+pub struct KnowledgeState {
+    /// `data/knowledge` 根目录。
+    pub root: PathBuf,
+    /// 一级知识库列表。
+    pub shelves: Vec<Shelf>,
+    /// 当前进入的知识库（相对 `root`，`None` 表示一级列表）。
+    pub shelf: Option<String>,
+    /// 当前知识库内容。
+    pub kb: KnowledgeBase,
+    /// 当前选中笔记（相对路径）。
+    pub selected: Option<String>,
+    /// 当前标签筛选。
+    pub tag: Option<String>,
+    /// 搜索框内容。
+    pub search_query: String,
+    /// 搜索结果。
+    pub search_results: Vec<crate::knowledge::SearchResult>,
+    /// 是否正在搜索（保留状态位，搜索在后台进行）。
+    pub searching: bool,
+}
+
+impl KnowledgeState {
+    /// 笔记的绝对路径（相对路径相对于当前知识库目录）。
+    pub fn note_path(&self, relative: &str) -> PathBuf {
+        match &self.shelf {
+            Some(shelf) if !shelf.is_empty() => self.root.join(shelf).join(relative),
+            _ => self.root.join(relative),
+        }
+    }
+
+    /// 当前知识库的绝对根目录。
+    pub fn shelf_root(&self) -> PathBuf {
+        match &self.shelf {
+            Some(shelf) if !shelf.is_empty() => self.root.join(shelf),
+            _ => self.root.clone(),
+        }
+    }
+
+    /// 重新加载当前知识库、标签与搜索结果。
+    pub fn reload(&mut self) {
+        self.shelves = crate::knowledge::list_shelves(&self.root);
+        if let Some(shelf) = self.shelf.clone() {
+            let dir = if shelf.is_empty() {
+                self.root.clone()
+            } else {
+                self.root.join(&shelf)
+            };
+            self.kb = if shelf.is_empty() {
+                crate::knowledge::KnowledgeBase::load_shallow(&dir)
+            } else {
+                crate::knowledge::KnowledgeBase::load(&dir)
+            };
+            if !self.search_query.trim().is_empty() {
+                self.search_results = self.kb.search(&self.search_query);
+            }
+        }
+    }
+}
+
+impl AppShell {
+    /// 当前知识库下的笔记绝对路径。
+    pub fn knowledge_note_path(&self, relative: &str) -> PathBuf {
+        self.knowledge.note_path(relative)
+    }
 }
 
 /// 应用外壳视图。
@@ -245,6 +346,22 @@ pub struct AppShell {
     git_branch_filter: Entity<InputState>,
     prompt_input: Entity<InputState>,
     prompt_state: Option<InputPrompt>,
+    knowledge: KnowledgeState,
+    remote: RemotePanelState,
+    remote_name_input: Entity<InputState>,
+    remote_group_input: Entity<InputState>,
+    remote_host_input: Entity<InputState>,
+    remote_port_input: Entity<InputState>,
+    remote_path_input: Entity<InputState>,
+    /// 远端 LSP 客户端：语言 -> 转发客户端。
+    remote_lsp: std::collections::HashMap<openstark_lsp::ServerKind, lsp_bridge::RemoteLspClient>,
+    /// 远端 LSP 就绪通道：语言 -> 初始化完成信号。
+    remote_lsp_ready:
+        std::collections::HashMap<openstark_lsp::ServerKind, async_channel::Receiver<()>>,
+    /// 远端 LSP 文档版本计数：URI -> version。
+    remote_docs: std::collections::HashMap<String, i32>,
+    /// 远端诊断：URI -> 诊断列表。
+    remote_diagnostics: std::collections::HashMap<String, Vec<lsp_types::Diagnostic>>,
     lsp: LspManager,
     toast: Option<String>,
     subscriptions: Vec<Subscription>,
@@ -253,8 +370,20 @@ pub struct AppShell {
     references: Option<Vec<lsp_types::Location>>,
     /// 重命名目标：文件路径与光标位置（UTF-16）。
     rename_target: Option<(PathBuf, lsp_types::Position)>,
+    /// 重命名目标是否位于远端。
+    rename_remote: Option<RemoteTarget>,
     /// 待应用的格式化 / 重命名结果（在渲染阶段用 Window 应用）。
     pending_edits: Option<(Entity<EditorState>, Vec<lsp_types::TextEdit>)>,
+    /// 知识库搜索输入框。
+    knowledge_search_input: Entity<InputState>,
+    /// 待打开的预览文件（如 wikilink 跳转，渲染阶段打开）。
+    pending_preview: Option<PathBuf>,
+    /// 已读取的远端文件内容（相对路径, 文本），渲染阶段创建编辑器标签。
+    pending_remote_editor: Option<(String, String)>,
+    /// 远端文件打开后要定位的行（相对路径, 行号 0 起）。
+    pending_remote_line: Option<(String, usize)>,
+    /// 远端提交完成后在渲染阶段清空提交信息框。
+    pending_clear_commit_message: bool,
 }
 
 impl AppShell {
@@ -312,6 +441,25 @@ impl AppShell {
         });
 
         let prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
+        let remote_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("显示名称（可选）"));
+        let remote_group_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("分组（如 生产环境）"));
+        let remote_host_input = cx.new(|cx| InputState::new(window, cx).placeholder("user@host"));
+        let remote_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("22（可选）"));
+        let remote_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("/srv/app"));
+        let knowledge_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("搜索知识库…")
+                .clean_on_escape()
+        });
+        let knowledge_root = data_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("data"))
+            .join("knowledge");
+        let _ = std::fs::create_dir_all(&knowledge_root);
+        let shelves = list_shelves(&knowledge_root);
+        let remote = RemotePanelState::load(data_dir.as_deref());
 
         let mut shell = Self {
             dark,
@@ -338,18 +486,46 @@ impl AppShell {
             git_branch_filter,
             prompt_input,
             prompt_state: None,
+            knowledge: KnowledgeState {
+                root: knowledge_root,
+                shelves,
+                shelf: None,
+                kb: KnowledgeBase::default(),
+                selected: None,
+                tag: None,
+                search_query: String::new(),
+                search_results: Vec::new(),
+                searching: false,
+            },
+            remote,
+            remote_name_input,
+            remote_group_input,
+            remote_host_input,
+            remote_port_input,
+            remote_path_input,
+            remote_lsp: std::collections::HashMap::new(),
+            remote_lsp_ready: std::collections::HashMap::new(),
+            remote_docs: std::collections::HashMap::new(),
+            remote_diagnostics: std::collections::HashMap::new(),
+            knowledge_search_input,
+            pending_preview: None,
+            pending_remote_editor: None,
+            pending_remote_line: None,
+            pending_clear_commit_message: false,
             lsp: LspManager::new(),
             toast: None,
             subscriptions: Vec::new(),
             pending_open: None,
             references: None,
             rename_target: None,
+            rename_remote: None,
             pending_edits: None,
         };
         shell.tabs.push(Tab {
             id: 0,
             title: "欢迎".into(),
             path: None,
+            remote: None,
             dirty: false,
             content: TabContent::Welcome,
         });
@@ -373,6 +549,9 @@ impl AppShell {
 
     /// 设置工作区根目录并加载文件树。
     pub fn open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.remote.session.is_some() {
+            self.disconnect_remote(cx);
+        }
         self.workspace = Workspace::open(&root);
         self.lsp.set_root(Some(root.clone()));
         self.git.root = Some(root);
@@ -422,6 +601,36 @@ impl AppShell {
             },
         );
         self.subscriptions.push(prompt_sub);
+        let kb_search_sub = cx.subscribe(
+            &self.knowledge_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = this.knowledge_search_input.read(cx).value().to_string();
+                    this.knowledge.search_query = query.clone();
+                    this.knowledge.search_results = if query.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        this.knowledge.kb.search(&query)
+                    };
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(result) = this
+                        .knowledge
+                        .search_results
+                        .first()
+                        .map(|r| r.relative.clone())
+                    {
+                        let path = this.knowledge.note_path(&result);
+                        this.pending_preview = Some(path);
+                        this.knowledge.selected = Some(result);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(kb_search_sub);
     }
 
     fn start_lsp_poll(&mut self, cx: &mut Context<Self>) {
@@ -435,7 +644,13 @@ impl AppShell {
                         shell.apply_lsp_diagnostics(cx);
                         cx.notify();
                     }
+                    if shell.poll_remote_lsp(cx) {
+                        cx.notify();
+                    }
                     if shell.sync_preview_scroll_to_editor(cx) {
+                        cx.notify();
+                    }
+                    if shell.sync_preview_wikilinks(cx) {
                         cx.notify();
                     }
                 });
@@ -487,19 +702,30 @@ impl AppShell {
     }
 
     fn apply_lsp_diagnostics(&mut self, cx: &mut Context<Self>) {
-        let editors: Vec<(Entity<EditorState>, String)> = self
+        let editors: Vec<(Entity<EditorState>, String, bool)> = self
             .tabs
             .iter()
             .filter_map(|tab| match &tab.content {
                 TabContent::Editor { state, .. } => {
-                    let path = tab.path.as_ref()?;
-                    Some((state.clone(), openstark_lsp::path_to_uri(path)))
+                    if let Some(target) = &tab.remote {
+                        Some((state.clone(), self.remote_uri_for_target(target), true))
+                    } else {
+                        let path = tab.path.as_ref()?;
+                        Some((state.clone(), openstark_lsp::path_to_uri(path), false))
+                    }
                 }
                 _ => None,
             })
             .collect();
-        for (state, uri) in editors {
-            let diagnostics = self.lsp.diagnostics(&uri).to_vec();
+        for (state, uri, remote) in editors {
+            let diagnostics = if remote {
+                self.remote_diagnostics
+                    .get(&uri)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                self.lsp.diagnostics(&uri).to_vec()
+            };
             lsp_bridge::diagnostics_for_state(&state, &diagnostics, cx);
         }
     }
@@ -558,6 +784,8 @@ impl AppShell {
                 CommandAction::GitCommit,
             ),
             CommandEntry::new("设置：打开设置", "Ctrl+,", CommandAction::OpenSettings),
+            CommandEntry::new("知识库：打开知识库", "", CommandAction::OpenKnowledge),
+            CommandEntry::new("远程：连接到 WSL / SSH…", "", CommandAction::OpenRemote),
             CommandEntry::new("帮助：关于 OpenStark", "", CommandAction::About),
         ]
     }
@@ -584,6 +812,33 @@ impl AppShell {
         matched.into_iter().map(|(_, entry)| entry).collect()
     }
 
+    /// 快速打开候选项：远端会话时按远端文件过滤，否则按本地工作区。
+    fn quick_open_items(&self, query: &str) -> Vec<QuickOpenItem> {
+        if self.remote.session.is_some() {
+            let mut items: Vec<QuickOpenItem> = self
+                .remote
+                .files
+                .iter()
+                .filter_map(|relative| {
+                    let score = fuzzy_score(relative, query)?;
+                    Some(QuickOpenItem {
+                        path: PathBuf::from(relative),
+                        relative: relative.clone(),
+                        score,
+                    })
+                })
+                .collect();
+            items.sort_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| a.relative.cmp(&b.relative))
+            });
+            items.truncate(200);
+            return items;
+        }
+        self.workspace.fuzzy_files(query)
+    }
+
     fn open_overlay(&mut self, mode: OverlayMode, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = mode;
         self.overlay_selected = 0;
@@ -592,7 +847,7 @@ impl AppShell {
             state.focus(window, cx);
         });
         if mode == OverlayMode::QuickOpen {
-            self.quick_items = self.workspace.fuzzy_files("");
+            self.quick_items = self.quick_open_items("");
         }
         cx.notify();
     }
@@ -621,7 +876,7 @@ impl AppShell {
         let query = self.overlay_query.read(cx).value().to_string();
         match self.overlay {
             OverlayMode::QuickOpen => {
-                self.quick_items = self.workspace.fuzzy_files(&query);
+                self.quick_items = self.quick_open_items(&query);
                 self.overlay_selected = 0;
             }
             OverlayMode::Command => {
@@ -638,7 +893,12 @@ impl AppShell {
             OverlayMode::QuickOpen => {
                 if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
                     self.overlay = OverlayMode::None;
-                    self.pending_open = Some(item.path);
+                    if self.remote.session.is_some() {
+                        let relative = item.relative;
+                        self.open_remote_file(relative, cx);
+                    } else {
+                        self.pending_open = Some(item.path);
+                    }
                 }
             }
             OverlayMode::Command => {
@@ -678,6 +938,15 @@ impl AppShell {
             }
             CommandAction::GitCommit => self.open_git_commit(cx),
             CommandAction::OpenSettings => self.open_settings_tab(cx),
+            CommandAction::OpenKnowledge => {
+                self.panel = Panel::Knowledge;
+                self.side_open = true;
+                self.knowledge.reload();
+            }
+            CommandAction::OpenRemote => {
+                self.panel = Panel::Remote;
+                self.side_open = true;
+            }
             CommandAction::About => {
                 self.show_toast("OpenStark 0.1.0 — 个人自用 Windows 代码编辑器");
             }
@@ -752,6 +1021,1994 @@ fn apply_editor_theme(dark: bool, cx: &mut App) {
         theme.radius = px(8.);
         theme.radius_lg = px(12.);
     });
+}
+
+impl AppShell {
+    // ---- 知识库 ----
+
+    fn open_knowledge_shelf(
+        &mut self,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.knowledge.shelf = Some(relative);
+        self.knowledge.tag = None;
+        self.knowledge.selected = None;
+        self.knowledge.search_query.clear();
+        self.knowledge.search_results.clear();
+        self.knowledge.reload();
+        self.knowledge_search_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    fn open_knowledge_note(
+        &mut self,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.knowledge.note_path(&relative);
+        self.knowledge.selected = Some(relative);
+        if path.is_file() {
+            self.open_preview_for_path(path, PreviewKind::Markdown, window, cx);
+        } else {
+            self.show_toast("笔记不存在");
+            cx.notify();
+        }
+    }
+
+    fn prompt_knowledge_new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.knowledge.shelf.is_none() {
+            self.open_knowledge_shelf(String::new(), window, cx);
+        }
+        self.open_prompt(
+            "新建笔记（标题）",
+            "如 订单超时关闭方案",
+            "",
+            PromptAction::KnowledgeNewNote,
+            window,
+            cx,
+        );
+    }
+
+    fn prompt_knowledge_rename_note(
+        &mut self,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = relative
+            .rsplit('/')
+            .next()
+            .unwrap_or(&relative)
+            .trim_end_matches(".md")
+            .to_owned();
+        let initial = current.clone();
+        self.open_prompt(
+            "重命名笔记",
+            "新标题",
+            &initial,
+            PromptAction::KnowledgeRenameNote(relative),
+            window,
+            cx,
+        );
+    }
+
+    fn delete_knowledge_note(
+        &mut self,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.knowledge.note_path(&relative);
+        let rx = window.prompt(
+            gpui::PromptLevel::Warning,
+            "删除笔记？",
+            Some(&format!("{} 将被永久删除", path.display())),
+            &[
+                gpui::PromptButton::ok("删除"),
+                gpui::PromptButton::cancel("取消"),
+            ],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Ok(0) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    match shell.knowledge.kb.delete_note(&relative) {
+                        Ok(()) => {
+                            for tab in &mut shell.tabs {
+                                if tab.path.as_deref() == Some(path.as_path()) {
+                                    tab.title = format!("{}（已删除）", tab.title);
+                                }
+                            }
+                            shell.knowledge.reload();
+                        }
+                        Err(err) => shell.show_toast(format!("删除失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 选择目录并把 `data/knowledge/` 备份到该目录下的时间戳子目录。
+    fn backup_knowledge_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择知识库备份位置".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(parent) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or(0);
+                    let dest = parent.join(format!("OpenStark-knowledge-backup-{stamp}"));
+                    match crate::knowledge::backup_knowledge(&shell.knowledge.root, &dest) {
+                        Ok(()) => {
+                            shell.settings.knowledge.last_backup =
+                                dest.to_string_lossy().into_owned();
+                            shell.settings.knowledge.last_backup_at = stamp as i64;
+                            shell.persist_settings();
+                            shell.show_toast(format!("已备份知识库到 {}", dest.display()));
+                        }
+                        Err(err) => shell.show_toast(format!("备份失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_knowledge_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(8.))
+            .text_size(px(12.));
+
+        if self.knowledge.shelf.is_none() {
+            body = body.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.fg_muted)
+                    .child("全部知识库"),
+            );
+            for (index, shelf) in self.knowledge.shelves.clone().into_iter().enumerate() {
+                let relative = shelf.relative.clone();
+                body = body.child(
+                    div()
+                        .id(("kb-shelf", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .bg(p.surface)
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_knowledge_shelf(relative.clone(), window, cx);
+                        }))
+                        .child(
+                            Icon::new(IconName::BookOpen)
+                                .with_size(px(15.))
+                                .text_color(p.accent_text),
+                        )
+                        .child(div().flex_1().child(shelf.name.clone()))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.fg_muted)
+                                .child(format!("{} 篇", shelf.note_count)),
+                        )
+                        .child(Icon::new(IconName::ChevronRight).with_size(px(12.))),
+                );
+            }
+            body = body
+                .child(
+                    div()
+                        .id("kb-new-note")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface3))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.prompt_knowledge_new_note(window, cx);
+                        }))
+                        .child("＋ 新建笔记"),
+                )
+                .child(
+                    div()
+                        .id("kb-backup")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface3))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.backup_knowledge_dialog(cx);
+                        }))
+                        .child("备份知识库…"),
+                );
+            return body;
+        }
+
+        let note_count = self.knowledge.kb.notes.len();
+        body = body
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id("kb-back")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(p.accent_text)
+                            .hover(move |style| style.bg(p.surface2))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.knowledge.shelf = None;
+                                this.knowledge.tag = None;
+                                this.knowledge.selected = None;
+                                this.knowledge.search_query.clear();
+                                this.knowledge.search_results.clear();
+                                this.knowledge.shelves =
+                                    crate::knowledge::list_shelves(&this.knowledge.root);
+                                this.knowledge_search_input.update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                });
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::ArrowLeft).with_size(px(12.)))
+                            .child("返回知识库"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted)
+                            .child(format!("{note_count} 篇")),
+                    ),
+            )
+            .child(Input::new(&self.knowledge_search_input).small().w_full())
+            .child(
+                div()
+                    .id("kb-backup-shelf")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(p.surface2)
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backup_knowledge_dialog(cx);
+                    }))
+                    .child("备份知识库…"),
+            );
+
+        let searching = !self.knowledge.search_query.trim().is_empty();
+        if searching {
+            let mut results = div()
+                .id("kb-search-results")
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .max_h(px(200.))
+                .overflow_y_scroll();
+            if self.knowledge.search_results.is_empty() {
+                results = results.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .text_color(p.fg_muted)
+                        .child("没有匹配的笔记"),
+                );
+            }
+            for (index, result) in self
+                .knowledge
+                .search_results
+                .clone()
+                .into_iter()
+                .enumerate()
+            {
+                let relative = result.relative.clone();
+                results = results.child(
+                    div()
+                        .id(("kb-search-result", index))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_knowledge_note(relative.clone(), window, cx);
+                        }))
+                        .child(div().child(result.title.clone()))
+                        .when_some(result.lines.first().cloned(), |this, line| {
+                            this.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.fg_muted)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(format!("{}: {}", line.0, line.1)),
+                            )
+                        }),
+                );
+            }
+            body = body.child(results);
+        } else {
+            let notes: Vec<crate::knowledge::Note> = match &self.knowledge.tag {
+                Some(tag) => self
+                    .knowledge
+                    .kb
+                    .notes_with_tag(tag)
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+                None => self.knowledge.kb.notes.clone(),
+            };
+            let active_tag = self.knowledge.tag.clone();
+            let mut list = div()
+                .id("kb-notes")
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll();
+            if notes.is_empty() {
+                list = list.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .text_color(p.fg_muted)
+                        .child("还没有笔记，点击右上角 ＋ 新建"),
+                );
+            }
+            for (index, note) in notes.into_iter().enumerate() {
+                let relative = note.relative.clone();
+                let relative_click = relative.clone();
+                let relative_rename = relative.clone();
+                let relative_delete = relative.clone();
+                let selected = self.knowledge.selected.as_deref() == Some(relative.as_str());
+                list = list.child(
+                    div()
+                        .id(("kb-note", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_knowledge_note(relative_click.clone(), window, cx);
+                        }))
+                        .child(Icon::new(IconName::FileText).with_size(px(13.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(note.title.clone()),
+                        )
+                        .child(tool_button(
+                            SharedString::from(format!("kb-rename-{index}")),
+                            IconName::Pencil,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.prompt_knowledge_rename_note(
+                                    relative_rename.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(tool_button(
+                            SharedString::from(format!("kb-delete-{index}")),
+                            IconName::Trash,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.delete_knowledge_note(relative_delete.clone(), window, cx);
+                            }),
+                        )),
+                );
+            }
+            body = body.child(list);
+
+            if !self.knowledge.kb.tag_index.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("标签"),
+                );
+                let mut tags = h_flex().gap(px(4.)).flex_wrap();
+                for (index, tag) in self.knowledge.kb.tag_index.keys().cloned().enumerate() {
+                    let tag_click = tag.clone();
+                    let active = active_tag.as_deref() == Some(tag.as_str());
+                    tags = tags.child(
+                        div()
+                            .id(("kb-tag", index))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .bg(if active { p.tint } else { p.surface2 })
+                            .text_color(if active { p.accent_text } else { p.fg2 })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.knowledge.tag.as_deref() == Some(tag_click.as_str()) {
+                                    this.knowledge.tag = None;
+                                } else {
+                                    this.knowledge.tag = Some(tag_click.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(format!("#{tag}")),
+                    );
+                }
+                body = body.child(tags);
+            }
+
+            let backlinks = self
+                .knowledge
+                .selected
+                .as_deref()
+                .and_then(|relative| self.knowledge.kb.find(relative))
+                .map(|note| self.knowledge.kb.backlinks_for(note))
+                .unwrap_or_default();
+            if !backlinks.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("反向链接"),
+                );
+                let mut list = div().flex().flex_col().gap(px(1.));
+                for (index, link) in backlinks.into_iter().enumerate() {
+                    let relative = link.from_relative.clone();
+                    list = list.child(
+                        div()
+                            .id(("kb-backlink", index))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(p.accent_text)
+                            .hover(move |style| style.bg(p.surface2))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_knowledge_note(relative.clone(), window, cx);
+                            }))
+                            .child(link.from.clone()),
+                    );
+                }
+                body = body.child(list);
+            }
+        }
+        body
+    }
+
+    /// 处理预览页点击的双链：打开已有笔记，不存在时在当前知识库根目录创建并打开。
+    fn sync_preview_wikilinks(&mut self, cx: &mut Context<Self>) -> bool {
+        let targets: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.content {
+                TabContent::Preview { view, .. } => Some(view.read(cx).take_wikilink_targets()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        for target in targets {
+            // 在所有知识库中按标题查找
+            let mut found: Option<PathBuf> = None;
+            let shelves = crate::knowledge::list_shelves(&self.knowledge.root);
+            for shelf in shelves {
+                let dir = if shelf.relative.is_empty() {
+                    self.knowledge.root.clone()
+                } else {
+                    self.knowledge.root.join(&shelf.relative)
+                };
+                let kb = if shelf.relative.is_empty() {
+                    crate::knowledge::KnowledgeBase::load_shallow(&dir)
+                } else {
+                    crate::knowledge::KnowledgeBase::load(&dir)
+                };
+                if let Some(note) = kb.find_by_title(&target) {
+                    found = Some(note.path.clone());
+                    break;
+                }
+            }
+            let path = match found {
+                Some(path) => path,
+                None => {
+                    let shelf_root = self.knowledge.shelf_root();
+                    let kb = crate::knowledge::KnowledgeBase::load_shallow(&shelf_root);
+                    let _ = std::fs::create_dir_all(&shelf_root);
+                    match kb.create_note(&target) {
+                        Ok(relative) => {
+                            let path = shelf_root.join(relative);
+                            self.knowledge.reload();
+                            self.show_toast(format!("已创建笔记「{target}」"));
+                            path
+                        }
+                        Err(err) => {
+                            self.show_toast(format!("创建笔记失败：{err}"));
+                            continue;
+                        }
+                    }
+                }
+            };
+            self.pending_preview = Some(path);
+        }
+        cx.notify();
+        true
+    }
+
+    // ---- 远端连接 ----
+
+    fn open_connect_form(
+        &mut self,
+        connection: Option<RemoteConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = connection
+            .map(|c| ConnectForm::from_connection(&c))
+            .unwrap_or_default();
+        self.set_connect_form(form, window, cx);
+        self.remote.error = None;
+        cx.notify();
+    }
+
+    fn set_connect_form(&mut self, form: ConnectForm, window: &mut Window, cx: &mut Context<Self>) {
+        let host_placeholder: SharedString = match form.kind {
+            openstark_remote::RemoteKind::Ssh => "user@host".into(),
+            openstark_remote::RemoteKind::Wsl => "Ubuntu-22.04".into(),
+        };
+        self.remote_name_input.update(cx, |state, cx| {
+            state.set_value(form.name.clone(), window, cx);
+        });
+        self.remote_group_input.update(cx, |state, cx| {
+            state.set_value(form.group.clone(), window, cx);
+        });
+        self.remote_host_input.update(cx, |state, cx| {
+            state.set_placeholder(host_placeholder.clone(), window, cx);
+            state.set_value(form.host.clone(), window, cx);
+        });
+        self.remote_port_input.update(cx, |state, cx| {
+            state.set_value(form.port.clone(), window, cx);
+        });
+        self.remote_path_input.update(cx, |state, cx| {
+            state.set_value(form.path.clone(), window, cx);
+        });
+        self.remote.form = Some(form);
+        cx.notify();
+    }
+
+    fn read_connect_form(&self, cx: &Context<Self>) -> ConnectForm {
+        let mut form = self.remote.form.clone().unwrap_or_default();
+        form.name = self.remote_name_input.read(cx).value().to_string();
+        form.group = self.remote_group_input.read(cx).value().to_string();
+        form.host = self.remote_host_input.read(cx).value().to_string();
+        form.port = self.remote_port_input.read(cx).value().to_string();
+        form.path = self.remote_path_input.read(cx).value().to_string();
+        form
+    }
+
+    fn submit_connect_form(&mut self, cx: &mut Context<Self>) {
+        let form = self.read_connect_form(cx);
+        match form.to_connection() {
+            Ok(connection) => {
+                self.remote.form = None;
+                self.remote.error = None;
+                self.remote.config.upsert(connection.clone());
+                self.remote.save(self.data_dir.as_deref());
+                self.connect_remote(connection, cx);
+            }
+            Err(err) => {
+                self.remote.error = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
+    fn connect_remote(&mut self, connection: RemoteConnection, cx: &mut Context<Self>) {
+        if self.remote.session.is_some() {
+            self.shutdown_remote_lsp();
+            self.remote.clear_session();
+        }
+        self.remote.connecting = Some(connection.name.clone());
+        self.remote.error = None;
+        let connection_bg = connection.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::remote::connect_and_load(&connection_bg) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.remote.connecting = None;
+                match result {
+                    Ok((session, entries, files, git)) => {
+                        shell.remote.session = Some(session.clone());
+                        shell.remote.listings.insert(String::new(), entries);
+                        shell.remote.expanded.clear();
+                        shell.remote.files = files;
+                        if let Some(git) = git {
+                            shell.remote.apply_git(&git);
+                        } else {
+                            shell.remote.changes.clear();
+                            shell.remote.branch.clear();
+                            shell.remote.branches.clear();
+                            shell.remote.log.clear();
+                            shell.remote.stashes.clear();
+                            shell.remote.git_loaded = false;
+                        }
+                        shell.git.root = Some(PathBuf::from(&session.connection.path));
+                        shell.git.loaded = false;
+                        shell.git.selected_file = None;
+                        shell.git.diff = None;
+                        shell.git.checked.clear();
+                        shell.panel = Panel::Files;
+                        shell.side_open = true;
+                        shell.show_toast(format!(
+                            "已连接 {}",
+                            session.connection.label_with_project()
+                        ));
+                        shell.refresh_git(cx);
+                    }
+                    Err(err) => {
+                        shell.remote.error = Some(format!("连接失败：{err:#}"));
+                        shell.show_toast(format!("连接失败：{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn disconnect_remote(&mut self, cx: &mut Context<Self>) {
+        self.shutdown_remote_lsp();
+        if let Some(session) = self.remote.session.take() {
+            session.workspace.handle.close();
+        }
+        self.remote.clear_session();
+        self.remote.branch_popover = false;
+        self.git.root = None;
+        self.git.changes.clear();
+        self.git.branches.clear();
+        self.git.log.clear();
+        self.git.stashes.clear();
+        self.git.diff = None;
+        self.git.selected_file = None;
+        self.git.loaded = false;
+        self.git.checked.clear();
+        self.git.branch.clear();
+        cx.notify();
+    }
+
+    fn shutdown_remote_lsp(&mut self) {
+        for (_, client) in self.remote_lsp.drain() {
+            client.stop();
+        }
+        self.remote_lsp_ready.clear();
+        self.remote_docs.clear();
+        self.remote_diagnostics.clear();
+    }
+
+    fn toggle_remote_dir(&mut self, relative: String, cx: &mut Context<Self>) {
+        if self.remote.expanded.remove(&relative) {
+            cx.notify();
+            return;
+        }
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let relative_bg = relative.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::remote::list_remote_dir(&session, &relative_bg) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(entries) => {
+                        shell.remote.listings.insert(relative.clone(), entries);
+                        shell.remote.expanded.insert(relative);
+                    }
+                    Err(err) => shell.show_toast(format!("读取远端目录失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reload_remote_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let mut dirs: Vec<String> = vec![String::new()];
+        for relative in self.remote.expanded.iter().cloned() {
+            if !relative.is_empty() {
+                dirs.push(relative);
+            }
+        }
+        let dirs_bg = dirs.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut listings = Vec::new();
+            for dir in dirs_bg {
+                let entries = session.list_dir(&dir)?;
+                listings.push((dir, entries));
+            }
+            let files = session.walk()?;
+            Ok::<_, anyhow::Error>((listings, files))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok((listings, files)) => {
+                        for (dir, entries) in listings {
+                            shell.remote.listings.insert(dir, entries);
+                        }
+                        shell.remote.files = files;
+                    }
+                    Err(err) => shell.show_toast(format!("刷新远端文件树失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remote_uri_for_target(&self, target: &RemoteTarget) -> String {
+        let root = self
+            .remote
+            .session
+            .as_ref()
+            .map(|session| session.connection.path.clone())
+            .unwrap_or_else(|| {
+                let parent = Path::new(&target.relative)
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let _ = parent;
+                target.connection.path.clone()
+            });
+        let absolute = crate::remote::remote_absolute(&root, &target.relative);
+        openstark_lsp::path_to_uri(Path::new(&absolute))
+    }
+
+    fn open_remote_file(&mut self, relative: String, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            self.show_toast("请先连接远端工作区");
+            cx.notify();
+            return;
+        };
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            matches!(tab.content, TabContent::Editor { .. })
+                && tab
+                    .remote
+                    .as_ref()
+                    .is_some_and(|target| target.relative == relative)
+        }) {
+            self.active_tab = index;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        let relative_bg = relative.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { session.read_file(&relative_bg) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(text) => shell.pending_remote_editor = Some((relative, text)),
+                    Err(err) => shell.show_toast(format!("读取远端文件失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_remote_file_at(&mut self, relative: String, line: usize, cx: &mut Context<Self>) {
+        self.pending_remote_line = Some((relative.clone(), line));
+        self.open_remote_file(relative, cx);
+    }
+
+    fn ensure_remote_lsp(
+        &mut self,
+        kind: openstark_lsp::ServerKind,
+        root: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<lsp_bridge::RemoteLspClient> {
+        if let Some(client) = self.remote_lsp.get(&kind) {
+            return Some(client.clone());
+        }
+        let handle = self.remote.session.as_ref()?.workspace.handle.clone();
+        let language = kind.language_id().to_owned();
+        let client = lsp_bridge::RemoteLspClient::new(handle, root.to_owned(), language);
+        self.remote_lsp.insert(kind, client.clone());
+        let (tx, rx) = async_channel::unbounded::<()>();
+        self.remote_lsp_ready.insert(kind, rx);
+        let client_bg = client.clone();
+        let root_uri = openstark_lsp::path_to_uri(Path::new(root));
+        cx.background_executor()
+            .spawn(async move {
+                let result = client_bg.start(Some(root_uri));
+                if let Err(err) = &result {
+                    let _ = err;
+                }
+                let _ = tx.send_blocking(());
+            })
+            .detach();
+        Some(client)
+    }
+
+    fn poll_remote_lsp(&mut self, cx: &mut Context<Self>) -> bool {
+        let clients: Vec<lsp_bridge::RemoteLspClient> = self.remote_lsp.values().cloned().collect();
+        let mut changed = false;
+        for client in clients {
+            for (method, message) in client.drain_notifications() {
+                if method == "textDocument/publishDiagnostics" {
+                    let uri = message
+                        .pointer("/params/uri")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let diagnostics: Vec<lsp_types::Diagnostic> = message
+                        .pointer("/params/diagnostics")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    self.remote_diagnostics.insert(uri, diagnostics);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.apply_lsp_diagnostics(cx);
+        }
+        changed
+    }
+
+    fn create_remote_editor(
+        &mut self,
+        relative: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = self.remote.session.as_ref().map(|s| s.connection.clone()) else {
+            self.show_toast("远端连接已断开");
+            cx.notify();
+            return;
+        };
+        let path = PathBuf::from(&relative);
+        let language = LanguageKind::from_path(&path);
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| relative.clone());
+        let editor_settings = self.settings.editor.clone();
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language.highlighter_name())
+                .tab_size(TabSize {
+                    tab_size: editor_settings.tab_size.max(1),
+                    hard_tabs: false,
+                })
+                .soft_wrap(editor_settings.word_wrap)
+                .folding(true)
+                .line_number(true)
+                .auto_close(editor_settings.auto_close_brackets)
+                .smart_indent(editor_settings.smart_indent)
+                .default_value(text.clone())
+        });
+        state.update(cx, |state, cx| state.focus(window, cx));
+
+        let state_id = state.entity_id();
+        let sub = cx.subscribe(&state, move |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event
+                && let Some(tab) = this.tabs.iter_mut().find(|tab| match &tab.content {
+                    TabContent::Editor { state, .. } => state.entity_id() == state_id,
+                    _ => false,
+                })
+            {
+                tab.dirty = true;
+                let remote = tab.remote.clone();
+                let language = match &tab.content {
+                    TabContent::Editor { language, .. } => *language,
+                    _ => language,
+                };
+                let text = match &tab.content {
+                    TabContent::Editor { state, .. } => state.read(cx).text().to_string(),
+                    _ => String::new(),
+                };
+                if let Some(target) = remote {
+                    if let Some(kind) = lsp_bridge::language_to_server(language)
+                        && let Some(client) = this.remote_lsp.get(&kind)
+                    {
+                        let uri = this.remote_uri_for_target(&target);
+                        let version = this.remote_docs.entry(uri.clone()).or_insert(1);
+                        *version += 1;
+                        let _ = client.did_change(&uri, *version, &text);
+                    }
+                } else if let Some(path) = tab.path.clone()
+                    && let Some(kind) = lsp_bridge::language_to_server(language)
+                {
+                    this.lsp.did_change(kind, &path, &text);
+                }
+                cx.notify();
+            }
+        });
+        self.subscriptions.push(sub);
+
+        // 远端 LSP：启动并安装 provider，initialize 完成后打开文档
+        let remote_target = RemoteTarget {
+            connection: connection.clone(),
+            relative: relative.clone(),
+        };
+        if let Some(kind) = lsp_bridge::language_to_server(language) {
+            let root = connection.path.clone();
+            let uri = {
+                let absolute = crate::remote::remote_absolute(&root, &relative);
+                openstark_lsp::path_to_uri(Path::new(&absolute))
+            };
+            if let Some(client) = self.ensure_remote_lsp(kind, &root, cx) {
+                let ready = self.remote_lsp_ready.get(&kind).cloned();
+                self.remote_docs.insert(uri.clone(), 1);
+                let language_id = kind.language_id().to_owned();
+                let client_for_open = client.clone();
+                let client_for_install = client.clone();
+                let state_for_install = state.clone();
+                let uri_for_open = uri.clone();
+                let uri_for_install = uri.clone();
+                let text_for_open = text.clone();
+                cx.spawn(async move |this, cx| {
+                    if let Some(ready) = ready {
+                        let _ = ready.recv().await;
+                    }
+                    let _ =
+                        client_for_open.did_open(&uri_for_open, &language_id, 1, &text_for_open);
+                    let _ = this.update(cx, |_shell, cx| {
+                        let (ready_tx, ready_rx) = async_channel::unbounded::<()>();
+                        let _ = ready_tx.try_send(());
+                        lsp_bridge::install_providers_with(
+                            &state_for_install,
+                            client_for_install,
+                            ready_rx,
+                            uri_for_install,
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
+        }
+
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            title,
+            path: Some(path),
+            remote: Some(remote_target),
+            dirty: false,
+            content: TabContent::Editor { state, language },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.sync_preview_visibility(cx);
+        cx.notify();
+    }
+
+    fn open_remote_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let session_id = self.remote.next_pty_id.max(1);
+        self.remote.next_pty_id = session_id + 1;
+        let rx = session.handle.register_pty(session_id);
+        let handle = session.handle.clone();
+        let handle_bg = handle.clone();
+        let root = session.connection.path.clone();
+        let label = session.connection.label_with_project();
+        let task = cx
+            .background_executor()
+            .spawn(async move { handle_bg.pty_open(&root, 110, 30, Some(session_id)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(_) => {
+                        let view = cx.new(|cx| {
+                            let view = TerminalView::remote(110, 30, session_id, handle, rx, label);
+                            view.spawn_refresh(cx);
+                            view
+                        });
+                        shell.push_terminal_view(view, "终端 · 远端", cx);
+                    }
+                    Err(err) => shell.show_toast(format!("打开远端终端失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn push_terminal_view(
+        &mut self,
+        view: Entity<TerminalView>,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab.content, TabContent::Terminal { .. }))
+        {
+            if let TabContent::Terminal { sessions, active } = &mut self.tabs[index].content {
+                sessions.push(view);
+                *active = sessions.len() - 1;
+            }
+            self.active_tab = index;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            title: title.to_owned(),
+            path: None,
+            remote: None,
+            dirty: false,
+            content: TabContent::Terminal {
+                sessions: vec![view],
+                active: 0,
+            },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.sync_preview_visibility(cx);
+        cx.notify();
+    }
+
+    // ---- 远端 Git ----
+
+    fn remote_git_params(root: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut value = serde_json::json!({ "root": root });
+        if let (Some(map), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+            for (key, item) in extra {
+                map.insert(key.clone(), item.clone());
+            }
+        }
+        value
+    }
+
+    fn call_remote_git(
+        &mut self,
+        method: &'static str,
+        extra: serde_json::Value,
+        on_done: impl FnOnce(&mut Self, anyhow::Result<serde_json::Value>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let root = session.connection.path.clone();
+        let params = Self::remote_git_params(&root, extra);
+        let handle = session.handle.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { handle.call(method, params) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                on_done(shell, result);
+                shell.refresh_git(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_remote_git(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let root = session.connection.path.clone();
+        let handle = session.handle.clone();
+        self.git.root = Some(PathBuf::from(&root));
+        let task = cx.background_executor().spawn(async move {
+            let snapshot: openstark_remote::protocol::RemoteSnapshot = serde_json::from_value(
+                handle.call("git_snapshot", serde_json::json!({ "root": root }))?,
+            )?;
+            let branches: Vec<openstark_remote::protocol::RemoteBranch> = serde_json::from_value(
+                handle.call("git_branches", serde_json::json!({ "root": root }))?,
+            )
+            .unwrap_or_default();
+            let log: Vec<openstark_remote::protocol::RemoteCommit> = serde_json::from_value(
+                handle.call("git_log", serde_json::json!({ "root": root, "limit": 50 }))?,
+            )
+            .unwrap_or_default();
+            let stashes: Vec<openstark_remote::protocol::RemoteStash> = serde_json::from_value(
+                handle.call("git_stash_list", serde_json::json!({ "root": root }))?,
+            )
+            .unwrap_or_default();
+            Ok::<_, anyhow::Error>((snapshot, branches, log, stashes))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok((snapshot, branches, log, stashes)) => {
+                        shell.git.changes = crate::remote::to_changes(&snapshot.changes);
+                        shell.git.branch = snapshot.head_branch.unwrap_or_else(|| "HEAD".into());
+                        shell.git.branches = crate::remote::to_branches(&branches);
+                        shell.git.log = crate::remote::to_commits(&log);
+                        shell.git.stashes = crate::remote::to_stashes(&stashes);
+                        shell.git.loaded = true;
+                        if shell.git.selected_file.is_none() {
+                            shell.git.selected_file = shell
+                                .git
+                                .changes
+                                .first()
+                                .map(|change| change.path.to_string_lossy().replace('\\', "/"));
+                        }
+                        shell.refresh_remote_diff(cx);
+                    }
+                    Err(_) => {
+                        shell.git.changes.clear();
+                        shell.git.branch = "未检测到 Git 仓库".into();
+                        shell.git.loaded = true;
+                        shell.git.diff = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_remote_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.git.selected_file.clone() else {
+            self.git.diff = None;
+            return;
+        };
+        let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
+            return;
+        };
+        let root = session.connection.path.clone();
+        let handle = session.handle.clone();
+        let task = cx.background_executor().spawn(async move {
+            let value = handle.call(
+                "git_file_diff",
+                serde_json::json!({ "root": root, "file": file }),
+            )?;
+            let diff: openstark_remote::protocol::RemoteFileDiff = serde_json::from_value(value)?;
+            Ok::<_, anyhow::Error>(diff)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.git.diff = result.ok().map(|diff| crate::remote::to_file_diff(&diff));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_remote_files_panel(
+        &mut self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .text_size(px(12.));
+        let root_name = self
+            .remote
+            .session
+            .as_ref()
+            .map(|session| {
+                Path::new(&session.connection.path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| session.connection.path.clone())
+            })
+            .unwrap_or_else(|| "远端".into());
+        let root_row = h_flex()
+            .px(px(12.))
+            .py(px(6.))
+            .gap(px(6.))
+            .items_center()
+            .text_color(p.fg)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_1().child(root_name))
+            .child(tool_button(
+                "remote-files-new-file",
+                IconName::FilePlus,
+                p,
+                cx.listener(|this, _, window, cx| {
+                    this.open_prompt(
+                        "新建远端文件（相对工作区路径）",
+                        "如 src/NewFile.java",
+                        "",
+                        PromptAction::RemoteNewFile,
+                        window,
+                        cx,
+                    );
+                }),
+            ))
+            .child(tool_button(
+                "remote-files-new-folder",
+                IconName::FolderPlus,
+                p,
+                cx.listener(|this, _, window, cx| {
+                    this.open_prompt(
+                        "新建远端文件夹（相对工作区路径）",
+                        "如 src/new-folder",
+                        "",
+                        PromptAction::RemoteNewFolder,
+                        window,
+                        cx,
+                    );
+                }),
+            ))
+            .child(tool_button(
+                "remote-files-refresh",
+                IconName::RefreshCw,
+                p,
+                cx.listener(|this, _, _, cx| this.reload_remote_tree(cx)),
+            ));
+        body = body.child(root_row);
+
+        let mut list = div()
+            .id("remote-file-tree")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll();
+        let rows = self.remote.tree_rows();
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .text_color(p.fg_muted)
+                    .child("远端目录为空"),
+            );
+        }
+        let changes: Vec<(String, char)> = self
+            .git
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    change.path.to_string_lossy().replace(['\\', '/'], "/"),
+                    change.letter(),
+                )
+            })
+            .collect();
+        for (index, row) in rows.into_iter().enumerate() {
+            let relative = row.relative.clone();
+            let relative_click = relative.clone();
+            let relative_rename = relative.clone();
+            let relative_delete = relative.clone();
+            let is_dir = row.is_dir;
+            let expanded = row.expanded;
+            let status_letter = if is_dir {
+                None
+            } else {
+                changes
+                    .iter()
+                    .find(|(file, _)| *file == relative)
+                    .map(|(_, letter)| *letter)
+            };
+            let name_color = status_letter.map(|letter| git_status_color(letter, p));
+            let mut row_el = h_flex()
+                .id(("remote-tree-row-tree", index))
+                .pl(px(12. + row.depth as f32 * 14.))
+                .pr(px(8.))
+                .py(px(4.))
+                .gap(px(6.))
+                .items_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(p.fg2)
+                .hover(move |style| style.bg(p.surface2))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_dir {
+                        this.toggle_remote_dir(relative_click.clone(), cx);
+                    } else {
+                        this.open_remote_file(relative_click.clone(), cx);
+                    }
+                }));
+            if is_dir {
+                row_el = row_el
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(13.)),
+                    )
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .with_size(px(14.))
+                        .text_color(p.accent_text),
+                    );
+            } else {
+                row_el = row_el
+                    .child(div().w(px(13.)))
+                    .child(file_type_icon(&row.name, p));
+            }
+            row_el = row_el.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when_some(name_color, |this, color| this.text_color(color))
+                    .child(row.name.clone()),
+            );
+            if let Some(letter) = status_letter {
+                row_el = row_el.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(git_status_color(letter, p))
+                        .child(letter.to_string()),
+                );
+            }
+            if !is_dir {
+                row_el = row_el
+                    .child(tool_button(
+                        SharedString::from(format!("remote-rename-{index}")),
+                        IconName::Pencil,
+                        p,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let initial = relative_rename.clone();
+                            this.open_prompt(
+                                "重命名远端文件（相对工作区路径）",
+                                "新路径",
+                                &initial,
+                                PromptAction::RemoteRename(relative_rename.clone()),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(tool_button(
+                        SharedString::from(format!("remote-delete-{index}")),
+                        IconName::Trash,
+                        p,
+                        cx.listener(move |_this, _, window, cx| {
+                            cx.stop_propagation();
+                            let target = relative_delete.clone();
+                            let rx = window.prompt(
+                                gpui::PromptLevel::Warning,
+                                "删除远端文件？",
+                                Some(&format!("{target} 将被永久删除")),
+                                &[
+                                    gpui::PromptButton::ok("删除"),
+                                    gpui::PromptButton::cancel("取消"),
+                                ],
+                                cx,
+                            );
+                            cx.spawn(async move |this, cx| {
+                                if let Ok(0) = rx.await {
+                                    let _ = this.update(cx, |shell, cx| {
+                                        let Some(session) = shell.remote.session.clone() else {
+                                            return;
+                                        };
+                                        let workspace = session.workspace.clone();
+                                        let task = cx
+                                            .background_executor()
+                                            .spawn(async move { workspace.delete(&target) });
+                                        cx.spawn(async move |this, cx| {
+                                            let result = task.await;
+                                            let _ = this.update(cx, |shell, cx| {
+                                                match result {
+                                                    Ok(()) => shell.reload_remote_tree(cx),
+                                                    Err(err) => {
+                                                        shell.show_toast(format!("删除失败：{err}"))
+                                                    }
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    });
+                                }
+                            })
+                            .detach();
+                        }),
+                    ));
+            }
+            list = list.child(row_el);
+        }
+        body.child(list)
+    }
+
+    // ---- 远端面板 ----
+
+    fn render_remote_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(8.))
+            .text_size(px(12.));
+
+        if let Some(error) = self.remote.error.clone() {
+            body = body.child(
+                div()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.diff_del_bg)
+                    .text_color(p.danger)
+                    .text_size(px(11.))
+                    .child(error),
+            );
+        }
+
+        body = body.child(
+            div()
+                .text_size(px(11.))
+                .text_color(p.fg_muted)
+                .child("目录"),
+        );
+
+        let groups = self
+            .remote
+            .config
+            .grouped()
+            .into_iter()
+            .map(|(name, items)| (name, items.into_iter().cloned().collect::<Vec<_>>()))
+            .collect::<Vec<_>>();
+        for (group_index, (group_name, connections)) in groups.into_iter().enumerate() {
+            let collapsed = self.remote.collapsed.contains(&group_name);
+            let group_toggle = group_name.clone();
+            body = body.child(
+                div()
+                    .id(("remote-group", group_index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_color(p.fg2)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(move |style| style.bg(p.surface2))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.remote.collapsed.remove(&group_toggle) {
+                            this.remote.collapsed.insert(group_toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .with_size(px(12.)),
+                    )
+                    .child(Icon::new(IconName::Folder).with_size(px(13.)))
+                    .child(div().flex_1().child(group_name.clone()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted)
+                            .child(connections.len().to_string()),
+                    ),
+            );
+            if collapsed {
+                continue;
+            }
+            for (index, connection) in connections.into_iter().enumerate() {
+                let name = connection.name.clone();
+                let kind = connection.kind.label();
+                let connected = self
+                    .remote
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.connection.name == connection.name);
+                let connecting = self
+                    .remote
+                    .connecting
+                    .as_deref()
+                    .is_some_and(|target| target == connection.name);
+                let connection_click = connection.clone();
+                let connection_edit = connection.clone();
+                body = body.child(
+                    div()
+                        .id(("remote-connection", group_index * 100 + index))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .bg(if connected { p.tint } else { p.surface })
+                        .text_color(if connected { p.accent_text } else { p.fg })
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_remote(connection_click.clone(), cx);
+                        }))
+                        .child(
+                            Icon::new(if connecting {
+                                IconName::RefreshCw
+                            } else {
+                                IconName::Server
+                            })
+                            .with_size(px(14.)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.fg_muted)
+                                .child(if connecting { "连接中…" } else { kind }),
+                        )
+                        .child(tool_button(
+                            SharedString::from(format!("remote-edit-{group_index}-{index}")),
+                            IconName::Pencil,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_connect_form(Some(connection_edit.clone()), window, cx);
+                            }),
+                        )),
+                );
+            }
+        }
+
+        body = body.child(
+            div()
+                .id("remote-new-connection")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(p.surface2)
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.surface3))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_connect_form(None, window, cx);
+                }))
+                .child("＋ 新建连接"),
+        );
+
+        body = body.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("工作区"),
+                )
+                .when(self.remote.session.is_some(), |this| {
+                    this.child(
+                        h_flex()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id("remote-new-terminal")
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(p.surface2)
+                                    .text_size(px(11.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_remote_terminal(cx);
+                                    }))
+                                    .child("终端"),
+                            )
+                            .child(
+                                div()
+                                    .id("remote-disconnect")
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(p.surface2)
+                                    .text_size(px(11.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.disconnect_remote(cx);
+                                    }))
+                                    .child("断开"),
+                            ),
+                    )
+                }),
+        );
+
+        if let Some(session) = self.remote.session.clone() {
+            let root_name = Path::new(&session.connection.path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| session.connection.path.clone());
+            body = body.child(
+                div()
+                    .px(px(6.))
+                    .text_color(p.fg_muted)
+                    .text_size(px(11.))
+                    .child(root_name),
+            );
+            let mut tree = div()
+                .id("remote-tree")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .gap(px(1.))
+                .overflow_y_scroll();
+            let rows = self.remote.tree_rows();
+            if rows.is_empty() {
+                tree = tree.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .text_color(p.fg_muted)
+                        .child("目录为空"),
+                );
+            }
+            for (index, row) in rows.into_iter().enumerate() {
+                let relative = row.relative.clone();
+                let is_dir = row.is_dir;
+                let expanded = row.expanded;
+                tree = tree.child(
+                    div()
+                        .id(("remote-tree-row", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .pl(px(6. + row.depth as f32 * 14.))
+                        .pr(px(6.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if is_dir {
+                                this.toggle_remote_dir(relative.clone(), cx);
+                            } else {
+                                this.open_remote_file(relative.clone(), cx);
+                            }
+                        }))
+                        .child(
+                            Icon::new(if is_dir {
+                                if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                }
+                            } else {
+                                IconName::File
+                            })
+                            .with_size(px(12.))
+                            .text_color(if is_dir {
+                                p.accent_text
+                            } else {
+                                p.fg_muted
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(row.name.clone()),
+                        ),
+                );
+            }
+            body = body.child(tree);
+        } else {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(10.))
+                    .rounded(px(10.))
+                    .bg(p.surface)
+                    .child(
+                        div()
+                            .text_color(p.fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("尚未连接"),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.fg_muted)
+                            .text_size(px(11.))
+                            .child("选择一个已保存连接，或新建 SSH / WSL 连接以打开远端工作区。"),
+                    ),
+            );
+        }
+        body
+    }
+
+    fn render_connect_dialog(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let form = self.remote.form.clone().unwrap_or_default();
+        let kind_button = |id: &'static str,
+                           label: &'static str,
+                           kind: openstark_remote::RemoteKind,
+                           active: bool,
+                           p: Palette,
+                           cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .py(px(6.))
+                .rounded(px(8.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .bg(if active { p.tint } else { p.surface2 })
+                .text_color(if active { p.accent_text } else { p.fg2 })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut next = this.read_connect_form(cx);
+                    next.set_kind(kind);
+                    this.set_connect_form(next, window, cx);
+                }))
+                .child(label)
+        };
+        let field = |label: &'static str,
+                     input: gpui::AnyElement,
+                     hint: Option<&'static str>,
+                     p: Palette| {
+            let mut column = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(11.)).text_color(p.fg_muted).child(label))
+                .child(input);
+            if let Some(hint) = hint {
+                column = column.child(div().text_size(px(11.)).text_color(p.fg_muted).child(hint));
+            }
+            column
+        };
+        let ssh_hint =
+            "首次连接会把 openstark-agent 上传到 ~/.openstark/bin/，并校验版本与 sha256。";
+        let wsl_hint = "优先经 /mnt/ 直接运行本地安装目录内的 openstark-agent，不产生上传。";
+        let mut dialog = div()
+            .id("connect-dialog")
+            .w(px(480.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .rounded(px(16.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .text_size(px(13.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("连接到远程"),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .child(kind_button(
+                        "connect-kind-ssh",
+                        "SSH 主机",
+                        openstark_remote::RemoteKind::Ssh,
+                        form.kind == openstark_remote::RemoteKind::Ssh,
+                        p,
+                        cx,
+                    ))
+                    .child(kind_button(
+                        "connect-kind-wsl",
+                        "WSL 发行版",
+                        openstark_remote::RemoteKind::Wsl,
+                        form.kind == openstark_remote::RemoteKind::Wsl,
+                        p,
+                        cx,
+                    )),
+            )
+            .child(field(
+                "主机 / 发行版",
+                Input::new(&self.remote_host_input).into_any_element(),
+                Some(if form.kind == openstark_remote::RemoteKind::Ssh {
+                    ssh_hint
+                } else {
+                    wsl_hint
+                }),
+                p,
+            ))
+            .child(field(
+                "远端目录",
+                Input::new(&self.remote_path_input).into_any_element(),
+                None,
+                p,
+            ))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(field(
+                        "显示名称（可选）",
+                        Input::new(&self.remote_name_input).into_any_element(),
+                        None,
+                        p,
+                    )))
+                    .child(div().w(px(110.)).child(field(
+                        "端口（SSH）",
+                        Input::new(&self.remote_port_input).into_any_element(),
+                        None,
+                        p,
+                    ))),
+            )
+            .child(field(
+                "分组",
+                Input::new(&self.remote_group_input).into_any_element(),
+                None,
+                p,
+            ));
+        if let Some(error) = &self.remote.error {
+            dialog = dialog.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.danger)
+                    .child(error.clone()),
+            );
+        }
+        dialog = dialog.child(
+            h_flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("connect-cancel")
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remote.form = None;
+                            cx.notify();
+                        }))
+                        .child("取消"),
+                )
+                .child(
+                    div()
+                        .id("connect-submit")
+                        .px(px(14.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.accent)
+                        .text_color(gpui::white())
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.submit_connect_form(cx);
+                        }))
+                        .child("连接"),
+                ),
+        );
+        div()
+            .id("connect-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(90.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.remote.form = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(dialog),
+            )
+    }
 }
 
 impl AppShell {
@@ -859,6 +3116,7 @@ impl AppShell {
             id,
             title,
             path: Some(path),
+            remote: None,
             dirty: false,
             content: TabContent::Editor { state, language },
         });
@@ -915,7 +3173,16 @@ impl AppShell {
         if let (Some(path), TabContent::Editor { language, .. }) = (tab.path, &tab.content)
             && let Some(kind) = lsp_bridge::language_to_server(*language)
         {
-            self.lsp.did_close(kind, &path);
+            if let Some(target) = &tab.remote {
+                let uri = self.remote_uri_for_target(target);
+                if let Some(client) = self.remote_lsp.get(&kind) {
+                    let _ = client.did_close(&uri);
+                }
+                self.remote_docs.remove(&uri);
+                self.remote_diagnostics.remove(&uri);
+            } else {
+                self.lsp.did_close(kind, &path);
+            }
         }
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
@@ -937,6 +3204,41 @@ impl AppShell {
             return;
         };
         let text = state.read(cx).text().to_string();
+        if let Some(target) = tab.remote.clone() {
+            let Some(session) = self
+                .remote
+                .session
+                .clone()
+                .filter(|session| session.connection.name == target.connection.name)
+            else {
+                self.show_toast("远端连接已断开，无法保存");
+                cx.notify();
+                return;
+            };
+            let relative = target.relative.clone();
+            let workspace = session.workspace.clone();
+            let title = tab.title.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { workspace.write_file(&relative, &text) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    match result {
+                        Ok(()) => {
+                            if let Some(tab) = shell.tabs.get_mut(index) {
+                                tab.dirty = false;
+                            }
+                            shell.show_toast(format!("已保存远端 {title}"));
+                        }
+                        Err(err) => shell.show_toast(format!("保存失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         match std::fs::write(&path, text) {
             Ok(()) => {
                 tab.dirty = false;
@@ -1027,6 +3329,7 @@ impl AppShell {
             id,
             title,
             path: Some(path),
+            remote: None,
             dirty: false,
             content: TabContent::Preview {
                 view,
@@ -1092,6 +3395,7 @@ impl AppShell {
             id,
             title: "终端".into(),
             path: None,
+            remote: None,
             dirty: false,
             content: TabContent::Terminal {
                 sessions: vec![view],
@@ -1138,6 +3442,7 @@ impl AppShell {
             id,
             title: "设置".into(),
             path: None,
+            remote: None,
             dirty: false,
             content: TabContent::Settings,
         });
@@ -1165,6 +3470,7 @@ impl AppShell {
             id,
             title: "Git 提交".into(),
             path: None,
+            remote: None,
             dirty: false,
             content: TabContent::GitCommit,
         });
@@ -1175,6 +3481,10 @@ impl AppShell {
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        if self.remote.session.is_some() {
+            self.refresh_remote_git(cx);
+            return;
+        }
         let Some(root) = self
             .workspace
             .root()
@@ -1220,7 +3530,9 @@ impl AppShell {
 
     fn select_git_file(&mut self, file: String, cx: &mut Context<Self>) {
         self.git.selected_file = Some(file);
-        if let Some(root) = self.git.root.clone() {
+        if self.remote.session.is_some() {
+            self.refresh_remote_diff(cx);
+        } else if let Some(root) = self.git.root.clone() {
             self.refresh_selected_diff(&root);
         }
         cx.notify();
@@ -1233,6 +3545,49 @@ impl AppShell {
         let message = self.git_message.read(cx).value().to_string();
         if message.trim().is_empty() {
             self.git.feedback = Some("请填写提交信息".into());
+            cx.notify();
+            return;
+        }
+        if self.remote.session.is_some() {
+            let selected: Vec<String> = self.git.checked.iter().cloned().collect();
+            let root_text = root.to_string_lossy().into_owned();
+            let Some(session) = self.remote.session.clone() else {
+                return;
+            };
+            let handle = session.workspace.handle.clone();
+            let message_text = message.trim().to_owned();
+            let task = cx.background_executor().spawn(async move {
+                if selected.is_empty() {
+                    handle.call("git_stage_all", serde_json::json!({"root": root_text}))?;
+                } else {
+                    handle.call(
+                        "git_stage_selection",
+                        serde_json::json!({"root": root_text, "files": selected}),
+                    )?;
+                }
+                handle.call(
+                    "git_commit",
+                    serde_json::json!({"root": root_text, "message": message_text}),
+                )?;
+                Ok::<_, anyhow::Error>(())
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    match result {
+                        Ok(()) => {
+                            shell.git.feedback = Some("提交成功（远端）".into());
+                            shell.git.selected_file = None;
+                            shell.git.checked.clear();
+                            shell.pending_clear_commit_message = true;
+                            shell.refresh_remote_git(cx);
+                        }
+                        Err(err) => shell.git.feedback = Some(format!("提交失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
             cx.notify();
             return;
         }
@@ -1274,6 +3629,39 @@ impl AppShell {
         let Some(root) = self.git.root.clone() else {
             return;
         };
+        if let Some(session) = self.remote.session.clone() {
+            let handle = session.workspace.handle.clone();
+            let root_text = root.to_string_lossy().into_owned();
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let label = args.join(" ");
+            let task = cx.background_executor().spawn(async move {
+                handle.call(
+                    "git_cli",
+                    serde_json::json!({"root": root_text, "args": args}),
+                )
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    match result {
+                        Ok(value) => {
+                            let output = value
+                                .get("output")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("完成");
+                            let summary = output.lines().next().unwrap_or("完成").to_owned();
+                            shell.git.feedback = Some(format!("git {label} 完成：{summary}"));
+                        }
+                        Err(err) => shell.git.feedback = Some(format!("git {label} 失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            self.refresh_remote_git(cx);
+            cx.notify();
+            return;
+        }
         match openstark_git::git_cli(&root, args) {
             Ok(output) => {
                 let summary = output.lines().next().unwrap_or("完成").to_owned();
@@ -1290,6 +3678,32 @@ impl AppShell {
         let Some(root) = self.git.root.clone() else {
             return;
         };
+        if let Some(session) = self.remote.session.clone() {
+            let handle = session.workspace.handle.clone();
+            let root_text = root.to_string_lossy().into_owned();
+            let name_bg = name.clone();
+            let task = cx.background_executor().spawn(async move {
+                handle.call(
+                    "git_merge",
+                    serde_json::json!({"root": root_text, "name": name_bg}),
+                )
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    match result {
+                        Ok(_) => shell.git.feedback = Some(format!("已合并 {name}")),
+                        Err(err) => shell.git.feedback = Some(format!("合并失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            self.git.branch_popover = false;
+            self.refresh_remote_git(cx);
+            cx.notify();
+            return;
+        }
         match openstark_git::merge_branch(&root, &name) {
             Ok(conflicts) if conflicts.is_empty() => {
                 self.git.feedback = Some(format!("已合并 {name}"));
@@ -1315,17 +3729,50 @@ impl AppShell {
     // ---- 搜索 ----
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
-            self.show_toast("请先打开文件夹");
-            cx.notify();
-            return;
-        };
         let query = self.search_query.read(cx).value().to_string();
         if query.trim().is_empty() {
             self.search.hits.clear();
             cx.notify();
             return;
         }
+        if let Some(session) = self.remote.session.clone() {
+            let handle = session.workspace.handle.clone();
+            let root = session.connection.path.clone();
+            let pattern = query.clone();
+            self.search.searching = true;
+            self.search.remote = true;
+            self.search.feedback = None;
+            self.search.query = query.into();
+            let task = cx.background_executor().spawn(async move {
+                let value = handle.call(
+                    "search",
+                    serde_json::json!({"root": root, "pattern": pattern}),
+                )?;
+                let hits: Vec<openstark_remote::protocol::RemoteHit> =
+                    serde_json::from_value(value)?;
+                Ok::<_, anyhow::Error>(crate::remote::to_search_hits(hits))
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    shell.search.searching = false;
+                    match result {
+                        Ok(hits) => shell.search.hits = hits,
+                        Err(err) => shell.search.feedback = Some(format!("搜索失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
+            self.show_toast("请先打开文件夹");
+            cx.notify();
+            return;
+        };
+        self.search.remote = false;
         let options = SearchOptions {
             case_sensitive: self.search.case_sensitive,
             regex: self.search.regex,
@@ -1359,6 +3806,11 @@ impl AppShell {
     }
 
     fn run_replace_all(&mut self, cx: &mut Context<Self>) {
+        if self.remote.session.is_some() {
+            self.show_toast("远端工作区暂不支持批量替换");
+            cx.notify();
+            return;
+        }
         let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
             self.show_toast("请先打开文件夹");
             cx.notify();
@@ -1407,6 +3859,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search.remote && self.remote.session.is_some() {
+            let relative = path.to_string_lossy().replace('\\', "/");
+            self.open_remote_file_at(relative, line, cx);
+            return;
+        }
         self.open_file(path, window, cx);
         if let Some(TabContent::Editor { state, .. }) =
             self.tabs.get(self.active_tab).map(|tab| &tab.content)
@@ -1422,29 +3879,55 @@ impl AppShell {
         }
     }
 
-    /// 当前活动编辑器标签的（状态、语言、路径、光标字节偏移）。
-    fn active_editor(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<(Entity<EditorState>, LanguageKind, PathBuf, usize)> {
+    /// 当前活动编辑器标签的（状态、语言、路径、光标字节偏移、远端来源）。
+    fn active_editor(&self, cx: &Context<Self>) -> Option<ActiveEditor> {
         let tab = self.tabs.get(self.active_tab)?;
         let TabContent::Editor { state, language } = &tab.content else {
             return None;
         };
         let path = tab.path.clone()?;
         let offset = state.read(cx).cursor();
-        Some((state.clone(), *language, path, offset))
+        Some((state.clone(), *language, path, offset, tab.remote.clone()))
+    }
+
+    /// 活动编辑器的 LSP 端点（本地或远端）与文档 URI。
+    fn active_lsp_endpoint(
+        &self,
+        language: LanguageKind,
+        path: &Path,
+        remote: Option<&RemoteTarget>,
+    ) -> Option<(
+        lsp_bridge::LspEndpoint,
+        Option<async_channel::Receiver<()>>,
+        String,
+    )> {
+        let kind = lsp_bridge::language_to_server(language)?;
+        if let Some(target) = remote {
+            let client = self.remote_lsp.get(&kind)?.clone();
+            let ready = self.remote_lsp_ready.get(&kind).cloned();
+            let root = self
+                .remote
+                .session
+                .as_ref()
+                .map(|session| session.connection.path.clone())
+                .unwrap_or_else(|| target.connection.path.clone());
+            let absolute = crate::remote::remote_absolute(&root, &target.relative);
+            let uri = openstark_lsp::path_to_uri(Path::new(&absolute));
+            Some((lsp_bridge::LspEndpoint::Remote(client), ready, uri))
+        } else {
+            let (client, ready, uri) = lsp_bridge::session_for_language(&self.lsp, language, path)?;
+            Some((lsp_bridge::LspEndpoint::Local(client), Some(ready), uri))
+        }
     }
 
     /// 查找引用：请求 LSP `textDocument/references` 并以弹出列表展示。
     fn lsp_find_references(&mut self, cx: &mut Context<Self>) {
-        let Some((state, language, path, offset)) = self.active_editor(cx) else {
+        let Some((state, language, path, offset, remote)) = self.active_editor(cx) else {
             self.show_toast("当前标签不是可编辑代码文件");
             cx.notify();
             return;
         };
-        let Some((client, ready, uri)) =
-            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
             self.show_toast("未检测到该语言的语言服务器");
             cx.notify();
@@ -1459,6 +3942,7 @@ impl AppShell {
             "position": position,
             "context": { "includeDeclaration": true },
         });
+        let ready = ready.unwrap_or_else(|| async_channel::unbounded::<()>().1);
         cx.spawn(async move |this, cx| {
             let result =
                 lsp_bridge::request_async(client, ready, "textDocument/references", params).await;
@@ -1484,13 +3968,12 @@ impl AppShell {
 
     /// 格式化文档：请求 LSP `textDocument/formatting`，结果在渲染阶段应用。
     fn lsp_format_document(&mut self, cx: &mut Context<Self>) {
-        let Some((state, language, path, _offset)) = self.active_editor(cx) else {
+        let Some((state, language, path, _offset, remote)) = self.active_editor(cx) else {
             self.show_toast("当前标签不是可编辑代码文件");
             cx.notify();
             return;
         };
-        let Some((client, ready, uri)) =
-            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
             self.show_toast("未检测到该语言的语言服务器");
             cx.notify();
@@ -1503,6 +3986,7 @@ impl AppShell {
                 "insertSpaces": true,
             },
         });
+        let ready = ready.unwrap_or_else(|| async_channel::unbounded::<()>().1);
         cx.spawn(async move |this, cx| {
             let result =
                 lsp_bridge::request_async(client, ready, "textDocument/formatting", params).await;
@@ -1527,7 +4011,7 @@ impl AppShell {
 
     /// 重命名符号：打开输入弹层，确认后发 `textDocument/rename`。
     fn lsp_start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((state, language, path, offset)) = self.active_editor(cx) else {
+        let Some((state, language, path, offset, remote)) = self.active_editor(cx) else {
             self.show_toast("当前标签不是可编辑代码文件");
             cx.notify();
             return;
@@ -1542,6 +4026,7 @@ impl AppShell {
             lsp_bridge::offset_to_lsp_position(&text, offset)
         };
         self.rename_target = Some((path, position));
+        self.rename_remote = remote;
         self.open_prompt(
             "重命名符号（输入新名称）",
             "新名称",
@@ -1556,11 +4041,11 @@ impl AppShell {
         let Some((path, position)) = self.rename_target.take() else {
             return;
         };
-        let Some((state, language, _, _)) = self.active_editor(cx) else {
+        let remote = self.rename_remote.take();
+        let Some((state, language, _, _, _)) = self.active_editor(cx) else {
             return;
         };
-        let Some((client, ready, uri)) =
-            lsp_bridge::session_for_language(&self.lsp, language, &path)
+        let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
             self.show_toast("未检测到该语言的语言服务器");
             return;
@@ -1570,13 +4055,14 @@ impl AppShell {
             "position": position,
             "newName": new_name,
         });
+        let ready = ready.unwrap_or_else(|| async_channel::unbounded::<()>().1);
+        let current_uri = uri.clone();
         cx.spawn(async move |this, cx| {
             let result =
                 lsp_bridge::request_async(client, ready, "textDocument/rename", params).await;
             let _ = this.update(cx, |shell, _cx| match result {
                 Ok(value) => match serde_json::from_value::<lsp_types::WorkspaceEdit>(value) {
                     Ok(edit) => {
-                        let current_uri = openstark_lsp::path_to_uri(&path);
                         if let Some(changes) = &edit.changes
                             && let Some((_, edits)) =
                                 changes.iter().find(|(uri, _)| uri.as_str() == current_uri)
@@ -1635,8 +4121,10 @@ impl AppShell {
             self.panel = panel;
             self.side_open = true;
         }
-        if panel == Panel::Git {
-            self.refresh_git(cx);
+        match panel {
+            Panel::Git => self.refresh_git(cx),
+            Panel::Knowledge => self.knowledge.reload(),
+            _ => {}
         }
         cx.notify();
     }
@@ -1648,6 +4136,11 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key != "escape" {
+            return;
+        }
+        if self.remote.form.is_some() {
+            self.remote.form = None;
+            cx.notify();
             return;
         }
         if self.prompt_state.is_some() {
@@ -1910,7 +4403,7 @@ impl AppShell {
     }
 
     fn render_sidebar(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = h_flex()
+        let mut header = h_flex()
             .h(px(48.))
             .px(px(16.))
             .justify_between()
@@ -1918,29 +4411,32 @@ impl AppShell {
             .text_size(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(self.panel.title());
+        match self.panel {
+            Panel::Knowledge => {
+                header = header.child(tool_button(
+                    "kb-new-note-header",
+                    IconName::Plus,
+                    p,
+                    cx.listener(|this, _, window, cx| this.prompt_knowledge_new_note(window, cx)),
+                ));
+            }
+            Panel::Remote => {
+                header = header.child(tool_button(
+                    "remote-new-connection",
+                    IconName::Plus,
+                    p,
+                    cx.listener(|this, _, window, cx| this.open_connect_form(None, window, cx)),
+                ));
+            }
+            _ => {}
+        }
 
         let body = match self.panel {
             Panel::Files => self.render_files_panel(p, cx).into_any_element(),
             Panel::Search => self.render_search_panel(p, cx).into_any_element(),
             Panel::Git => self.render_git_panel(p, cx).into_any_element(),
-            Panel::Knowledge => div()
-                .p(px(16.))
-                .gap(px(6.))
-                .flex()
-                .flex_col()
-                .text_color(p.fg_muted)
-                .child(div().text_color(p.fg).child("知识库"))
-                .child("阶段 2 提供知识库笔记浏览、双链、标签与反向链接。")
-                .into_any_element(),
-            Panel::Remote => div()
-                .p(px(16.))
-                .gap(px(6.))
-                .flex()
-                .flex_col()
-                .text_color(p.fg_muted)
-                .child(div().text_color(p.fg).child("远程资源管理器"))
-                .child("阶段 2 提供 WSL / SSH 连接管理与远端工作区。")
-                .into_any_element(),
+            Panel::Knowledge => self.render_knowledge_panel(p, cx).into_any_element(),
+            Panel::Remote => self.render_remote_panel(p, cx).into_any_element(),
         };
 
         div()
@@ -1956,7 +4452,10 @@ impl AppShell {
             .child(body)
     }
 
-    fn render_files_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_files_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.remote.session.is_some() {
+            return self.render_remote_files_panel(p, cx).into_any_element();
+        }
         let root_name = self.workspace.name();
         let version = self.workspace.version();
         let rows = self.workspace.tree_rows();
@@ -2160,7 +4659,22 @@ impl AppShell {
                 ));
             list = list.child(row_el);
         }
-        body.child(list)
+        body.child(list).into_any_element()
+    }
+
+    fn search_hit_open(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.remote && self.remote.session.is_some() {
+            let relative = path.to_string_lossy().replace('\\', "/");
+            self.open_remote_file_at(relative, line, cx);
+            return;
+        }
+        self.jump_to_location(path, line, window, cx);
     }
 
     fn render_search_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2306,11 +4820,14 @@ impl AppShell {
         for (index, hit) in self.search.hits.iter().enumerate() {
             let path = hit.path.clone();
             let line = hit.line_number;
-            let relative = self
-                .workspace
-                .root()
-                .map(|root| crate::workspace::relative_path(root, &hit.path))
-                .unwrap_or_else(|| hit.path.display().to_string());
+            let relative = if self.search.remote || self.remote.session.is_some() {
+                hit.path.to_string_lossy().replace('\\', "/")
+            } else {
+                self.workspace
+                    .root()
+                    .map(|root| crate::workspace::relative_path(root, &hit.path))
+                    .unwrap_or_else(|| hit.path.display().to_string())
+            };
             results = results.child(
                 div()
                     .id(("search-hit", index))
@@ -2322,7 +4839,7 @@ impl AppShell {
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.surface2))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.jump_to_location(path.clone(), line as usize - 1, window, cx);
+                        this.search_hit_open(path.clone(), line as usize - 1, window, cx);
                     }))
                     .child(
                         div()
@@ -2893,7 +5410,16 @@ impl AppShell {
                     .text_color(p.fg2)
                     .hover(move |style| style.bg(p.surface2))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.workspace.root().is_some() {
+                        if this.remote.session.is_some() {
+                            this.open_prompt(
+                                "新建远端文件（相对工作区路径）",
+                                "如 src/NewFile.java",
+                                "",
+                                PromptAction::RemoteNewFile,
+                                window,
+                                cx,
+                            );
+                        } else if this.workspace.root().is_some() {
                             this.prompt_new_file(window, cx);
                         } else {
                             this.prompt_open_folder(cx);
@@ -3191,6 +5717,32 @@ impl AppShell {
             p,
         ));
         page = page.child(terminal_card);
+
+        // 知识库卡片
+        let mut knowledge_card = section_card("知识库（卸载时安装器会提示备份）", p);
+        let knowledge_root = self.knowledge.root.display().to_string();
+        let last_backup = if settings.knowledge.last_backup.is_empty() {
+            "尚未备份".to_owned()
+        } else {
+            settings.knowledge.last_backup.clone()
+        };
+        knowledge_card = knowledge_card
+            .child(setting_row("目录", knowledge_root, p))
+            .child(setting_row("上次备份", last_backup, p))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .pt(px(8.))
+                    .child(settings_action_button(
+                        "backup-knowledge",
+                        "备份知识库…",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.backup_knowledge_dialog(cx);
+                        }),
+                    )),
+            );
+        page = page.child(knowledge_card);
 
         // 快捷键卡片：点击后输入新的按键串
         let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
@@ -4177,17 +6729,128 @@ impl AppShell {
                     self.show_toast(format!("已更新 {} 快捷键", action.label()));
                 }
             }
+            PromptAction::KnowledgeNewNote => {
+                let dir = self.knowledge.shelf_root();
+                let _ = std::fs::create_dir_all(&dir);
+                let kb = crate::knowledge::KnowledgeBase::load(&dir);
+                match kb.create_note(&value) {
+                    Ok(relative) => {
+                        self.knowledge.reload();
+                        self.pending_preview = Some(dir.join(&relative));
+                        self.knowledge.selected = Some(relative);
+                    }
+                    Err(err) => self.show_toast(format!("新建笔记失败：{err}")),
+                }
+            }
+            PromptAction::KnowledgeRenameNote(relative) => {
+                match self.knowledge.kb.rename_note(&relative, &value) {
+                    Ok(new_relative) => {
+                        let old_path = self.knowledge.note_path(&relative);
+                        let new_path = self.knowledge.note_path(&new_relative);
+                        for tab in &mut self.tabs {
+                            if tab.path.as_deref() == Some(old_path.as_path()) {
+                                tab.path = Some(new_path.clone());
+                                tab.title = new_path
+                                    .file_name()
+                                    .map(|name| format!("{} ⤢", name.to_string_lossy()))
+                                    .unwrap_or_else(|| tab.title.clone());
+                            }
+                        }
+                        if self.knowledge.selected.as_deref() == Some(relative.as_str()) {
+                            self.knowledge.selected = Some(new_relative);
+                        }
+                        self.knowledge.reload();
+                    }
+                    Err(err) => self.show_toast(format!("重命名失败：{err}")),
+                }
+            }
+            PromptAction::RemoteNewFile => {
+                let relative = value.replace('\\', "/");
+                if let Some(session) = self.remote.session.clone() {
+                    let workspace = session.workspace.clone();
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { workspace.create_file(&relative) });
+                    cx.spawn(async move |this, cx| {
+                        let result = task.await;
+                        let _ = this.update(cx, |shell, cx| {
+                            match result {
+                                Ok(()) => shell.reload_remote_tree(cx),
+                                Err(err) => shell.show_toast(format!("新建远端文件失败：{err}")),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            PromptAction::RemoteNewFolder => {
+                let relative = value.replace('\\', "/");
+                if let Some(session) = self.remote.session.clone() {
+                    let workspace = session.workspace.clone();
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { workspace.create_dir(&relative) });
+                    cx.spawn(async move |this, cx| {
+                        let result = task.await;
+                        let _ = this.update(cx, |shell, cx| {
+                            match result {
+                                Ok(()) => shell.reload_remote_tree(cx),
+                                Err(err) => shell.show_toast(format!("新建远端文件夹失败：{err}")),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            PromptAction::RemoteRename(from) => {
+                let to = value.replace('\\', "/");
+                if let Some(session) = self.remote.session.clone() {
+                    let workspace = session.workspace.clone();
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { workspace.rename(&from, &to) });
+                    cx.spawn(async move |this, cx| {
+                        let result = task.await;
+                        let _ = this.update(cx, |shell, cx| {
+                            match result {
+                                Ok(()) => shell.reload_remote_tree(cx),
+                                Err(err) => shell.show_toast(format!("重命名远端文件失败：{err}")),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            PromptAction::RemoteNewBranch => {
+                self.call_remote_git(
+                    "git_create_branch",
+                    serde_json::json!({ "name": value }),
+                    move |shell, result| match result {
+                        Ok(_) => shell.git.feedback = Some(format!("已切换到新分支 {value}")),
+                        Err(err) => shell.git.feedback = Some(format!("新建分支失败：{err}")),
+                    },
+                    cx,
+                );
+            }
         }
         self.prompt_state = None;
         cx.notify();
     }
 
     fn prompt_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = if self.remote.session.is_some() {
+            PromptAction::RemoteNewBranch
+        } else {
+            PromptAction::NewBranch
+        };
         self.open_prompt(
             "新建分支（从当前分支创建并切换）",
             "分支名，如 feature/login",
             "",
-            PromptAction::NewBranch,
+            action,
             window,
             cx,
         );
@@ -4197,11 +6860,25 @@ impl AppShell {
         let Some(root) = self.git.root.clone() else {
             return;
         };
-        if let Err(err) = openstark_git::checkout_branch(&root, &name) {
+        if self.remote.session.is_some() {
+            let name_bg = name.clone();
+            self.call_remote_git(
+                "git_checkout",
+                serde_json::json!({ "name": name_bg }),
+                move |shell, result| {
+                    if let Err(err) = result {
+                        shell.show_toast(format!("切换分支失败：{err}"));
+                    }
+                },
+                cx,
+            );
+        } else if let Err(err) = openstark_git::checkout_branch(&root, &name) {
             self.show_toast(format!("切换分支失败：{err}"));
         }
         self.git.branch_popover = false;
-        self.refresh_git(cx);
+        if self.remote.session.is_none() {
+            self.refresh_git(cx);
+        }
         cx.notify();
     }
 
@@ -4209,6 +6886,19 @@ impl AppShell {
         let Some(root) = self.git.root.clone() else {
             return;
         };
+        if self.remote.session.is_some() {
+            self.call_remote_git(
+                "git_stash_save",
+                serde_json::json!({ "message": "openstark wip" }),
+                |shell, result| match result {
+                    Ok(_) => shell.git.feedback = Some("已保存到 Stash".into()),
+                    Err(err) => shell.git.feedback = Some(format!("Stash 失败：{err}")),
+                },
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         match openstark_git::stash_save(&root, "openstark wip") {
             Ok(_) => {
                 self.git.feedback = Some("已保存到 Stash".into());
@@ -4227,8 +6917,19 @@ impl AppShell {
             .git
             .changes
             .iter()
-            .find(|change| change.path.to_string_lossy().replace('\\', "/") == file)
+            .find(|change| change.path.to_string_lossy().replace(['\\', '/'], "/") == file)
             .is_some_and(|change| change.staged());
+        if self.remote.session.is_some() {
+            let method = if staged { "git_unstage" } else { "git_stage" };
+            self.call_remote_git(
+                method,
+                serde_json::json!({ "file": file }),
+                |_shell, _result| {},
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let result = if staged {
             openstark_git::unstage(&root, &file)
         } else {
@@ -4245,6 +6946,19 @@ impl AppShell {
         let Some(root) = self.git.root.clone() else {
             return;
         };
+        if self.remote.session.is_some() {
+            self.call_remote_git(
+                "git_rollback_file",
+                serde_json::json!({ "file": file }),
+                move |shell, result| match result {
+                    Ok(_) => shell.git.feedback = Some(format!("已回滚 {file}")),
+                    Err(err) => shell.git.feedback = Some(format!("回滚失败：{err}")),
+                },
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         match openstark_git::rollback_file(&root, &file) {
             Ok(()) => self.git.feedback = Some(format!("已回滚 {file}")),
             Err(err) => self.git.feedback = Some(format!("回滚失败：{err}")),
@@ -4271,6 +6985,40 @@ impl Render for AppShell {
             }
             self.show_toast(format!("已应用 {count} 处编辑"));
         }
+        if self.pending_clear_commit_message {
+            self.pending_clear_commit_message = false;
+            self.git_message.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
+        if let Some(path) = self.pending_preview.take() {
+            self.open_preview_for_path(path, PreviewKind::Markdown, window, cx);
+        }
+        if let Some((relative, text)) = self.pending_remote_editor.take() {
+            self.create_remote_editor(relative, text, window, cx);
+        }
+        if let Some((relative, line)) = self.pending_remote_line.clone() {
+            let active_remote = self
+                .tabs
+                .get(self.active_tab)
+                .and_then(|tab| tab.remote.as_ref())
+                .is_some_and(|target| target.relative == relative);
+            if active_remote {
+                self.pending_remote_line = None;
+                if let Some(TabContent::Editor { state, .. }) =
+                    self.tabs.get(self.active_tab).map(|tab| &tab.content)
+                {
+                    let state = state.clone();
+                    state.update(cx, |state, cx| {
+                        state.set_cursor_position(
+                            gpui_component::input::Position::new(line as u32, 0),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            }
+        }
         let p = self.palette();
         let tabbar: gpui::AnyElement = self.render_tabbar(p, cx).into_any_element();
         let active = self.active_tab;
@@ -4279,6 +7027,7 @@ impl Render for AppShell {
                 tab.title.clone(),
                 tab.path.clone(),
                 tab.dirty,
+                tab.remote.clone(),
                 match &tab.content {
                     TabContent::Editor { language, .. } => {
                         TabVisual::Editor(language.display_name())
@@ -4291,10 +7040,34 @@ impl Render for AppShell {
                 },
             )
         });
-        let (tab_title, tab_path, tab_dirty, tab_visual) =
-            tab_info.unwrap_or((String::new(), None, false, TabVisual::Welcome));
+        let (tab_title, tab_path, tab_dirty, tab_remote, tab_visual) =
+            tab_info.unwrap_or((String::new(), None, false, None, TabVisual::Welcome));
 
-        let breadcrumb: gpui::AnyElement = if let Some(path) = &tab_path {
+        let breadcrumb: gpui::AnyElement = if let Some(target) = &tab_remote {
+            let mut crumbs: Vec<String> =
+                target.relative.split('/').map(ToOwned::to_owned).collect();
+            let mut bar = h_flex()
+                .gap(px(6.))
+                .px(px(20.))
+                .py(px(6.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(p.border)
+                .text_color(p.fg_muted)
+                .text_size(px(12.));
+            let total = crumbs.len();
+            for (index, crumb) in crumbs.drain(..).enumerate() {
+                if index > 0 {
+                    bar = bar.child("›");
+                }
+                if index + 1 == total {
+                    bar = bar.child(div().text_color(p.fg2).child(crumb));
+                } else {
+                    bar = bar.child(crumb);
+                }
+            }
+            bar.into_any_element()
+        } else if let Some(path) = &tab_path {
             self.render_breadcrumb_for(path, &tab_title, p)
                 .into_any_element()
         } else {
@@ -4573,15 +7346,39 @@ impl Render for AppShell {
             TabVisual::GitCommit => "Git",
             TabVisual::Welcome => "",
         };
-        let diagnostic_counts = tab_path
-            .as_ref()
-            .map(|path| {
-                self.lsp
-                    .diagnostic_counts(&openstark_lsp::path_to_uri(path))
-            })
-            .unwrap_or((0, 0));
+        let diagnostic_counts = if let Some(target) = &tab_remote {
+            let uri = self.remote_uri_for_target(target);
+            let diagnostics = self
+                .remote_diagnostics
+                .get(&uri)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut errors = 0;
+            let mut warnings = 0;
+            for diagnostic in diagnostics {
+                match diagnostic.severity {
+                    Some(lsp_types::DiagnosticSeverity::ERROR) => errors += 1,
+                    Some(lsp_types::DiagnosticSeverity::WARNING) => warnings += 1,
+                    _ => {}
+                }
+            }
+            (errors, warnings)
+        } else {
+            tab_path
+                .as_ref()
+                .map(|path| {
+                    self.lsp
+                        .diagnostic_counts(&openstark_lsp::path_to_uri(path))
+                })
+                .unwrap_or((0, 0))
+        };
         let space_width = self.settings.editor.tab_size;
         let workspace_name = self.workspace.name();
+        let remote_label = match self.remote.status() {
+            RemoteStatus::Local => format!("本地 · {workspace_name}"),
+            RemoteStatus::Connecting(name) => format!("连接中 · {name}"),
+            RemoteStatus::Connected(label) => label,
+        };
 
         let status_bar = h_flex()
             .h(px(STATUS_HEIGHT))
@@ -4604,7 +7401,7 @@ impl Render for AppShell {
             } else {
                 String::new()
             })
-            .child(format!("本地 · {workspace_name}"))
+            .child(remote_label)
             .child(format!("空格: {space_width}"))
             .child("UTF-8")
             .child("LF")
@@ -4786,6 +7583,11 @@ impl Render for AppShell {
                         .child(list),
                 );
             root = root.child(references_panel);
+        }
+
+        if self.remote.form.is_some() {
+            let dialog = self.render_connect_dialog(p, cx);
+            root = root.child(dialog);
         }
 
         if self.prompt_state.is_some() {

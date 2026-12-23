@@ -18,6 +18,7 @@ openstark-git.workspace = true
 openstark-lsp.workspace = true
 lsp-types.workspace = true
 openstark-preview.workspace = true
+openstark-remote.workspace = true
 openstark-search.workspace = true
 openstark-terminal.workspace = true
 raw-window-handle.workspace = true

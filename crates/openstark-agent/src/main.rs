@@ -1,30 +1,45 @@
 //! OpenStark 远端 agent。
 //!
 //! 编译为 Linux musl 静态链接，经 SSH stdio 或 wsl.exe 启动，负责远端文件、搜索、
-//! LSP、终端与 Git。协议版本与应用版本一致。
+//! Git 与 PTY 终端。协议为逐行 JSON（见 `protocol.rs`），不走网络端口。
+//!
+//! 子命令：
+//! - `--version`：输出协议版本与构建哈希
+//! - `--stdio` 或无参数：在 stdin/stdout 上运行协议循环
 
-use std::env;
+mod git_ops;
+mod lsp_server;
+mod protocol;
+mod pty;
+mod server;
+
 use std::process::ExitCode;
 
-const PROTOCOL_VERSION: &str = env!("CARGO_PKG_VERSION");
-
 fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
+    let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--version") => {
-            println!("openstark-agent {PROTOCOL_VERSION} protocol={PROTOCOL_VERSION}");
+            println!(
+                "openstark-agent {} protocol={} hash={}",
+                protocol::version_string(),
+                protocol::PROTOCOL_VERSION,
+                protocol::AGENT_BUILD_HASH
+            );
             ExitCode::SUCCESS
         }
         Some("--help" | "-h") => {
-            println!("openstark-agent {PROTOCOL_VERSION}");
-            println!("用法: openstark-agent [--version] [--help]");
-            println!("无参数时在 stdio 上运行协议循环。");
+            println!("openstark-agent {}", env!("CARGO_PKG_VERSION"));
+            println!("用法: openstark-agent [--version] [--stdio] [--help]");
+            println!("无参数或 --stdio 时在 stdio 上运行协议循环。");
             ExitCode::SUCCESS
         }
-        None => {
-            eprintln!("openstark-agent: stdio 协议循环尚未实现");
-            ExitCode::from(2)
-        }
+        Some("--stdio") | None => match server::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("openstark-agent 错误: {err:#}");
+                ExitCode::from(1)
+            }
+        },
         Some(other) => {
             eprintln!("openstark-agent: 未知参数 {other}");
             ExitCode::from(2)
@@ -36,6 +51,7 @@ fn main() -> ExitCode {
 mod tests {
     #[test]
     fn version_matches_package() {
-        assert_eq!(super::PROTOCOL_VERSION, env!("CARGO_PKG_VERSION"));
+        assert_eq!(super::protocol::PROTOCOL_VERSION, env!("CARGO_PKG_VERSION"));
+        assert!(!super::protocol::AGENT_BUILD_HASH.is_empty());
     }
 }

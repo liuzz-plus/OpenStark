@@ -1,4 +1,4 @@
-//! 终端视图：PTY + alacritty_terminal 网格的 gpui 自绘。
+//! 行内终端视图：支持本地 PTY 与远端 agent PTY 两种数据通道。
 //!
 //! 支持键盘输入（含常用控制键与方向键序列）、鼠标滚轮回滚、
 //! 选择复制、按视图尺寸自动调整行列数。
@@ -23,11 +23,30 @@ const LINE_HEIGHT: f32 = 20.;
 /// 字符宽度（等宽字体近似值，用于计算列数）。
 const CHAR_WIDTH: f32 = 8.;
 
+/// 终端输入输出后端。
+pub enum TerminalBackend {
+    /// 本地 PTY（ConPTY / sh）。
+    Local {
+        /// PTY 会话。
+        pty: PtySession,
+        /// 输出通道。
+        rx: async_channel::Receiver<Vec<u8>>,
+    },
+    /// 远端 agent PTY（经 `RemoteHandle` 转发，事件由 shell 转投）。
+    Remote {
+        /// 远端 PTY 会话 id。
+        session_id: u64,
+        /// 远端句柄。
+        handle: openstark_remote::RemoteHandle,
+        /// 输出通道（原始字节）。
+        rx: async_channel::Receiver<Vec<u8>>,
+    },
+}
+
 /// 终端视图。
 pub struct TerminalView {
     session: TerminalSession,
-    pty: Option<PtySession>,
-    rx: Option<async_channel::Receiver<Vec<u8>>>,
+    backend: Option<TerminalBackend>,
     stop: Arc<AtomicBool>,
     columns: usize,
     rows: usize,
@@ -50,8 +69,7 @@ impl TerminalView {
     pub fn from_session(session: TerminalSession, columns: usize, rows: usize) -> Self {
         Self {
             session,
-            pty: None,
-            rx: None,
+            backend: None,
             stop: Arc::new(AtomicBool::new(false)),
             columns: columns.max(2),
             rows: rows.max(1),
@@ -67,31 +85,17 @@ impl TerminalView {
 
     /// 创建终端并启动本机 shell。
     pub fn new(columns: usize, rows: usize) -> Self {
-        let mut view = Self {
-            session: TerminalSession::new(columns, rows),
-            pty: None,
-            rx: None,
-            stop: Arc::new(AtomicBool::new(false)),
-            columns,
-            rows,
-            shell: None,
-            error: None,
-            viewport: None,
-            selection_start: None,
-            selection_end: None,
-            focus_handle: None,
-            pending_size: std::rc::Rc::new(std::cell::Cell::new(None)),
-        };
+        let mut view = Self::from_session(TerminalSession::new(columns, rows), columns, rows);
+        let stop = view.stop.clone();
         match spawn_shell(columns as u16, rows as u16, None) {
-            Ok(mut pty) => match pty.start_reader(view.stop.clone()) {
+            Ok(mut pty) => match pty.start_reader(stop) {
                 Ok(rx) => {
                     view.shell = Some(if cfg!(target_os = "windows") {
                         "powershell.exe".into()
                     } else {
                         "sh".into()
                     });
-                    view.rx = Some(rx);
-                    view.pty = Some(pty);
+                    view.backend = Some(TerminalBackend::Local { pty, rx });
                 }
                 Err(err) => view.error = Some(format!("读取 PTY 输出失败: {err}")),
             },
@@ -100,10 +104,45 @@ impl TerminalView {
         view
     }
 
+    /// 创建远端终端视图（不启动本地 shell；输出由 shell 从 agent 事件转投）。
+    pub fn remote(
+        columns: usize,
+        rows: usize,
+        session_id: u64,
+        handle: openstark_remote::RemoteHandle,
+        rx: async_channel::Receiver<Vec<u8>>,
+        label: impl Into<String>,
+    ) -> Self {
+        let mut view = Self::from_session(TerminalSession::new(columns, rows), columns, rows);
+        view.shell = Some(format!("{} · 远端", label.into()));
+        view.backend = Some(TerminalBackend::Remote {
+            session_id,
+            handle,
+            rx,
+        });
+        view
+    }
+
+    /// 远端会话 id（本地终端为 `None`）。
+    pub fn remote_session_id(&self) -> Option<u64> {
+        match &self.backend {
+            Some(TerminalBackend::Remote { session_id, .. }) => Some(*session_id),
+            _ => None,
+        }
+    }
+
     /// 向终端写入原始输入。
     pub fn write(&mut self, data: &[u8]) -> anyhow::Result<()> {
-        match self.pty.as_mut() {
-            Some(pty) => pty.write(data),
+        match self.backend.as_mut() {
+            Some(TerminalBackend::Local { pty, .. }) => {
+                pty.write(data)?;
+                Ok(())
+            }
+            Some(TerminalBackend::Remote {
+                session_id, handle, ..
+            }) => handle
+                .pty_write(*session_id, data)
+                .map_err(|err| anyhow::anyhow!("{err}")),
             None => anyhow::bail!("终端未启动"),
         }
     }
@@ -118,8 +157,16 @@ impl TerminalView {
         self.columns = columns;
         self.rows = rows;
         self.session.resize(self.columns, self.rows);
-        if let Some(pty) = self.pty.as_ref() {
-            let _ = pty.resize(self.columns as u16, self.rows as u16);
+        match self.backend.as_ref() {
+            Some(TerminalBackend::Local { pty, .. }) => {
+                let _ = pty.resize(self.columns as u16, self.rows as u16);
+            }
+            Some(TerminalBackend::Remote {
+                session_id, handle, ..
+            }) => {
+                let _ = handle.pty_resize(*session_id, self.columns as u16, self.rows as u16);
+            }
+            None => {}
         }
     }
 
@@ -149,7 +196,9 @@ impl TerminalView {
 
     /// 排空 PTY 输出并解析，自动回写终端查询应答（如 ConPTY 的 DSR），返回是否有新数据。
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = self.rx.as_ref() else {
+        let Some(rx) = self.backend.as_ref().map(|backend| match backend {
+            TerminalBackend::Local { rx, .. } | TerminalBackend::Remote { rx, .. } => rx.clone(),
+        }) else {
             return false;
         };
         let mut changed = false;
@@ -362,15 +411,22 @@ impl TerminalView {
 
     /// 清空可见屏幕（滚动历史并触发清屏序列）。
     pub fn clear_screen(&mut self) {
-        let _ = self.write(b"");
+        let _ = self.write(b"\x0c");
     }
 }
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(pty) = self.pty.as_mut() {
-            pty.kill();
+        match self.backend.as_mut() {
+            Some(TerminalBackend::Local { pty, .. }) => pty.kill(),
+            Some(TerminalBackend::Remote {
+                session_id, handle, ..
+            }) => {
+                let _ = handle.pty_close(*session_id);
+                handle.unregister_pty(*session_id);
+            }
+            None => {}
         }
     }
 }
