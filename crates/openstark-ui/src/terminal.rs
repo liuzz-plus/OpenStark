@@ -529,6 +529,7 @@ impl Render for TerminalView {
 
         let pending_size = self.pending_size.clone();
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -537,14 +538,20 @@ impl Render for TerminalView {
             .p(px(12.))
             .gap(px(4.))
             .track_focus(&focus_handle)
-            .on_children_prepainted(move |bounds, _window, _cx| {
-                if let Some(bounds) = bounds.first() {
-                    pending_size.set(Some((
-                        f32::from(bounds.size.width),
-                        f32::from(bounds.size.height),
-                    )));
-                }
-            })
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        pending_size.set(Some((
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                        )));
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 let keystroke = &event.keystroke;
                 let key = keystroke.key.as_str();
@@ -708,5 +715,45 @@ mod tests {
         assert_eq!(cols, 100);
         assert_eq!(rows, 20);
         assert!(!view.fit_viewport(824., 424.));
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::TerminalView;
+    use std::time::{Duration, Instant};
+
+    /// 验证 `new_command` 能在 PTY 中运行命令并接收到输出。
+    #[test]
+    fn new_command_runs_and_emits_output() {
+        let dir = std::env::temp_dir().join(format!("openstark-cmd-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "windows") {
+            ("cmd.exe", vec!["/C", "echo hello-openstark-task"])
+        } else {
+            ("sh", vec!["-c", "echo hello-openstark-task"])
+        };
+        let mut view = TerminalView::new_command(program, &args, Some(&dir));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut lines = Vec::new();
+        while Instant::now() < deadline {
+            view.poll();
+            lines = view.screen_lines();
+            if lines
+                .iter()
+                .any(|line| line.contains("hello-openstark-task"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("hello-openstark-task")),
+            "lines: {lines:?} error: {:?}",
+            view.error()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
