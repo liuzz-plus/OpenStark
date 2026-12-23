@@ -1,0 +1,389 @@
+//! 内置升级检查：通过 WinHTTP 请求 GitHub Releases 最新版本并比较 SemVer。
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// 最近一次检查结果缓存（`<data>/state/upgrade.toml`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpgradeState {
+    /// 上次检查时间（Unix 秒）。
+    pub checked_at: i64,
+    /// 最新版本号（如 `0.2.0`）。
+    pub latest_version: String,
+    /// 下载页面地址。
+    pub url: String,
+    /// 版本说明。
+    pub notes: String,
+}
+
+impl UpgradeState {
+    /// 缓存文件路径。
+    pub fn path(data_dir: &std::path::Path) -> std::path::PathBuf {
+        data_dir.join("state").join("upgrade.toml")
+    }
+
+    /// 从数据目录加载。
+    pub fn load(data_dir: &std::path::Path) -> Self {
+        std::fs::read_to_string(Self::path(data_dir))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// 保存到数据目录。
+    pub fn save(&self, data_dir: &std::path::Path) {
+        let path = Self::path(data_dir);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    /// 检查是否在 `min_interval` 内已检查过。
+    pub fn is_fresh(&self, now: i64, min_interval_secs: i64) -> bool {
+        self.checked_at > 0 && now - self.checked_at < min_interval_secs
+    }
+}
+
+/// 升级检查结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeCheck {
+    /// 是否有新版本。
+    pub available: bool,
+    /// 最新版本号（规范化后）。
+    pub latest: String,
+    /// 下载页面。
+    pub url: String,
+    /// 版本说明。
+    pub notes: String,
+}
+
+/// 解析 `v0.2.0` 这类版本号并比较：返回 `None` 表示格式无效。
+pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = text.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+/// 版本比较：`a > b` 返回 `Ordering::Greater`。
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let left = parse_version(a)?;
+    let right = parse_version(b)?;
+    Some(left.cmp(&right))
+}
+
+/// 当前版本号（workspace 版本）。
+pub fn current_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// 请求 GitHub Releases API 并解析最新版本。
+///
+/// `api_url` 为 JSON 地址，例如 `https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest`。
+/// 返回 `(tag_name, html_url, body)`。
+pub fn fetch_latest_release(api_url: &str) -> anyhow::Result<(String, String, String)> {
+    let body = http_get(api_url)?;
+    let value: serde_json::Value = serde_json::from_str(&body)?;
+    let tag = value
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let url = value
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let notes = value
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    if tag.is_empty() {
+        anyhow::bail!("响应缺少 tag_name");
+    }
+    Ok((tag, url, notes))
+}
+
+/// 对比最新版本与当前版本，生成检查结果。
+pub fn evaluate(current: &str, tag: &str, url: &str, notes: &str) -> UpgradeCheck {
+    let latest = tag.trim().trim_start_matches(['v', 'V']).to_owned();
+    let available = compare_versions(&latest, current)
+        .map(|ordering| ordering == std::cmp::Ordering::Greater)
+        .unwrap_or(false);
+    UpgradeCheck {
+        available,
+        latest,
+        url: url.to_owned(),
+        notes: notes.to_owned(),
+    }
+}
+
+/// 静默更新状态缓存（启动时调用；失败不提示）。
+pub fn maybe_refresh_cache(data_dir: &std::path::Path, api_url: &str) {
+    let state = UpgradeState::load(data_dir);
+    let now = now_secs();
+    if state.is_fresh(now, 24 * 3600) {
+        return;
+    }
+    if let Ok((tag, url, notes)) = fetch_latest_release(api_url) {
+        let latest = tag.trim().trim_start_matches(['v', 'V']).to_owned();
+        let next = UpgradeState {
+            checked_at: now,
+            latest_version: latest,
+            url,
+            notes,
+        };
+        next.save(data_dir);
+    }
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 通过 WinHTTP 发起 GET 请求，返回响应体文本。
+#[cfg(target_os = "windows")]
+fn http_get(url: &str) -> anyhow::Result<String> {
+    use windows::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest,
+    };
+    use windows::core::PCWSTR;
+
+    let (https, host, path) = split_url(url)?;
+    let host_wide: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
+    let path_wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let agent: Vec<u16> = "OpenStark"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: 所有句柄与字符串在调用期间有效；失败路径逐一关闭句柄。
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            anyhow::bail!("WinHttpOpen 失败");
+        }
+        let connect = WinHttpConnect(
+            session,
+            PCWSTR(host_wide.as_ptr()),
+            if https { 443 } else { 80 },
+            0,
+        );
+        if connect.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            anyhow::bail!("WinHttpConnect 失败");
+        }
+        let flags = if https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpOpenRequest(
+            connect,
+            PCWSTR::null(),
+            PCWSTR(path_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            anyhow::bail!("WinHttpOpenRequest 失败");
+        }
+        let headers: Vec<u16> = "Accept: application/vnd.github+json\r\nUser-Agent: OpenStark\r\n"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let send = WinHttpSendRequest(request, Some(&headers), None, 0, 0, 0);
+        let mut result = Ok(());
+        if send.is_err() {
+            result = Err(anyhow::anyhow!("WinHttpSendRequest 失败"));
+        } else if let Err(err) = WinHttpReceiveResponse(request, std::ptr::null_mut()) {
+            result = Err(anyhow::anyhow!("WinHttpReceiveResponse 失败: {err}"));
+        }
+        let mut body = String::new();
+        if result.is_ok() {
+            let mut status: u32 = 0;
+            let mut status_len = std::mem::size_of::<u32>() as u32;
+            let _ = WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut core::ffi::c_void),
+                &mut status_len,
+                std::ptr::null_mut(),
+            );
+            if !(200..300).contains(&status) {
+                result = Err(anyhow::anyhow!("HTTP {status}"));
+            }
+            if result.is_ok() {
+                let mut bytes: Vec<u8> = Vec::new();
+                loop {
+                    let mut available: u32 = 0;
+                    if WinHttpQueryDataAvailable(request, &mut available).is_err() {
+                        result = Err(anyhow::anyhow!("WinHttpQueryDataAvailable 失败"));
+                        break;
+                    }
+                    if available == 0 {
+                        break;
+                    }
+                    let mut buffer = vec![0u8; available as usize];
+                    let mut read: u32 = 0;
+                    if WinHttpReadData(
+                        request,
+                        buffer.as_mut_ptr() as *mut core::ffi::c_void,
+                        available,
+                        &mut read,
+                    )
+                    .is_err()
+                    {
+                        result = Err(anyhow::anyhow!("WinHttpReadData 失败"));
+                        break;
+                    }
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.truncate(read as usize);
+                    bytes.extend_from_slice(&buffer);
+                    if bytes.len() > 256 * 1024 {
+                        break;
+                    }
+                }
+                body = String::from_utf8_lossy(&bytes).into_owned();
+            }
+        }
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        let _ = WinHttpCloseHandle(session);
+        result?;
+        Ok(body)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn http_get(_url: &str) -> anyhow::Result<String> {
+    anyhow::bail!("升级检查仅支持 Windows")
+}
+
+fn split_url(url: &str) -> anyhow::Result<(bool, String, String)> {
+    let (https, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        anyhow::bail!("仅支持 http/https 地址");
+    };
+    let (host, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() {
+        anyhow::bail!("URL 缺少主机名");
+    }
+    Ok((https, host.to_owned(), path.to_owned()))
+}
+
+/// 用于测试的可注入 HTTP 请求函数。
+pub type HttpFetcher = Box<dyn Fn(&str) -> anyhow::Result<String> + Send + Sync>;
+
+/// 用注入的 fetcher 执行检查并更新缓存（测试用）。
+pub fn check_with(
+    data_dir: &std::path::Path,
+    api_url: &str,
+    fetcher: &(dyn Fn(&str) -> anyhow::Result<String> + Send + Sync),
+) -> anyhow::Result<UpgradeCheck> {
+    let body = fetcher(api_url)?;
+    let value: serde_json::Value = serde_json::from_str(&body)?;
+    let tag = value
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let url = value
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let notes = value
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let check = evaluate(current_version(), tag, url, notes);
+    let state = UpgradeState {
+        checked_at: now_secs(),
+        latest_version: check.latest.clone(),
+        url: check.url.clone(),
+        notes: check.notes.clone(),
+    };
+    state.save(data_dir);
+    Ok(check)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UpgradeState, check_with, compare_versions, evaluate, parse_version};
+
+    #[test]
+    fn parses_and_compares_versions() {
+        assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("0.1"), Some((0, 1, 0)));
+        assert!(compare_versions("1.2.10", "1.2.3").unwrap().is_gt());
+        assert!(compare_versions("0.1.0", "0.2.0-rc.1").unwrap().is_lt());
+        assert!(parse_version("abc").is_none());
+    }
+
+    #[test]
+    fn evaluates_available_flag() {
+        let check = evaluate("0.1.0", "v0.2.0", "https://example/releases", "notes");
+        assert!(check.available);
+        assert_eq!(check.latest, "0.2.0");
+        let same = evaluate("0.2.0", "v0.2.0", "", "");
+        assert!(!same.available);
+        let older = evaluate("0.3.0", "v0.2.0", "", "");
+        assert!(!older.available);
+    }
+
+    #[test]
+    fn check_with_injected_fetcher_caches_state() {
+        let dir = std::env::temp_dir().join(format!("openstark-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fetcher = |_url: &str| {
+            Ok(
+                r#"{"tag_name":"v9.9.9","html_url":"https://github.com/x/y/releases/v9.9.9","body":"release notes"}"#
+                    .to_owned(),
+            )
+        };
+        let check = check_with(
+            &dir,
+            "https://api.github.com/repos/x/y/releases/latest",
+            &fetcher,
+        )
+        .unwrap();
+        assert!(check.available);
+        assert_eq!(check.latest, "9.9.9");
+        let cached = UpgradeState::load(&dir);
+        assert_eq!(cached.latest_version, "9.9.9");
+        assert!(cached.checked_at > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

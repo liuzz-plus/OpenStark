@@ -684,6 +684,261 @@ pub fn resolve_commit(path: impl AsRef<Path>, id: &str) -> Result<Oid, GitError>
     Ok(repo.revparse_single(id)?.id())
 }
 
+/// Blame 单行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// 行号（1 起）。
+    pub line: usize,
+    /// 短提交哈希（前 7 位）。
+    pub commit: String,
+    /// 作者名。
+    pub author: String,
+    /// 提交时间（Unix 秒）。
+    pub time: i64,
+    /// 行内容（不含换行符）。
+    pub content: String,
+}
+
+/// 交互式 rebase 的待办条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseTodo {
+    /// 短哈希。
+    pub id: String,
+    /// 提交说明首行。
+    pub summary: String,
+    /// 动作：`pick` / `reword` / `drop` / `squash` / `fixup`。
+    pub action: String,
+}
+
+/// 列出从 `upstream` 之后到 HEAD 的提交（供交互式 rebase 编辑）。
+pub fn rebase_todo(path: impl AsRef<Path>, upstream: &str) -> Result<Vec<RebaseTodo>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let base = repo.revparse_single(upstream)?.peel_to_commit()?;
+    let head = repo.head()?.peel_to_commit()?;
+    let mut walk = repo.revwalk()?;
+    walk.push(head.id())?;
+    walk.hide(base.id())?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::REVERSE)?;
+    let mut todos = Vec::new();
+    for oid in walk.flatten() {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let summary = commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_owned();
+        todos.push(RebaseTodo {
+            id: commit.id().to_string().chars().take(7).collect(),
+            summary,
+            action: "pick".into(),
+        });
+    }
+    Ok(todos)
+}
+
+/// 执行非交互式变基到 `upstream`，返回冲突文件列表。
+pub fn rebase(path: impl AsRef<Path>, upstream: &str) -> Result<Vec<PathBuf>, GitError> {
+    let _ = git_cli(path.as_ref(), &["rebase", upstream])?;
+    conflicts(path)
+}
+
+/// 按编辑后的待办表执行交互式 rebase：生成 `GIT_SEQUENCE_EDITOR` 脚本写入待办。
+///
+/// `upstream` 之后的提交按 `todos` 顺序（旧→新）写入 `pick` / `reword` / `drop` /
+/// `squash` / `fixup`；提交说明保持原文（不打开交互编辑器）。
+pub fn interactive_rebase(
+    path: impl AsRef<Path>,
+    upstream: &str,
+    todos: &[RebaseTodo],
+) -> Result<Vec<PathBuf>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let root = repo
+        .workdir()
+        .map_or_else(|| repo.path().to_path_buf(), Path::to_path_buf);
+    // 临时脚本放在仓库 git 目录内，避免写入系统临时目录
+    let git_dir = repo.path().to_path_buf();
+    let dir = git_dir.join(format!(
+        "openstark-rebase-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| git2::Error::from_str(&format!("创建临时目录失败: {err}")))?;
+    let todo_path = dir.join("todo.txt");
+    let script_path = dir.join("sequence-editor.sh");
+    let mut body = String::new();
+    for todo in todos {
+        let action = match todo.action.as_str() {
+            "reword" => "reword",
+            "drop" => "drop",
+            "squash" => "squash",
+            "fixup" => "fixup",
+            _ => "pick",
+        };
+        body.push_str(&format!("{action} {}\n", todo.id));
+    }
+    std::fs::write(&todo_path, body)
+        .map_err(|err| git2::Error::from_str(&format!("写入 rebase 待办失败: {err}")))?;
+    let script = format!("#!/bin/sh\ncp '{}' \"$1\"\n", todo_path.display());
+    std::fs::write(&script_path, script)
+        .map_err(|err| git2::Error::from_str(&format!("写入 rebase 脚本失败: {err}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+    }
+    let output = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["rebase", "-i", upstream])
+        .env(
+            "GIT_SEQUENCE_EDITOR",
+            format!("sh '{}'", script_path.display()),
+        )
+        .env("GIT_EDITOR", "true")
+        .output()
+        .map_err(|err| git2::Error::from_str(&format!("执行 git rebase 失败: {err}")))?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if !output.status.success() {
+        let found = conflicts(path)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(git2::Error::from_str(stderr.trim()).into());
+    }
+    Ok(Vec::new())
+}
+
+/// 继续正在进行的 rebase（`git rebase --continue`）。
+pub fn rebase_continue(path: impl AsRef<Path>) -> Result<(), GitError> {
+    let _ = git_cli(path.as_ref(), &["rebase", "--continue"])?;
+    Ok(())
+}
+
+/// 中止正在进行的 rebase（`git rebase --abort`）。
+pub fn rebase_abort(path: impl AsRef<Path>) -> Result<(), GitError> {
+    let _ = git_cli(path.as_ref(), &["rebase", "--abort"])?;
+    Ok(())
+}
+
+/// cherry-pick 指定提交，返回冲突文件列表。
+pub fn cherry_pick(path: impl AsRef<Path>, id: &str) -> Result<Vec<PathBuf>, GitError> {
+    let _ = git_cli(path.as_ref(), &["cherry-pick", "--no-edit", id])?;
+    conflicts(path)
+}
+
+/// 当前仓库的冲突文件列表。
+fn conflicts(path: impl AsRef<Path>) -> Result<Vec<PathBuf>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    let mut result = Vec::new();
+    for entry in statuses.iter() {
+        if entry.status().contains(Status::CONFLICTED)
+            && let Ok(p) = entry.path()
+        {
+            result.push(PathBuf::from(p));
+        }
+    }
+    Ok(result)
+}
+
+/// 文件逐行 blame（工作区内容与 HEAD 对比）。
+pub fn blame(path: impl AsRef<Path>, file: &str) -> Result<Vec<BlameLine>, GitError> {
+    let repo = open_repo(path.as_ref())?;
+    let blame = repo.blame_file(Path::new(file), None)?;
+    let workdir = repo.workdir().unwrap_or(Path::new(".")).to_path_buf();
+    let content = std::fs::read_to_string(workdir.join(file)).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (index, line) in content.lines().enumerate() {
+        let lineno = index + 1;
+        let hunk = blame.get_line(lineno);
+        let (commit, author, time) = match hunk {
+            Some(hunk) => {
+                let signature = hunk.final_signature();
+                (
+                    hunk.final_commit_id().to_string().chars().take(7).collect(),
+                    signature
+                        .as_ref()
+                        .and_then(|sig| sig.name().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    signature.map(|sig| sig.when().seconds()).unwrap_or(0),
+                )
+            }
+            None => (String::new(), String::new(), 0),
+        };
+        lines.push(BlameLine {
+            line: lineno,
+            commit,
+            author,
+            time,
+            content: line.to_owned(),
+        });
+    }
+    Ok(lines)
+}
+
+/// 在提交历史中搜索（匹配说明、作者或哈希前缀），最多返回 `limit` 条。
+pub fn search_log(
+    path: impl AsRef<Path>,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<CommitInfo>, GitError> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return log(path, limit);
+    }
+    let repo = open_repo(path.as_ref())?;
+    let mut walk = repo.revwalk()?;
+    if walk.push_head().is_err() {
+        return Ok(Vec::new());
+    }
+    walk.set_sorting(Sort::TIME)?;
+    let mut commits = Vec::new();
+    for oid in walk.flatten() {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let summary = commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_owned();
+        let author = commit.author().name().unwrap_or_default().to_owned();
+        let short: String = oid.to_string().chars().take(7).collect();
+        let matches = summary.to_lowercase().contains(&needle)
+            || author.to_lowercase().contains(&needle)
+            || short.starts_with(&needle);
+        if !matches {
+            continue;
+        }
+        commits.push(CommitInfo {
+            id: short,
+            full_id: oid.to_string(),
+            summary,
+            author,
+            time: commit.time().seconds(),
+            parents: commit
+                .parent_ids()
+                .map(|pid| pid.to_string().chars().take(7).collect())
+                .collect(),
+        });
+        if commits.len() >= limit {
+            break;
+        }
+    }
+    Ok(commits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -917,6 +1172,89 @@ mod tests {
         stash_drop(&dir, 0).unwrap();
         assert!(stash_list(&dir).unwrap().is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blame_attributes_lines_to_commits() {
+        let dir = init_repo("blame");
+        commit_initial(
+            &dir, "a.txt", "one
+two
+",
+        );
+        std::fs::write(
+            dir.join("a.txt"),
+            "one
+two
+three
+",
+        )
+        .unwrap();
+        stage(&dir, "a.txt").unwrap();
+        commit(&dir, "add three").unwrap();
+        let lines = super::blame(&dir, "a.txt").unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].content, "one");
+        assert_eq!(lines[2].content, "three");
+        assert_ne!(lines[0].commit, lines[2].commit);
+        assert!(!lines[2].author.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_log_matches_summary_and_author() {
+        let dir = init_repo("search");
+        commit_initial(
+            &dir, "a.txt", "one
+",
+        );
+        std::fs::write(
+            dir.join("a.txt"),
+            "two
+",
+        )
+        .unwrap();
+        stage_all(&dir).unwrap();
+        commit(&dir, "fix parser crash").unwrap();
+        let hits = super::search_log(&dir, "parser", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].summary, "fix parser crash");
+        let none = super::search_log(&dir, "zzz-not-found", 10).unwrap();
+        assert!(none.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cherry_pick_applies_commit_from_other_branch() {
+        let dir = init_repo("cherry");
+        commit_initial(
+            &dir, "a.txt", "base
+",
+        );
+        let base = if super::branches(&dir)
+            .unwrap()
+            .iter()
+            .any(|b| b.name == "main")
+        {
+            "main"
+        } else {
+            "master"
+        };
+        create_branch(&dir, "feature").unwrap();
+        std::fs::write(
+            dir.join("feature.txt"),
+            "feature
+",
+        )
+        .unwrap();
+        stage_all(&dir).unwrap();
+        let picked = commit(&dir, "add feature file").unwrap();
+        checkout_branch(&dir, base).unwrap();
+        assert!(!dir.join("feature.txt").exists());
+        let conflicts = super::cherry_pick(&dir, &picked).unwrap();
+        assert!(conflicts.is_empty());
+        assert!(dir.join("feature.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

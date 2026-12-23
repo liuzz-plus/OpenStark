@@ -24,6 +24,8 @@ actions!(
         FindReferences,
         FormatDocument,
         RenameSymbol,
+        ToggleSplitEditor,
+        ToggleBlame,
     ]
 );
 
@@ -77,6 +79,19 @@ pub fn bind_with(cx: &mut App, shortcuts: &ShortcutSettings) {
     bind_action!(ShortcutAction::FindReferences, FindReferences);
     bind_action!(ShortcutAction::FormatDocument, FormatDocument);
     bind_action!(ShortcutAction::RenameSymbol, RenameSymbol);
+
+    // 固定快捷键（不进入设置页改键列表）
+    for (key, unit) in [
+        (
+            "ctrl-alt-s",
+            Box::new(ToggleSplitEditor) as Box<dyn gpui::Action>,
+        ),
+        ("ctrl-alt-b", Box::new(ToggleBlame) as Box<dyn gpui::Action>),
+    ] {
+        if let Ok(binding) = KeyBinding::load(key, unit, None, false, None, cx) {
+            bindings.push(binding);
+        }
+    }
 
     cx.bind_keys(bindings);
 }
