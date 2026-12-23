@@ -1,4 +1,4 @@
-﻿# 构建 OpenStark MSI 安装包（WiX 6 通过 .config/dotnet-tools.json 固定，首次运行先 dotnet tool restore）
+# 构建 OpenStark MSI 安装包（WiX 6 通过 .config/dotnet-tools.json 固定，首次运行先 dotnet tool restore）
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1 [-Configuration release]
 param(
     [string]$Configuration = "release"
@@ -42,8 +42,13 @@ try {
     dotnet tool run wix build installer\OpenStark.wxs `
         -arch x64 `
         -ext WixToolset.UI.wixext `
+        -culture zh-CN `
         -d BinaryDir=$profile `
         -d AgentDir=$profile `
+        -d IconFile=$root\assets\icons\app.ico `
+        -d ScriptDir=$root\installer `
+        -d WixUIBannerBmp=$root\installer\banner.bmp `
+        -d WixUIDialogBmp=$root\installer\dialog.bmp `
         -out $msi
     if ($LASTEXITCODE -ne 0) { throw "wix build 失败" }
     Write-Host "已生成 $msi"

@@ -13,11 +13,11 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
-    /// 固定深色。
+    /// 固定亮色（默认）。
     #[default]
-    Dark,
-    /// 固定亮色。
     Light,
+    /// 固定深色。
+    Dark,
     /// 跟随系统。
     System,
 }
@@ -33,7 +33,7 @@ impl ThemePreference {
     }
 
     /// 全部取值。
-    pub const ALL: [ThemePreference; 3] = [Self::Dark, Self::Light, Self::System];
+    pub const ALL: [ThemePreference; 3] = [Self::Light, Self::Dark, Self::System];
 
     /// 是否解析为深色（`system_dark` 为系统当前外观）。
     pub fn is_dark(self, system_dark: bool) -> bool {
@@ -351,7 +351,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: ThemePreference::Dark,
+            theme: ThemePreference::Light,
         }
     }
 }
@@ -421,7 +421,7 @@ mod tests {
         let text = toml::to_string_pretty(&settings).unwrap();
         let parsed = Settings::from_toml(&text).unwrap();
         assert_eq!(parsed.schema_version, SCHEMA_VERSION);
-        assert_eq!(parsed.appearance.theme, ThemePreference::Dark);
+        assert_eq!(parsed.appearance.theme, ThemePreference::Light);
         assert_eq!(parsed.editor.tab_size, 4);
         assert_eq!(parsed.editor.font_size, 13.0);
     }
@@ -432,7 +432,7 @@ mod tests {
 schemaVersion = 0
 
 [appearance]
-theme = "light"
+theme = "dark"
 
 [editor]
 tabSize = 2
@@ -440,7 +440,7 @@ fontSize = 15.0
 "#;
         let parsed = Settings::from_toml(text).unwrap();
         assert_eq!(parsed.schema_version, SCHEMA_VERSION);
-        assert_eq!(parsed.appearance.theme, ThemePreference::Light);
+        assert_eq!(parsed.appearance.theme, ThemePreference::Dark);
         assert_eq!(parsed.editor.tab_size, 2);
         assert_eq!(parsed.editor.font_size, 15.0);
         assert!(parsed.editor.auto_close_brackets);

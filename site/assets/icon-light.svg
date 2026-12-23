@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#eef4fb"/>
+      <stop offset="1" stop-color="#d7e3f0"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.15"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.5" stop-color="#9fb3cc" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#8fa5c0" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4fc3ff"/>
+      <stop offset="0.5" stop-color="#0a84ff"/>
+      <stop offset="1" stop-color="#0056c8"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#35b8ff" stop-opacity="0.35"/>
+      <stop offset="0.55" stop-color="#0a84ff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#0a84ff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="bloom" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="clip"><rect x="6" y="6" width="244" height="244" rx="58"/></clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect x="6" y="6" width="244" height="244" fill="url(#bg)"/>
+    <rect x="6" y="6" width="244" height="132" fill="url(#sheen)"/>
+  </g>
+  <rect x="6" y="6" width="244" height="244" rx="58" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+  <circle cx="128" cy="128" r="90" fill="none" stroke="#9fb3cc" stroke-width="2" opacity="0.7"/>
+  <circle cx="128" cy="128" r="74" fill="url(#halo)" opacity="0.9"/>
+  <g filter="url(#bloom)">
+    <path d="M128 22c6 62 30 88 106 106-76 18-100 44-106 106-6-62-30-88-106-106 76-18 100-44 106-106z" fill="url(#cyan)"/>
+  </g>
+  <path d="M128 22c6 62 30 88 106 106-76 18-100 44-106 106z" fill="#0a63d6" opacity="0.35"/>
+  <path d="M128 62c4 34 18 49 60 66-42 17-56 32-60 66-4-34-18-49-60-66 42-17 56-32 60-66z" fill="#ffffff" opacity="0.92"/>
+  <circle cx="128" cy="128" r="9" fill="#ffffff"/>
+</svg>

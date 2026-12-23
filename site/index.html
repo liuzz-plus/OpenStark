@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark" data-zcode-design>
+<html lang="zh-CN" data-theme="light" data-zcode-design>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -120,7 +120,10 @@
   }
   .topnav-inner { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); padding-block: var(--sp-4); }
   .brand { display: inline-flex; align-items: center; gap: var(--sp-3); font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
-  .brand-mark { width: 30px; height: 30px; flex: none; }
+  .brand-mark { width: 30px; height: 30px; flex: none; border-radius: 8px; }
+  .brand-mark .brand-dark { display: none; }
+  [data-theme="dark"] .brand-mark .brand-dark { display: block; }
+  [data-theme="dark"] .brand-mark .brand-light { display: none; }
   .topnav nav { display: flex; align-items: center; gap: var(--sp-6); }
   .topnav nav a { font-size: 13px; color: var(--fg-muted); transition: color var(--t-fast) var(--ease); }
   .topnav nav a:hover { color: var(--fg); }
@@ -298,10 +301,10 @@
 <header class="topnav">
   <div class="container topnav-inner">
     <a class="brand" href="#top" aria-label="OpenStark 首页">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="8" fill="var(--accent)"/>
-        <path d="M10 9l6 14 6-14" fill="none" stroke="var(--accent-contrast)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+      <span class="brand-mark" aria-hidden="true">
+        <img class="brand-light" src="assets/icon-light.svg" width="30" height="30" alt="">
+        <img class="brand-dark" src="assets/icon-dark.svg" width="30" height="30" alt="">
+      </span>
       <span>OpenStark</span>
     </a>
     <nav aria-label="页面导航">

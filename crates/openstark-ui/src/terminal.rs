@@ -104,6 +104,23 @@ impl TerminalView {
         view
     }
 
+    /// 创建终端并启动指定的本地 shell（设置页配置的 shell 路径）。
+    pub fn new_with_shell(columns: usize, rows: usize, program: &str) -> Self {
+        let mut view = Self::from_session(TerminalSession::new(columns, rows), columns, rows);
+        let stop = view.stop.clone();
+        match spawn_command(program, &[], None, columns as u16, rows as u16) {
+            Ok(mut pty) => match pty.start_reader(stop) {
+                Ok(rx) => {
+                    view.shell = Some(program.to_owned());
+                    view.backend = Some(TerminalBackend::Local { pty, rx });
+                }
+                Err(err) => view.error = Some(format!("读取 PTY 输出失败: {err}")),
+            },
+            Err(err) => view.error = Some(format!("启动 shell 失败: {err}")),
+        }
+        view
+    }
+
     /// 创建终端并在 PTY 中运行指定命令（任务运行器用）。
     pub fn new_command(program: &str, args: &[&str], cwd: Option<&std::path::Path>) -> Self {
         let columns = 110usize;

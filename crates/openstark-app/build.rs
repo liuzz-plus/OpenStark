@@ -1,4 +1,4 @@
-//! 生成构建哈希，供升级回滚快照版本标识使用。
+//! 生成构建哈希，供升级回滚快照版本标识使用；为 Windows 可执行文件嵌入应用图标。
 
 use std::process::Command;
 
@@ -24,4 +24,19 @@ fn main() {
                 .unwrap_or_else(|| "unknown".to_owned())
         });
     println!("cargo:rustc-env=OPENSTARK_BUILD_HASH={hash}");
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+        let assets = std::path::Path::new(&manifest).join("../../assets");
+        println!("cargo:rerun-if-changed={}", assets.join("app.rc").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            assets.join("icons/app.ico").display()
+        );
+        if let Err(err) =
+            embed_resource::compile(assets.join("app.rc"), embed_resource::NONE).manifest_optional()
+        {
+            println!("cargo:warning=嵌入应用图标失败: {err}");
+        }
+    }
 }

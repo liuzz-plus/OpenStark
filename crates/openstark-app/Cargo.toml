@@ -10,6 +10,9 @@ build = "build.rs"
 name = "OpenStark"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true

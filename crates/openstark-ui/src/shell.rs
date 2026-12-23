@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::input::{
     Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState,
 };
+use gpui_component::switch::Switch;
 use gpui_component::{Icon, Sizable, h_flex};
 use gpui_kit_assets::IconName;
 use openstark_editor_core::LanguageKind;
@@ -39,6 +40,17 @@ use crate::settings::{Settings, ThemePreference};
 use crate::terminal::TerminalView;
 use crate::theme::Palette;
 use crate::workspace::{QuickOpenItem, Workspace, fuzzy_score};
+
+/// 应用图标（按主题取亮色 / 暗色版本）。
+fn app_icon_image(dark: bool) -> gpui::ImageSource {
+    const DARK_PNG: &[u8] = include_bytes!("../../../assets/icons/app-256.png");
+    const LIGHT_PNG: &[u8] = include_bytes!("../../../assets/icons/app-light-256.png");
+    let bytes = if dark { DARK_PNG } else { LIGHT_PNG };
+    gpui::ImageSource::from(std::sync::Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        bytes.to_vec(),
+    )))
+}
 
 /// 左侧面板。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,7 +472,13 @@ pub struct AppShell {
     /// 远端诊断：URI -> 诊断列表。
     remote_diagnostics: std::collections::HashMap<String, Vec<lsp_types::Diagnostic>>,
     lsp: LspManager,
-    toast: Option<String>,
+    toast: Option<ToastState>,
+    /// 通知历史（最新在前，最多 30 条）。
+    notifications: Vec<NotificationEntry>,
+    /// 通知序号。
+    notification_seq: u64,
+    /// 通知历史弹层是否展开。
+    notifications_open: bool,
     subscriptions: Vec<Subscription>,
     pending_open: Option<PathBuf>,
     /// LSP 查找引用结果列表（弹出面板）。
@@ -510,6 +528,14 @@ pub struct AppShell {
     >,
     /// 设置页左侧分类下标。
     settings_category: usize,
+    /// 当前悬停的标签下标（悬停时显示关闭按钮）。
+    tab_hover: Option<usize>,
+    /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
+    settings_lsp_inputs: Vec<Entity<InputState>>,
+    /// 设置页终端 Shell 输入框。
+    settings_shell_input: Entity<InputState>,
+    /// 设置页语言服务器状态快照（语言服务器, 是否运行中, 失败原因）。
+    settings_lsp_statuses: Vec<(openstark_lsp::ServerKind, bool, String)>,
     /// 提交信息补全候选项（输入 `@` 触发；空表示未打开）。
     commit_suggestions: Vec<String>,
     /// 当前活动编辑器的诊断摘要（错误数, 警告数, 首条消息）。
@@ -597,6 +623,22 @@ impl AppShell {
                 .placeholder("搜索知识库…")
                 .clean_on_escape()
         });
+        let settings_lsp_inputs: Vec<Entity<InputState>> = openstark_lsp::ServerKind::ALL
+            .iter()
+            .map(|kind| {
+                let value = settings.lsp.get(*kind).unwrap_or("").to_owned();
+                let placeholder = format!("自动探测：{}", kind.executable());
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+                input
+            })
+            .collect();
+        let settings_shell_value = settings.terminal.shell.clone();
+        let settings_shell_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("自动（powershell.exe）"));
+        settings_shell_input.update(cx, |state, cx| {
+            state.set_value(settings_shell_value, window, cx);
+        });
         let knowledge_root = data_dir
             .clone()
             .unwrap_or_else(|| PathBuf::from("data"))
@@ -672,10 +714,17 @@ impl AppShell {
             remote_fs_last_reload: None,
             bracket_marks: std::collections::HashMap::new(),
             settings_category: 0,
+            tab_hover: None,
+            settings_lsp_inputs,
+            settings_shell_input,
+            settings_lsp_statuses: Vec::new(),
             commit_suggestions: Vec::new(),
             active_diagnostics: (0, 0, String::new()),
             lsp: LspManager::new(),
             toast: None,
+            notifications: Vec::new(),
+            notification_seq: 0,
+            notifications_open: false,
             subscriptions: Vec::new(),
             pending_open: None,
             references: None,
@@ -693,6 +742,15 @@ impl AppShell {
         });
         shell.active_tab = 0;
         shell.subscribe_inputs(window, cx);
+        shell.settings_lsp_statuses = shell
+            .lsp
+            .statuses()
+            .into_iter()
+            .map(|(kind, running)| {
+                let failure = shell.lsp.failure(kind).unwrap_or("").to_owned();
+                (kind, running, failure)
+            })
+            .collect();
         shell.start_lsp_poll(cx);
         cx.on_app_quit(|this, _cx| {
             this.persist_session();
@@ -825,6 +883,34 @@ impl AppShell {
             },
         );
         self.subscriptions.push(kb_search_sub);
+        for (index, kind) in openstark_lsp::ServerKind::ALL.iter().enumerate() {
+            let input = self.settings_lsp_inputs[index].clone();
+            let kind = *kind;
+            let sub = cx.subscribe(&input, move |this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let value = this.settings_lsp_inputs[index]
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_owned();
+                    *this.settings.lsp.get_mut(kind) = value;
+                    this.persist_settings();
+                }
+            });
+            self.subscriptions.push(sub);
+        }
+        let shell_input = self.settings_shell_input.clone();
+        let shell_sub = cx.subscribe(
+            &shell_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.settings.terminal.shell =
+                        this.settings_shell_input.read(cx).value().trim().to_owned();
+                    this.persist_settings();
+                }
+            },
+        );
+        self.subscriptions.push(shell_sub);
     }
 
     fn start_lsp_poll(&mut self, cx: &mut Context<Self>) {
@@ -838,6 +924,15 @@ impl AppShell {
                         shell.apply_lsp_diagnostics(cx);
                         cx.notify();
                     }
+                    shell.settings_lsp_statuses = shell
+                        .lsp
+                        .statuses()
+                        .into_iter()
+                        .map(|(kind, running)| {
+                            let failure = shell.lsp.failure(kind).unwrap_or("").to_owned();
+                            (kind, running, failure)
+                        })
+                        .collect();
                     if shell.poll_remote_lsp(cx) {
                         cx.notify();
                     }
@@ -851,6 +946,9 @@ impl AppShell {
                         cx.notify();
                     }
                     if shell.sync_preview_wikilinks(cx) {
+                        cx.notify();
+                    }
+                    if shell.expire_toast() {
                         cx.notify();
                     }
                     if shell.panel == Panel::Outline && shell.side_open {
@@ -1332,7 +1430,32 @@ impl AppShell {
     }
 
     fn show_toast(&mut self, message: impl Into<String>) {
-        self.toast = Some(message.into());
+        let message = message.into();
+        self.notification_seq += 1;
+        self.notifications.insert(
+            0,
+            NotificationEntry {
+                id: self.notification_seq,
+                text: message.clone(),
+                time: local_time_hm(),
+            },
+        );
+        self.notifications.truncate(30);
+        self.toast = Some(ToastState {
+            message,
+            expires_at: std::time::Instant::now() + Duration::from_millis(3200),
+        });
+    }
+
+    /// 自动关闭到期的浮动通知，返回是否有变化。
+    fn expire_toast(&mut self) -> bool {
+        if let Some(toast) = &self.toast
+            && std::time::Instant::now() >= toast.expires_at
+        {
+            self.toast = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -3823,8 +3946,13 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
+        let configured_shell = self.settings.terminal.shell.trim().to_owned();
         let view = cx.new(|cx| {
-            let view = TerminalView::new(110, 30);
+            let view = if configured_shell.is_empty() {
+                TerminalView::new(110, 30)
+            } else {
+                TerminalView::new_with_shell(110, 30, &configured_shell)
+            };
             view.spawn_refresh(cx);
             view
         });
@@ -3891,6 +4019,7 @@ impl AppShell {
     // ---- 设置与 Git 提交标签 ----
 
     fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
+        self.notifications_open = false;
         if let Some(index) = self
             .tabs
             .iter()
@@ -4775,6 +4904,11 @@ impl AppShell {
             self.close_overlay(window, cx);
             return;
         }
+        if self.notifications_open {
+            self.notifications_open = false;
+            cx.notify();
+            return;
+        }
         if self.menu_open {
             self.menu_open = false;
             cx.notify();
@@ -4816,7 +4950,7 @@ impl AppShell {
 
 // ---- 渲染 ----
 
-const ACTIVITY_WIDTH: f32 = 60.;
+const ACTIVITY_WIDTH: f32 = 52.;
 const SIDEBAR_WIDTH: f32 = 248.;
 const TABBAR_HEIGHT: f32 = 44.;
 const STATUS_HEIGHT: f32 = 30.;
@@ -4865,17 +4999,14 @@ fn tool_button(
 
 impl AppShell {
     fn render_activity(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = self.dark;
         let logo = div()
             .id("focus-enter")
             .flex()
             .items_center()
             .justify_center()
-            .size(px(28.))
+            .size(px(32.))
             .rounded(px(8.))
-            .bg(p.tint)
-            .text_color(p.accent_text)
-            .text_size(px(15.))
-            .font_weight(FontWeight::BOLD)
             .cursor_pointer()
             .hover(move |style| style.opacity(0.85))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -4883,16 +5014,16 @@ impl AppShell {
                 this.focus_handle.focus(window, cx);
                 cx.notify();
             }))
-            .child("V");
+            .child(gpui::img(app_icon_image(dark)).size(px(32.)));
 
         let mut column = div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
+            .gap(px(6.))
             .w(px(ACTIVITY_WIDTH))
             .h_full()
-            .py(px(12.))
+            .py(px(14.))
             .bg(p.side_bg)
             .border_r_1()
             .border_color(p.border)
@@ -4908,16 +5039,17 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28.))
+                    .size(px(32.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .text_color(if active { p.accent_text } else { p.fg2 })
                     .when(active, |this| this.bg(p.tint))
                     .hover(move |style| style.bg(p.surface2).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.notifications_open = false;
                         this.handle_toggle_panel(panel, window, cx)
                     }))
-                    .child(Icon::new(panel.icon()).with_size(px(22.))),
+                    .child(Icon::new(panel.icon()).with_size(px(24.))),
             );
         }
 
@@ -4931,7 +5063,7 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if terminal_active {
@@ -4941,11 +5073,65 @@ impl AppShell {
                 })
                 .when(terminal_active, |this| this.bg(p.tint))
                 .hover(move |style| style.bg(p.surface2).text_color(p.fg))
-                .on_click(cx.listener(|this, _, window, cx| this.open_terminal(window, cx)))
-                .child(Icon::new(IconName::SquareTerminal).with_size(px(22.))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.notifications_open = false;
+                    this.open_terminal(window, cx)
+                }))
+                .child(Icon::new(IconName::SquareTerminal).with_size(px(24.))),
         );
 
         column = column.child(div().flex_1());
+
+        // 通知中心：显示未读数量徽标
+        let notification_count = self.notifications.len();
+        column = column.child(
+            div()
+                .id("act-notifications")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if self.notifications_open {
+                    p.accent_text
+                } else {
+                    p.fg2
+                })
+                .when(self.notifications_open, |this| this.bg(p.tint))
+                .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notifications_open = !this.notifications_open;
+                    this.menu_open = false;
+                    cx.notify();
+                }))
+                .child(Icon::new(IconName::Bell).with_size(px(24.)))
+                .when(notification_count > 0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .min_w(px(16.))
+                            .h(px(16.))
+                            .px(px(3.))
+                            .rounded(px(8.))
+                            .bg(p.danger)
+                            .text_color(p.bg)
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if notification_count > 9 {
+                                "9+".to_owned()
+                            } else {
+                                notification_count.to_string()
+                            }),
+                    )
+                }),
+        );
 
         // 命令面板
         column = column.child(
@@ -4954,15 +5140,16 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(p.fg2)
                 .hover(move |style| style.bg(p.surface2).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
+                    this.notifications_open = false;
                     this.open_overlay(OverlayMode::Command, window, cx)
                 }))
-                .child(Icon::new(IconName::Command).with_size(px(22.))),
+                .child(Icon::new(IconName::Command).with_size(px(24.))),
         );
         // 菜单与设置
         column = column.child(
@@ -4971,21 +5158,139 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if self.menu_open { p.accent_text } else { p.fg2 })
                 .when(self.menu_open, |this| this.bg(p.tint))
                 .hover(move |style| style.bg(p.surface2).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
+                    this.notifications_open = false;
                     this.menu_open = !this.menu_open;
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::Settings).with_size(px(22.))),
+                .child(Icon::new(IconName::Settings).with_size(px(24.))),
         );
 
         column
+    }
+
+    fn render_notifications_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .id("notifications-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(6.))
+            .overflow_y_scroll()
+            .max_h(px(300.));
+        if self.notifications.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(24.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(p.fg_muted)
+                    .child("暂无通知"),
+            );
+        }
+        for entry in &self.notifications {
+            let id = entry.id;
+            list = list.child(
+                div()
+                    .id(("notification-item", id as usize))
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .hover(move |style| style.bg(p.surface2))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.fg)
+                                    .child(entry.text.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.fg_muted)
+                                    .child(entry.time.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("notification-delete", id as usize))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_color(p.fg_muted)
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notifications.retain(|entry| entry.id != id);
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::X).with_size(px(11.))),
+                    ),
+            );
+        }
+        div()
+            .id("notifications-popover")
+            .absolute()
+            .left(px(ACTIVITY_WIDTH + 4.))
+            .bottom(px(44.))
+            .w(px(320.))
+            .flex()
+            .flex_col()
+            .rounded(px(16.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .occlude()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("通知"),
+                    )
+                    .child(
+                        div()
+                            .id("notifications-clear")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .text_color(p.accent_text)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(p.tint))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notifications.clear();
+                                cx.notify();
+                            }))
+                            .child("清空全部"),
+                    ),
+            )
+            .child(list)
     }
 
     fn render_menu_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5008,7 +5313,7 @@ impl AppShell {
         let mut panel = div()
             .id("main-menu")
             .absolute()
-            .left(px(64.))
+            .left(px(ACTIVITY_WIDTH + 4.))
             .bottom(px(40.))
             .w(px(220.))
             .p(px(6.))
@@ -6073,6 +6378,7 @@ impl AppShell {
 
         for index in 0..self.tabs.len() {
             let active = self.active_tab == index;
+            let hovered = self.tab_hover == Some(index);
             let title = if self.tabs[index].dirty {
                 format!("● {}", self.tabs[index].title)
             } else {
@@ -6086,12 +6392,24 @@ impl AppShell {
                     .items_center()
                     .gap(px(6.))
                     .h(px(28.))
-                    .px(px(10.))
+                    .pl(px(10.))
+                    .pr(px(4.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .text_color(if active { p.fg } else { p.fg2 })
                     .when(active, |this| this.bg(p.surface3))
                     .hover(move |style| style.text_color(p.fg))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            if this.tab_hover != Some(index) {
+                                this.tab_hover = Some(index);
+                                cx.notify();
+                            }
+                        } else if this.tab_hover == Some(index) {
+                            this.tab_hover = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.switch_tab(index, window, cx);
                     }))
@@ -6114,26 +6432,34 @@ impl AppShell {
                             .child(title),
                     )
                     .when(can_close, |this| {
-                        this.child(
-                            div()
-                                .id(("tab-close", index))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(p.surface2))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_tab(index, window, cx);
-                                }))
-                                .child(Icon::new(IconName::X).with_size(px(11.))),
-                        )
+                        if hovered {
+                            this.child(
+                                div()
+                                    .id(("tab-close", index))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(20.))
+                                    .ml(px(2.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .text_color(p.fg_muted)
+                                    .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab(index, window, cx);
+                                    }))
+                                    .child(Icon::new(IconName::X).with_size(px(11.))),
+                            )
+                        } else {
+                            // 预留关闭按钮位置，悬停时标签宽度不跳动
+                            this.child(div().size(px(20.)).ml(px(2.)))
+                        }
                     }),
             );
         }
 
+        let dark = self.dark;
         let left = if self.focus_mode {
             Some(
                 div()
@@ -6141,12 +6467,8 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(34.))
+                    .size(px(32.))
                     .rounded(px(8.))
-                    .bg(p.tint)
-                    .text_color(p.accent_text)
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
                     .hover(move |style| style.opacity(0.85))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -6154,7 +6476,7 @@ impl AppShell {
                         this.focus_handle.focus(window, cx);
                         cx.notify();
                     }))
-                    .child("V"),
+                    .child(gpui::img(app_icon_image(dark)).size(px(32.))),
             )
         } else {
             None
@@ -6164,20 +6486,12 @@ impl AppShell {
             .h(px(TABBAR_HEIGHT))
             .flex_shrink_0()
             .gap(px(8.))
-            .px(px(20.))
+            .pl(px(if self.focus_mode { 10. } else { 20. }))
+            .pr(px(20.))
             .bg(p.side_bg)
             .border_b_1()
             .border_color(p.border)
             .when_some(left, |this, left| this.child(left))
-            .when(!self.focus_mode, |this| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
-            .when(self.focus_mode, |this| this.child(div().flex_1()))
             .child(div().max_w(px(680.)).overflow_hidden().child(strip))
             .child(
                 div()
@@ -6185,7 +6499,7 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
+                    .size(px(30.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .text_color(p.fg2)
@@ -6276,148 +6590,125 @@ impl AppShell {
     }
 
     fn render_settings(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        const CATEGORIES: [&str; 7] = [
-            "外观",
-            "编辑器",
-            "语言服务器",
-            "终端",
-            "知识库",
-            "更新与最近项目",
-            "快捷键",
+        const CATEGORIES: [(&str, IconName); 7] = [
+            ("外观", IconName::Palette),
+            ("编辑器", IconName::Code),
+            ("语言服务器", IconName::Server),
+            ("终端", IconName::SquareTerminal),
+            ("知识库", IconName::BookOpen),
+            ("更新与最近项目", IconName::Download),
+            ("快捷键", IconName::Keyboard),
         ];
         let category = self.settings_category.min(CATEGORIES.len() - 1);
         let settings = self.settings.clone();
-        let mut page = div()
-            .id("settings-page")
-            .flex()
-            .flex_col()
-            .size_full()
-            .overflow_y_scroll()
-            .p(px(28.))
-            .gap(px(16.))
-            .bg(p.bg)
-            .text_color(p.fg);
 
-        page = page.child(
-            div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("设置"),
-        );
-
-        // 左侧分类
         let mut nav = div()
             .id("settings-nav")
             .flex()
             .flex_col()
-            .w(px(160.))
+            .w(px(196.))
             .flex_shrink_0()
-            .gap(px(2.));
-        for (index, label) in CATEGORIES.into_iter().enumerate() {
+            .gap(px(2.))
+            .p(px(12.))
+            .bg(p.side_bg)
+            .border_r_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .text_size(px(12.))
+                    .text_color(p.fg_muted)
+                    .child("设置"),
+            );
+        for (index, (label, icon)) in CATEGORIES.into_iter().enumerate() {
             let active = index == category;
             nav = nav.child(
                 div()
                     .id(("settings-category", index))
-                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
                     .py(px(6.))
                     .rounded(px(8.))
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .cursor_pointer()
-                    .bg(if active { p.tint } else { p.surface })
+                    .bg(if active { p.tint } else { p.side_bg })
                     .text_color(if active { p.accent_text } else { p.fg2 })
+                    .hover(move |style| style.bg(p.surface2).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_category = index;
                         cx.notify();
                     }))
+                    .child(Icon::new(icon).with_size(px(16.)))
                     .child(label),
             );
         }
 
-        let mut cards = div().flex().flex_col().flex_1().min_w(px(0.)).gap(px(16.));
-        if category == 0 {
-            // 外观卡片
-            let mut appearance = section_card("外观", p);
-            appearance =
-                appearance.child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .py(px(6.))
-                        .child("主题")
-                        .child(h_flex().gap(px(6.)).children(
-                            ThemePreference::ALL.into_iter().map(|pref| {
-                                let active = settings.appearance.theme == pref;
-                                div()
-                                    .id(SharedString::from(format!("theme-{pref:?}")))
-                                    .px(px(10.))
-                                    .py(px(4.))
-                                    .rounded(px(6.))
-                                    .text_size(px(12.))
-                                    .cursor_pointer()
-                                    .bg(if active { p.tint } else { p.surface2 })
-                                    .text_color(if active { p.accent_text } else { p.fg2 })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_theme_preference(pref, cx);
-                                    }))
-                                    .child(pref.label())
-                            }),
-                        )),
-                );
-            cards = cards.child(appearance);
-        }
+        let mut body = div()
+            .id("settings-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p(px(24.))
+            .gap(px(16.))
+            .bg(p.bg)
+            .child(
+                div().max_w(px(760.)).flex().flex_col().gap(px(4.)).child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(CATEGORIES[category].0),
+                ),
+            );
 
-        if category == 1 {
-            // 编辑器卡片
-            let mut editor = section_card("编辑器", p);
-            editor = editor
-                .child(setting_row(
-                    "字号（px）",
-                    format!("{}", settings.editor.font_size),
-                    p,
-                ))
-                .child(setting_row(
-                    "缩进宽度",
-                    format!("{}", settings.editor.tab_size),
-                    p,
-                ))
-                .child(setting_row(
-                    "自动换行",
-                    if settings.editor.word_wrap {
-                        "开启"
-                    } else {
-                        "关闭"
-                    }
-                    .to_owned(),
-                    p,
-                ))
-                .child(setting_row(
-                    "括号自动闭合",
-                    if settings.editor.auto_close_brackets {
-                        "开启"
-                    } else {
-                        "关闭"
-                    }
-                    .to_owned(),
-                    p,
-                ))
-                .child(setting_row(
-                    "智能缩进",
-                    if settings.editor.smart_indent {
-                        "开启"
-                    } else {
-                        "关闭"
-                    }
-                    .to_owned(),
+        let mut panel = div().flex().flex_col().gap(px(16.)).max_w(px(760.));
+
+        match category {
+            0 => {
+                let mut group = settings_group("主题", p);
+                let mut options = h_flex()
+                    .gap(px(4.))
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(p.surface2);
+                for pref in ThemePreference::ALL {
+                    let active = settings.appearance.theme == pref;
+                    options = options.child(
+                        div()
+                            .id(SharedString::from(format!("theme-{pref:?}")))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .bg(if active { p.surface3 } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg2 })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_theme_preference(pref, cx);
+                            }))
+                            .child(pref.label()),
+                    );
+                }
+                group = group.child(settings_row(
+                    "颜色模式",
+                    "跟随 Windows 深浅色设置",
+                    options.into_any_element(),
                     p,
                 ));
-            // 可点击调节的快捷按钮
-            editor = editor.child(
-                h_flex()
-                    .gap(px(6.))
-                    .pt(px(8.))
-                    .child(settings_action_button(
+                panel = panel.child(group);
+            }
+            1 => {
+                let mut group = settings_group("字体与排版", p);
+                let mut font_stepper = h_flex().items_center().gap(px(8.));
+                font_stepper = font_stepper
+                    .child(settings_icon_button(
                         "font-dec",
-                        "字号 −",
+                        "−",
                         p,
                         cx.listener(|this, _, _, cx| {
                             this.settings.editor.font_size =
@@ -6427,9 +6718,16 @@ impl AppShell {
                             cx.notify();
                         }),
                     ))
-                    .child(settings_action_button(
+                    .child(
+                        div()
+                            .min_w(px(44.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .child(format!("{}", settings.editor.font_size as i32)),
+                    )
+                    .child(settings_icon_button(
                         "font-inc",
-                        "字号 ＋",
+                        "＋",
                         p,
                         cx.listener(|this, _, _, cx| {
                             this.settings.editor.font_size =
@@ -6438,10 +6736,18 @@ impl AppShell {
                             this.persist_settings();
                             cx.notify();
                         }),
-                    ))
-                    .child(settings_action_button(
+                    ));
+                group = group.child(settings_row(
+                    "字号（px）",
+                    "13px 为默认值，范围 9–28px",
+                    font_stepper.into_any_element(),
+                    p,
+                ));
+                let mut tab_stepper = h_flex().items_center().gap(px(8.));
+                tab_stepper = tab_stepper
+                    .child(settings_icon_button(
                         "tab-dec",
-                        "缩进 −",
+                        "−",
                         p,
                         cx.listener(|this, _, window, cx| {
                             this.settings.editor.tab_size =
@@ -6451,9 +6757,16 @@ impl AppShell {
                             cx.notify();
                         }),
                     ))
-                    .child(settings_action_button(
+                    .child(
+                        div()
+                            .min_w(px(44.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .child(format!("{} 空格", settings.editor.tab_size)),
+                    )
+                    .child(settings_icon_button(
                         "tab-inc",
-                        "缩进 ＋",
+                        "＋",
                         p,
                         cx.listener(|this, _, window, cx| {
                             this.settings.editor.tab_size =
@@ -6462,219 +6775,377 @@ impl AppShell {
                             this.persist_settings();
                             cx.notify();
                         }),
-                    ))
-                    .child(settings_action_button(
-                        "toggle-wrap",
-                        "切换自动换行",
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            this.settings.editor.word_wrap = !this.settings.editor.word_wrap;
-                            this.persist_settings();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(settings_action_button(
-                        "toggle-auto-close",
-                        "切换括号闭合",
-                        p,
-                        cx.listener(|this, _, window, cx| {
-                            this.settings.editor.auto_close_brackets =
-                                !this.settings.editor.auto_close_brackets;
-                            this.apply_editor_settings_to_active(window, cx);
-                            this.persist_settings();
-                            cx.notify();
-                        }),
-                    )),
-            );
-            cards = cards.child(editor);
-        }
+                    ));
+                group = group.child(settings_row(
+                    "缩进宽度",
+                    "Tab 宽度与空格转换",
+                    tab_stepper.into_any_element(),
+                    p,
+                ));
+                panel = panel.child(group);
 
-        if category == 2 {
-            // 语言服务器卡片
-            let mut lsp_card = section_card("语言服务器（从本机环境探测，可留空自动探测）", p);
-            for (kind, running) in self.lsp.statuses() {
-                let failure = self
-                    .lsp
-                    .failure(kind)
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_default();
-                let path = self.settings.lsp.get(kind).unwrap_or("").to_owned();
-                lsp_card = lsp_card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .py(px(6.))
-                        .gap(px(2.))
-                        .child(
-                            h_flex().justify_between().child(kind.display_name()).child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(if running { p.success } else { p.fg_muted })
-                                    .child(if running {
-                                        "运行中"
-                                    } else if failure.is_empty() {
-                                        "未启动"
-                                    } else {
-                                        "未检测到"
-                                    }),
-                            ),
-                        )
-                        .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
-                            if path.is_empty() {
-                                format!("自动探测：{}", kind.executable())
-                            } else {
-                                path
-                            },
-                        )),
-                );
+                let mut behavior = settings_group("编辑行为", p);
+                behavior = behavior
+                    .child(settings_row(
+                        "自动换行",
+                        "长行在编辑区宽度内折行显示",
+                        Switch::new("set-word-wrap")
+                            .checked(settings.editor.word_wrap)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.settings.editor.word_wrap = *checked;
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        p,
+                    ))
+                    .child(settings_row(
+                        "括号自动闭合",
+                        "输入左括号时自动补全右括号",
+                        Switch::new("set-auto-close")
+                            .checked(settings.editor.auto_close_brackets)
+                            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                                this.settings.editor.auto_close_brackets = *checked;
+                                this.apply_editor_settings_to_active(window, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        p,
+                    ))
+                    .child(settings_row(
+                        "智能缩进",
+                        "回车时沿用上一行缩进",
+                        Switch::new("set-smart-indent")
+                            .checked(settings.editor.smart_indent)
+                            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                                this.settings.editor.smart_indent = *checked;
+                                this.apply_editor_settings_to_active(window, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        p,
+                    ));
+                panel = panel.child(behavior);
             }
-            cards = cards.child(lsp_card);
-        }
-
-        if category == 3 {
-            // 终端卡片
-            let mut terminal_card = section_card("终端", p);
-            terminal_card = terminal_card.child(setting_row(
-                "Shell",
-                if settings.terminal.shell.is_empty() {
-                    "自动（Windows 默认 powershell.exe）".into()
-                } else {
-                    settings.terminal.shell.clone()
-                },
-                p,
-            ));
-            cards = cards.child(terminal_card);
-        }
-
-        if category == 4 {
-            // 知识库卡片
-            let mut knowledge_card = section_card("知识库（卸载时安装器会提示备份）", p);
-            let knowledge_root = self.knowledge.root.display().to_string();
-            let last_backup = if settings.knowledge.last_backup.is_empty() {
-                "尚未备份".to_owned()
-            } else {
-                settings.knowledge.last_backup.clone()
-            };
-            knowledge_card = knowledge_card
-                .child(setting_row("目录", knowledge_root, p))
-                .child(setting_row("上次备份", last_backup, p))
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .pt(px(8.))
-                        .child(settings_action_button(
-                            "backup-knowledge",
-                            "备份知识库…",
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.backup_knowledge_dialog(cx);
-                            }),
-                        )),
-                );
-            cards = cards.child(knowledge_card);
-        }
-
-        if category == 5 {
-            // 升级检查卡片
-            let mut upgrade_card = section_card("更新", p);
-            let upgrade_text = match &self.upgrade_check {
-                Some(check) if check.available => format!(
-                    "发现新版本 {}（当前 {}）{}",
-                    check.latest,
-                    crate::upgrade::current_version(),
-                    if check.url.is_empty() {
-                        String::new()
+            2 => {
+                let mut group = settings_group("服务器路径（留空自动探测本机环境）", p);
+                for (index, kind) in openstark_lsp::ServerKind::ALL.iter().enumerate() {
+                    let (running, failure) = self
+                        .settings_lsp_statuses
+                        .iter()
+                        .find(|(k, _, _)| k == kind)
+                        .map(|(_, running, failure)| (*running, failure.clone()))
+                        .unwrap_or((false, String::new()));
+                    let status_color = if running { p.success } else { p.fg_muted };
+                    let status_text = if running {
+                        "运行中"
+                    } else if failure.is_empty() {
+                        "未启动"
                     } else {
-                        format!(" · {}", check.url)
-                    }
-                ),
-                Some(_) => format!("已是最新版本（{}）", crate::upgrade::current_version()),
-                None if self.upgrade_checking => "正在检查更新…".to_owned(),
-                None => format!("当前版本 {}", crate::upgrade::current_version()),
-            };
-            upgrade_card = upgrade_card
-                .child(setting_row("版本", upgrade_text, p))
-                .child(
+                        "未检测到"
+                    };
+                    let mut control = div().flex().flex_col().gap(px(4.)).flex_1().min_w(px(0.));
+                    control = control
+                        .child(Input::new(&self.settings_lsp_inputs[index]))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(11.))
+                                .text_color(status_color)
+                                .child(
+                                    div()
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(status_color)
+                                        .flex_none(),
+                                )
+                                .child(status_text),
+                        );
+                    let label = match kind {
+                        openstark_lsp::ServerKind::Jdtls => "Java（jdtls）",
+                        openstark_lsp::ServerKind::TypeScript => "TypeScript / JavaScript",
+                        openstark_lsp::ServerKind::Html => "HTML",
+                        openstark_lsp::ServerKind::Css => "CSS",
+                        openstark_lsp::ServerKind::Json => "JSON",
+                    };
+                    let desc = format!("可执行文件：{}", kind.executable());
+                    group = group.child(settings_row(label, &desc, control.into_any_element(), p));
+                }
+                panel = panel.child(group);
+            }
+            3 => {
+                let mut group = settings_group("Shell", p);
+                group = group.child(settings_row(
+                    "可执行文件",
+                    "留空使用 Windows 默认 powershell.exe",
+                    Input::new(&self.settings_shell_input).into_any_element(),
+                    p,
+                ));
+                panel = panel.child(group);
+            }
+            4 => {
+                let mut group = settings_group("存储与备份", p);
+                let knowledge_root = self.knowledge.root.display().to_string();
+                let last_backup = if settings.knowledge.last_backup.is_empty() {
+                    "尚未备份".to_owned()
+                } else {
+                    settings.knowledge.last_backup.clone()
+                };
+                group = group
+                    .child(settings_row(
+                        "知识库目录",
+                        "data/knowledge，卸载时安装器会提示备份",
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.fg2)
+                            .child(knowledge_root)
+                            .into_any_element(),
+                        p,
+                    ))
+                    .child(settings_row(
+                        "上次备份",
+                        "备份到用户选择的位置",
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.fg2)
+                                    .child(last_backup),
+                            )
+                            .child(settings_action_button(
+                                "backup-knowledge",
+                                "备份知识库…",
+                                p,
+                                cx.listener(|this, _, _, cx| {
+                                    this.backup_knowledge_dialog(cx);
+                                }),
+                            ))
+                            .into_any_element(),
+                        p,
+                    ));
+                panel = panel.child(group);
+            }
+            5 => {
+                let mut upgrade_group = settings_group("版本更新", p);
+                let current = crate::upgrade::current_version();
+                let mut version_control = h_flex().items_center().gap(px(8.)).flex_wrap();
+                version_control = version_control.child(settings_action_button(
+                    "check-upgrade",
+                    "检查更新",
+                    p,
+                    cx.listener(|this, _, _, cx| this.check_upgrade_async(cx)),
+                ));
+                upgrade_group = upgrade_group.child(settings_row(
+                    "当前版本",
+                    "更新检查使用 GitHub Release 发布产物",
                     h_flex()
-                        .gap(px(6.))
-                        .pt(px(8.))
-                        .child(settings_action_button(
-                            "check-upgrade",
-                            "检查更新",
+                        .items_center()
+                        .gap(px(10.))
+                        .child(format!("OpenStark {current}"))
+                        .child(version_control)
+                        .into_any_element(),
+                    p,
+                ));
+                if let Some(check) = self.upgrade_check.clone() {
+                    if check.available {
+                        let mut actions = h_flex().gap(px(6.)).flex_wrap();
+                        if !check.url.is_empty() {
+                            let url = check.url.clone();
+                            actions = actions.child(settings_action_button(
+                                "open-release",
+                                "打开发布页",
+                                p,
+                                move |_, _, _| open_external(&url),
+                            ));
+                        }
+                        if !check.download_url.is_empty() {
+                            let url = check.download_url.clone();
+                            actions = actions.child(settings_action_button(
+                                "download-release",
+                                "下载安装包",
+                                p,
+                                move |_, _, _| open_external(&url),
+                            ));
+                        }
+                        let published = check
+                            .published_at
+                            .split('T')
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+                        upgrade_group = upgrade_group.child(settings_row(
+                            format!("发现新版本 {}", check.latest).as_str(),
+                            &if published.is_empty() {
+                                "GitHub Release".to_owned()
+                            } else {
+                                format!("GitHub Release · {published}")
+                            },
+                            actions.into_any_element(),
                             p,
-                            cx.listener(|this, _, _, cx| this.check_upgrade_async(cx)),
-                        )),
-                );
-            cards = cards.child(upgrade_card);
+                        ));
+                        if !check.notes.trim().is_empty() {
+                            let mut notes = div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .p(px(10.))
+                                .rounded(px(10.))
+                                .bg(p.surface2)
+                                .text_size(px(12.))
+                                .text_color(p.fg2);
+                            for line in check.notes.lines() {
+                                notes = notes.child(div().child(line.to_owned()));
+                            }
+                            upgrade_group = upgrade_group.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(p.fg_muted)
+                                            .child("更新说明"),
+                                    )
+                                    .child(notes),
+                            );
+                        }
+                    } else {
+                        upgrade_group = upgrade_group.child(settings_row(
+                            "状态",
+                            &format!("已是最新版本（{current}）"),
+                            div().into_any_element(),
+                            p,
+                        ));
+                    }
+                }
+                panel = panel.child(upgrade_group);
 
-            // 最近项目卡片
-            let mut recent_card = section_card("最近项目", p);
-            if settings_recent_is_empty(&self.session) {
-                recent_card = recent_card.child(div().text_color(p.fg_muted).child("暂无最近项目"));
-            } else {
-                for (index, project) in self.session.recent_projects.clone().into_iter().enumerate()
-                {
-                    let target = PathBuf::from(&project);
+                let mut recent_card = settings_group("最近项目", p);
+                if settings_recent_is_empty(&self.session) {
                     recent_card = recent_card.child(
                         div()
-                            .id(("settings-recent-project", index))
+                            .px(px(12.))
+                            .py(px(12.))
+                            .text_size(px(12.))
+                            .text_color(p.fg_muted)
+                            .child("暂无最近项目"),
+                    );
+                } else {
+                    for (index, project) in
+                        self.session.recent_projects.clone().into_iter().enumerate()
+                    {
+                        let target = PathBuf::from(&project);
+                        let name = target
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| project.clone());
+                        recent_card = recent_card.child(
+                            div()
+                                .id(("settings-recent-project", index))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(p.surface2))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_folder(target.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .min_w(px(0.))
+                                        .child(div().text_size(px(13.)).child(name))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(p.fg_muted)
+                                                .child(project.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .bg(p.surface2)
+                                        .text_size(px(12.))
+                                        .child("打开"),
+                                ),
+                        );
+                    }
+                }
+                panel = panel.child(recent_card);
+            }
+            6 => {
+                let mut group = settings_group("全局快捷键（点击修改，格式如 ctrl-shift-p）", p);
+                for action in crate::settings::ShortcutAction::ALL {
+                    let value = settings.shortcuts.get(action).to_owned();
+                    group = group.child(
+                        div()
+                            .id(SharedString::from(format!("shortcut-{}", action.label())))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .py(px(4.))
+                            .justify_between()
+                            .px(px(12.))
+                            .py(px(8.))
                             .cursor_pointer()
-                            .text_size(px(12.))
                             .hover(move |style| style.bg(p.surface2))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_folder(target.clone(), cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let current = this.settings.shortcuts.get(action).to_owned();
+                                this.prompt_state = Some(InputPrompt {
+                                    title: "修改快捷键",
+                                    action: PromptAction::Shortcut(action),
+                                });
+                                let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
+                                this.prompt_input.update(cx, |state, cx| {
+                                    state.set_placeholder(placeholder, window, cx);
+                                    state.set_value(current, window, cx);
+                                    state.focus(window, cx);
+                                });
+                                cx.notify();
                             }))
-                            .child(Icon::new(IconName::Folder).with_size(px(13.)))
-                            .child(project.clone()),
+                            .child(div().text_size(px(13.)).child(action.label()))
+                            .child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(p.surface2)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(12.))
+                                    .child(value),
+                            ),
                     );
                 }
+                panel = panel.child(group);
             }
-            cards = cards.child(recent_card);
+            _ => {}
         }
 
-        if category == 6 {
-            // 快捷键卡片：点击后输入新的按键串
-            let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
-            for action in crate::settings::ShortcutAction::ALL {
-                let value = settings.shortcuts.get(action).to_owned();
-                shortcut_card = shortcut_card.child(
-                    div()
-                        .id(SharedString::from(format!("shortcut-{}", action.label())))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .py(px(5.))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .hover(move |style| style.bg(p.surface2))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let current = this.settings.shortcuts.get(action).to_owned();
-                            this.prompt_state = Some(InputPrompt {
-                                title: "修改快捷键",
-                                action: PromptAction::Shortcut(action),
-                            });
-                            let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
-                            this.prompt_input.update(cx, |state, cx| {
-                                state.set_placeholder(placeholder, window, cx);
-                                state.set_value(current, window, cx);
-                                state.focus(window, cx);
-                            });
-                            cx.notify();
-                        }))
-                        .child(action.label())
-                        .child(div().text_color(p.accent_text).child(value)),
-                );
-            }
-            cards = cards.child(shortcut_card);
-        }
+        body = body.child(panel);
 
-        page.child(h_flex().items_start().gap(px(20.)).child(nav).child(cards))
+        h_flex()
+            .size_full()
+            .items_start()
+            .bg(p.bg)
+            .text_color(p.fg)
+            .child(nav)
+            .child(body)
     }
 
     fn render_git_commit(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7504,13 +7975,8 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(52.))
-                    .rounded(px(14.))
-                    .bg(p.tint)
-                    .text_color(p.accent_text)
-                    .text_size(px(26.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("V"),
+                    .size(px(64.))
+                    .child(gpui::img(app_icon_image(self.dark)).size(px(64.))),
             )
             .child(
                 div()
@@ -8133,33 +8599,84 @@ fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
         .child(Icon::new(icon).with_size(px(14.)))
 }
 
-fn section_card(title: &'static str, p: Palette) -> gpui::Div {
+fn settings_group(title: &str, p: Palette) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .p(px(16.))
         .rounded(px(16.))
         .bg(p.surface)
         .border_1()
         .border_color(p.border)
-        .text_size(px(13.))
+        .overflow_hidden()
         .child(
             div()
-                .pb(px(4.))
-                .text_color(p.fg_muted)
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(p.border)
                 .text_size(px(12.))
-                .child(title),
+                .text_color(p.fg_muted)
+                .child(title.to_owned()),
         )
 }
 
-fn setting_row(label: &'static str, value: String, p: Palette) -> gpui::Div {
+fn settings_row(label: &str, desc: &str, control: gpui::AnyElement, p: Palette) -> gpui::Div {
     h_flex()
-        .justify_between()
         .items_center()
-        .py(px(6.))
+        .gap(px(16.))
+        .px(px(12.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .w(px(210.))
+                .flex_shrink_0()
+                .child(div().text_size(px(13.)).child(label.to_owned()))
+                .when(!desc.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.fg_muted)
+                            .child(desc.to_owned()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .child(control),
+        )
+}
+
+fn settings_icon_button(
+    id: &'static str,
+    label: &'static str,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(8.))
+        .bg(p.surface2)
+        .border_1()
+        .border_color(p.border)
+        .text_color(p.fg2)
+        .text_size(px(12.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+        .on_click(on_click)
         .child(label)
-        .child(div().text_color(p.fg_muted).child(value))
 }
 
 fn settings_action_button(
@@ -8171,11 +8688,14 @@ fn settings_action_button(
     div()
         .id(id)
         .px(px(10.))
-        .py(px(4.))
-        .rounded(px(6.))
+        .py(px(5.))
+        .rounded(px(8.))
         .bg(p.surface2)
+        .border_1()
+        .border_color(p.border)
         .text_size(px(12.))
         .cursor_pointer()
+        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
         .on_click(on_click)
         .child(label)
 }
@@ -8673,11 +9193,15 @@ impl AppShell {
             .unwrap_or(0);
         if cached.is_fresh(now, 24 * 3600) {
             if !cached.latest_version.is_empty() {
-                self.upgrade_check = Some(upgrade::evaluate(
+                self.upgrade_check = Some(upgrade::evaluate_release(
                     upgrade::current_version(),
-                    &cached.latest_version,
-                    &cached.url,
-                    &cached.notes,
+                    &upgrade::ReleaseInfo {
+                        tag: cached.latest_version.clone(),
+                        url: cached.url.clone(),
+                        notes: cached.notes.clone(),
+                        asset_url: cached.download_url.clone(),
+                        published_at: cached.published_at.clone(),
+                    },
                 ));
             }
             return;
@@ -8686,11 +9210,16 @@ impl AppShell {
         let data_dir_bg = data_dir.clone();
         let task = cx.background_executor().spawn(async move {
             let fetcher = |url: &str| {
-                upgrade::fetch_latest_release(url).map(|(tag, url, notes)| {
+                upgrade::fetch_latest_release(url).map(|release| {
                     serde_json::json!({
-                        "tag_name": tag,
-                        "html_url": url,
-                        "body": notes,
+                        "tag_name": release.tag,
+                        "html_url": release.url,
+                        "body": release.notes,
+                        "published_at": release.published_at,
+                        "assets": [{
+                            "name": "OpenStark-x64.msi",
+                            "browser_download_url": release.asset_url,
+                        }],
                     })
                     .to_string()
                 })
@@ -8722,11 +9251,16 @@ impl AppShell {
         let data_dir_bg = data_dir.clone();
         let task = cx.background_executor().spawn(async move {
             let fetcher = |url: &str| {
-                upgrade::fetch_latest_release(url).map(|(tag, url, notes)| {
+                upgrade::fetch_latest_release(url).map(|release| {
                     serde_json::json!({
-                        "tag_name": tag,
-                        "html_url": url,
-                        "body": notes,
+                        "tag_name": release.tag,
+                        "html_url": release.url,
+                        "body": release.notes,
+                        "published_at": release.published_at,
+                        "assets": [{
+                            "name": "OpenStark-x64.msi",
+                            "browser_download_url": release.asset_url,
+                        }],
                     })
                     .to_string()
                 })
@@ -10555,6 +11089,9 @@ impl Render for AppShell {
         if self.menu_open {
             root = root.child(self.render_menu_popover(p, cx));
         }
+        if self.notifications_open {
+            root = root.child(self.render_notifications_popover(p, cx));
+        }
         if self.overlay != OverlayMode::None {
             root = root.child(self.render_overlay(p, cx));
         }
@@ -10738,31 +11275,115 @@ impl Render for AppShell {
             root = root.child(prompt_el);
         }
 
-        if let Some(toast) = self.toast.clone() {
+        if let Some(toast) = self.toast.as_ref() {
+            let message = toast.message.clone();
             let toast_el = div()
                 .id("toast")
                 .absolute()
-                .bottom(px(40.))
-                .left(px(50.))
+                .top(px(TABBAR_HEIGHT + 8.))
+                .right(px(20.))
                 .flex()
                 .items_center()
-                .px(px(14.))
+                .gap(px(8.))
+                .px(px(12.))
                 .py(px(8.))
-                .rounded(px(10.))
-                .bg(p.surface)
+                .rounded(px(12.))
+                .bg(p.surface3)
                 .border_1()
                 .border_color(p.border)
                 .text_color(p.fg)
                 .text_size(px(12.))
                 .occlude()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toast = None;
-                    cx.notify();
-                }))
-                .child(toast);
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.toast = None;
+                        cx.notify();
+                    }),
+                )
+                .child(message)
+                .child(
+                    div()
+                        .id("toast-close")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_color(p.fg_muted)
+                        .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toast = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(Icon::new(IconName::X).with_size(px(11.))),
+                );
             root = root.child(toast_el);
         }
         root
+    }
+}
+
+/// 右上角浮动通知状态。
+struct ToastState {
+    /// 通知文本。
+    message: String,
+    /// 自动关闭时间点。
+    expires_at: std::time::Instant,
+}
+
+/// 通知历史条目。
+struct NotificationEntry {
+    /// 唯一编号。
+    id: u64,
+    /// 通知文本。
+    text: String,
+    /// 本地时间（HH:MM）。
+    time: String,
+}
+
+/// 当前本地时间（HH:MM）。
+fn local_time_hm() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        format!("{:02}:{:02}", time.wHour, time.wMinute)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "00:00".to_owned()
+    }
+}
+
+/// 用系统默认程序打开外部链接。
+fn open_external(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::PCWSTR;
+        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: 两个 UTF-16 字符串在调用期间有效。
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op.as_ptr()),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
     }
 }
 

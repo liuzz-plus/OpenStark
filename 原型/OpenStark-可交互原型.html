@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-zcode-design data-theme="dark" data-surface="operate">
+<html lang="zh-CN" data-zcode-design data-theme="light" data-surface="operate">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,6 +39,7 @@
   --diff-add-bg: #daf5e1; --diff-del-bg: #ffe4e2; --find-bg: #ffeb99;
   --syn-keyword: #ad3da4; --syn-string: #c41a16; --syn-number: #0b4f9e; --syn-type: #0b6a8a;
   --syn-func: #2b5fb0; --syn-prop: #8944ab; --syn-tag: #a34a00; --syn-punct: #3c3c43;
+  --light-shadow-win-color: rgba(0,0,0,0.18); --light-shadow-float-color: rgba(0,0,0,0.22); --light-overlay-bg: rgba(0,0,0,0.25);
   --shadow-win-color: var(--light-shadow-win-color); --shadow-float-color: var(--light-shadow-float-color);
   --shadow-win: 0 24px 64px var(--shadow-win-color);
   --shadow-float: 0 24px 64px var(--shadow-float-color);
@@ -97,22 +98,25 @@ input, textarea { font: inherit; color: inherit; }
 /* 主体：应用工具栏（合并应用图标）+ 可收起列表栏 + 主区 */
 .win-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .activity {
-  width: 60px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-3) 0; background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
+  width: 52px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-4) 0 var(--sp-3); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
   border-right: 1px solid var(--border); z-index: 1;
 }
 .act-spacer { flex: 1; }
 .act-sep { width: 16px; height: 1px; background: var(--border-strong); margin: var(--sp-1) 0; flex: none; }
 .act-btn {
-  width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2);
+  width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2);
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); position: relative; flex: none;
 }
 .act-btn:hover { background: var(--surface-2); color: var(--fg); }
 .act-btn:active { transform: scale(0.94); }
 .act-btn[aria-current="true"] { color: var(--accent-text); background: var(--tint-bg); }
-.act-logo { color: var(--accent-text); background: var(--tint-bg); }
-.act-logo:hover { color: var(--accent-text); background: var(--tint-bg); opacity: 0.85; }
-.act-btn .dot { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--r-md); background: var(--danger); color: var(--bg); font-size: 12px; line-height: 16px; text-align: center; font-weight: 700; }
+.act-logo, .focus-exit { background: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij4NCiAgPGRlZnM+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmZmZmIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAuNDUiIHN0b3AtY29sb3I9IiNlZWY0ZmIiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2Q3ZTNmMCIvPg0KICAgIDwvbGluZWFyR3JhZGllbnQ+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzaGVlbiIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuOSIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjQ1IiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuMTUiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwIi8+DQogICAgPC9saW5lYXJHcmFkaWVudD4NCiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InJpbSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuOTUiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC41IiBzdG9wLWNvbG9yPSIjOWZiM2NjIiBzdG9wLW9wYWNpdHk9IjAuMzUiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzhmYTVjMCIgc3RvcC1vcGFjaXR5PSIwLjU1Ii8+DQogICAgPC9saW5lYXJHcmFkaWVudD4NCiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImN5YW4iIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzRmYzNmZiIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjUiIHN0b3AtY29sb3I9IiMwYTg0ZmYiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzAwNTZjOCIvPg0KICAgIDwvbGluZWFyR3JhZGllbnQ+DQogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJoYWxvIiBjeD0iNTAlIiBjeT0iNTAlIiByPSI1MCUiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMzViOGZmIiBzdG9wLW9wYWNpdHk9IjAuMzUiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC41NSIgc3RvcC1jb2xvcj0iIzBhODRmZiIgc3RvcC1vcGFjaXR5PSIwLjEyIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwYTg0ZmYiIHN0b3Atb3BhY2l0eT0iMCIvPg0KICAgIDwvcmFkaWFsR3JhZGllbnQ+DQogICAgPGZpbHRlciBpZD0iYmxvb20iIHg9Ii04MCUiIHk9Ii04MCUiIHdpZHRoPSIyNjAlIiBoZWlnaHQ9IjI2MCUiPg0KICAgICAgPGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iOCIgcmVzdWx0PSJiIi8+DQogICAgICA8ZmVNZXJnZT48ZmVNZXJnZU5vZGUgaW49ImIiLz48ZmVNZXJnZU5vZGUgaW49IlNvdXJjZUdyYXBoaWMiLz48L2ZlTWVyZ2U+DQogICAgPC9maWx0ZXI+DQogICAgPGNsaXBQYXRoIGlkPSJjbGlwIj48cmVjdCB4PSI2IiB5PSI2IiB3aWR0aD0iMjQ0IiBoZWlnaHQ9IjI0NCIgcng9IjU4Ii8+PC9jbGlwUGF0aD4NCiAgPC9kZWZzPg0KICA8ZyBjbGlwLXBhdGg9InVybCgjY2xpcCkiPg0KICAgIDxyZWN0IHg9IjYiIHk9IjYiIHdpZHRoPSIyNDQiIGhlaWdodD0iMjQ0IiBmaWxsPSJ1cmwoI2JnKSIvPg0KICAgIDxyZWN0IHg9IjYiIHk9IjYiIHdpZHRoPSIyNDQiIGhlaWdodD0iMTMyIiBmaWxsPSJ1cmwoI3NoZWVuKSIvPg0KICA8L2c+DQogIDxyZWN0IHg9IjYiIHk9IjYiIHdpZHRoPSIyNDQiIGhlaWdodD0iMjQ0IiByeD0iNTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNyaW0pIiBzdHJva2Utd2lkdGg9IjIuNSIvPg0KICA8Y2lyY2xlIGN4PSIxMjgiIGN5PSIxMjgiIHI9IjkwIiBmaWxsPSJub25lIiBzdHJva2U9IiM5ZmIzY2MiIHN0cm9rZS13aWR0aD0iMiIgb3BhY2l0eT0iMC43Ii8+DQogIDxjaXJjbGUgY3g9IjEyOCIgY3k9IjEyOCIgcj0iNzQiIGZpbGw9InVybCgjaGFsbykiIG9wYWNpdHk9IjAuOSIvPg0KICA8ZyBmaWx0ZXI9InVybCgjYmxvb20pIj4NCiAgICA8cGF0aCBkPSJNMTI4IDIyYzYgNjIgMzAgODggMTA2IDEwNi03NiAxOC0xMDAgNDQtMTA2IDEwNi02LTYyLTMwLTg4LTEwNi0xMDYgNzYtMTggMTAwLTQ0IDEwNi0xMDZ6IiBmaWxsPSJ1cmwoI2N5YW4pIi8+DQogIDwvZz4NCiAgPHBhdGggZD0iTTEyOCAyMmM2IDYyIDMwIDg4IDEwNiAxMDYtNzYgMTgtMTAwIDQ0LTEwNiAxMDZ6IiBmaWxsPSIjMGE2M2Q2IiBvcGFjaXR5PSIwLjM1Ii8+DQogIDxwYXRoIGQ9Ik0xMjggNjJjNCAzNCAxOCA0OSA2MCA2Ni00MiAxNy01NiAzMi02MCA2Ni00LTM0LTE4LTQ5LTYwLTY2IDQyLTE3IDU2LTMyIDYwLTY2eiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iMC45MiIvPg0KICA8Y2lyY2xlIGN4PSIxMjgiIGN5PSIxMjgiIHI9IjkiIGZpbGw9IiNmZmZmZmYiLz4NCjwvc3ZnPg0K") center / 100% 100% no-repeat; }
+[data-theme="dark"] .act-logo, [data-theme="dark"] .focus-exit { background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij4NCiAgPGRlZnM+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMjYzMDNjIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAuNDUiIHN0b3AtY29sb3I9IiMxMTE2MWMiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzA0MDYwYSIvPg0KICAgIDwvbGluZWFyR3JhZGllbnQ+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzaGVlbiIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuMTgiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC40MiIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjAyIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iMCIvPg0KICAgIDwvbGluZWFyR3JhZGllbnQ+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJyaW0iIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjM0Ii8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAuNSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjA2Ii8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZmZmZmYiIHN0b3Atb3BhY2l0eT0iMC4xNCIvPg0KICAgIDwvbGluZWFyR3JhZGllbnQ+DQogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzdGVlbCIgeDE9IjAuMSIgeTE9IjAiIHgyPSIwLjkiIHkyPSIxIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2Y3ZmFmZCIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjMiIHN0b3AtY29sb3I9IiNhN2I2YzkiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC42MiIgc3RvcC1jb2xvcj0iIzRiNTg2OSIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjOGQ5ZGIyIi8+DQogICAgPC9saW5lYXJHcmFkaWVudD4NCiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InN0ZWVsRGltIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM3ZThkYTEiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC41IiBzdG9wLWNvbG9yPSIjM2E0NTUzIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM2Njc1OGEiLz4NCiAgICA8L2xpbmVhckdyYWRpZW50Pg0KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iY3lhbiIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmZmZmIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAuNCIgc3RvcC1jb2xvcj0iI2E4ZWNmZiIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMGE4NGZmIi8+DQogICAgPC9saW5lYXJHcmFkaWVudD4NCiAgICA8cmFkaWFsR3JhZGllbnQgaWQ9Im9yYiIgY3g9IjUwJSIgY3k9IjQyJSIgcj0iNTglIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjMiIHN0b3AtY29sb3I9IiNlM2ZiZmYiLz4NCiAgICAgIDxzdG9wIG9mZnNldD0iMC42MiIgc3RvcC1jb2xvcj0iIzVjY2JmZiIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjg2IiBzdG9wLWNvbG9yPSIjMGE3Y2YwIi8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwNjQ4YTgiLz4NCiAgICA8L3JhZGlhbEdyYWRpZW50Pg0KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0iaGFsbyIgY3g9IjUwJSIgY3k9IjUwJSIgcj0iNTAlIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzRmYzNmZiIgc3RvcC1vcGFjaXR5PSIwLjU1Ii8+DQogICAgICA8c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiMwYTg0ZmYiIHN0b3Atb3BhY2l0eT0iMC4xOCIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMGE4NGZmIiBzdG9wLW9wYWNpdHk9IjAiLz4NCiAgICA8L3JhZGlhbEdyYWRpZW50Pg0KICAgIDxmaWx0ZXIgaWQ9ImJsb29tIiB4PSItODAlIiB5PSItODAlIiB3aWR0aD0iMjYwJSIgaGVpZ2h0PSIyNjAlIj4NCiAgICAgIDxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjEwIiByZXN1bHQ9ImIiLz4NCiAgICAgIDxmZU1lcmdlPjxmZU1lcmdlTm9kZSBpbj0iYiIvPjxmZU1lcmdlTm9kZSBpbj0iU291cmNlR3JhcGhpYyIvPjwvZmVNZXJnZT4NCiAgICA8L2ZpbHRlcj4NCiAgICA8ZmlsdGVyIGlkPSJnbG93IiB4PSItODAlIiB5PSItODAlIiB3aWR0aD0iMjYwJSIgaGVpZ2h0PSIyNjAlIj4NCiAgICAgIDxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjUiIHJlc3VsdD0iYiIvPg0KICAgICAgPGZlTWVyZ2U+PGZlTWVyZ2VOb2RlIGluPSJiIi8+PGZlTWVyZ2VOb2RlIGluPSJTb3VyY2VHcmFwaGljIi8+PC9mZU1lcmdlPg0KICAgIDwvZmlsdGVyPg0KICAgIDxmaWx0ZXIgaWQ9InNvZnQiIHg9Ii04MCUiIHk9Ii04MCUiIHdpZHRoPSIyNjAlIiBoZWlnaHQ9IjI2MCUiPg0KICAgICAgPGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMi4yIiByZXN1bHQ9ImIiLz4NCiAgICAgIDxmZU1lcmdlPjxmZU1lcmdlTm9kZSBpbj0iYiIvPjxmZU1lcmdlTm9kZSBpbj0iU291cmNlR3JhcGhpYyIvPjwvZmVNZXJnZT4NCiAgICA8L2ZpbHRlcj4NCiAgICA8Y2xpcFBhdGggaWQ9ImNsaXAiPjxyZWN0IHg9IjYiIHk9IjYiIHdpZHRoPSIyNDQiIGhlaWdodD0iMjQ0IiByeD0iNTgiLz48L2NsaXBQYXRoPg0KICA8L2RlZnM+DQogIDxnIGNsaXAtcGF0aD0idXJsKCNjbGlwKSI+DQogICAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjI0NCIgaGVpZ2h0PSIyNDQiIGZpbGw9InVybCgjYmcpIi8+DQogICAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjI0NCIgaGVpZ2h0PSIxMzIiIGZpbGw9InVybCgjc2hlZW4pIi8+DQogIDwvZz4NCiAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjI0NCIgaGVpZ2h0PSIyNDQiIHJ4PSI1OCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ1cmwoI3JpbSkiIHN0cm9rZS13aWR0aD0iMi41Ii8+DQogIDxjaXJjbGUgY3g9IjEyOCIgY3k9IjEyOCIgcj0iOTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJjMzc0NSIgc3Ryb2tlLXdpZHRoPSIyIi8+DQogIDxjaXJjbGUgY3g9IjEyOCIgY3k9IjEyOCIgcj0iNzQiIGZpbGw9InVybCgjaGFsbykiIG9wYWNpdHk9IjAuNSIvPg0KICA8ZyBmaWx0ZXI9InVybCgjYmxvb20pIj4NCiAgICA8cGF0aCBkPSJNMTI4IDIyYzYgNjIgMzAgODggMTA2IDEwNi03NiAxOC0xMDAgNDQtMTA2IDEwNi02LTYyLTMwLTg4LTEwNi0xMDYgNzYtMTggMTAwLTQ0IDEwNi0xMDZ6IiBmaWxsPSJ1cmwoI2N5YW4pIi8+DQogIDwvZz4NCiAgPHBhdGggZD0iTTEyOCAyMmM2IDYyIDMwIDg4IDEwNiAxMDYtNzYgMTgtMTAwIDQ0LTEwNiAxMDZ6IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjI4Ii8+DQogIDxwYXRoIGQ9Ik0xMjggNjJjNCAzNCAxOCA0OSA2MCA2Ni00MiAxNy01NiAzMi02MCA2Ni00LTM0LTE4LTQ5LTYwLTY2IDQyLTE3IDU2LTMyIDYwLTY2eiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iMC45NyIvPg0KICA8Y2lyY2xlIGN4PSIxMjgiIGN5PSIxMjgiIHI9IjkiIGZpbGw9IiNmZmZmZmYiLz4NCjwvc3ZnPg0K"); }
+.act-logo { color: transparent; }
+.act-logo svg, .focus-exit svg { display: none; }
+.act-logo:hover, .focus-exit:hover { opacity: 0.85; }
+.act-btn .dot { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--r-md); background: var(--danger); color: var(--bg); font-size: 12px; line-height: 16px; text-align: center; font-weight: 700; }
 .sidebar-wrap { width: 248px; flex: none; overflow: hidden; }
 .win[data-side-panel="terminal"] .sidebar-wrap { width: 440px; }
 .win[data-side="collapsed"] .sidebar-wrap { width: 0; }
@@ -194,19 +198,18 @@ input, textarea { font: inherit; color: inherit; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--bg); position: relative; }
 .tabbar { display: flex; align-items: center; gap: var(--sp-3); height: 44px; padding: 0 var(--sp-7); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur)); border-bottom: 1px solid var(--border); flex: none; position: relative; z-index: 2; }
 .tab-left { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
-.tab-center { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); }
+.tab-center { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: var(--sp-2); }
 .tab-right { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
 .tab-scroll { display: flex; align-items: center; gap: var(--sp-1); overflow-x: auto; scrollbar-width: none; max-width: 100%; min-width: 0; padding: var(--sp-1); background: var(--surface-2); border-radius: var(--r-md); }
-.focus-exit { width: 34px; height: 34px; display: none; place-items: center; border-radius: var(--r-md); color: var(--accent-text); background: var(--tint-bg); flex: none; transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.focus-exit { width: 32px; height: 32px; display: none; place-items: center; border-radius: var(--r-md); color: var(--accent-text); background: var(--tint-bg); flex: none; transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
 .focus-exit:hover { background: var(--tint-bg); opacity: 0.85; }
 .focus-exit:active { transform: scale(0.94); }
 .win[data-focus="on"] .focus-exit { display: grid; }
-.win[data-focus="on"] .tabbar { padding-left: var(--sp-4); }
+.win[data-focus="on"] .tabbar { padding-left: 10px; }
 .win[data-focus="on"] .tab-left .proto { display: none; }
-.win[data-focus="on"] .tab-center { justify-content: flex-start; }
 .tab-scroll::-webkit-scrollbar { display: none; }
 .tab {
-  display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); height: 28px;
+  display: flex; align-items: center; gap: 6px; padding: 0 4px 0 10px; height: 28px;
   color: var(--fg-2); white-space: nowrap; position: relative; flex: none; max-width: 190px;
   border-radius: var(--r-md); transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
   font-size: 12px;
@@ -217,9 +220,9 @@ input, textarea { font: inherit; color: inherit; }
 .tab .tab-label { overflow: hidden; text-overflow: ellipsis; }
 .tab .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-2); flex: none; display: none; }
 .tab[data-dirty] .tab-dot { display: block; }
-.tab[data-dirty] .tab-x { display: none; }
-.tab .tab-x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
-.tab:hover .tab-x, .tab[aria-selected="true"] .tab-x { visibility: visible; }
+.tab[data-dirty]:hover .tab-dot { display: none; }
+.tab .tab-x { width: 20px; height: 20px; margin-left: 2px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
+.tab:hover .tab-x { visibility: visible; }
 .tab .tab-x:hover { background: var(--surface-2); color: var(--fg); }
 .tabbar .tab-new { width: 30px; height: 30px; display: grid; place-items: center; color: var(--fg-muted); border-radius: var(--r-md); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
 .tabbar .tab-new:hover { color: var(--fg); background: var(--surface-2); }
@@ -318,14 +321,34 @@ input, textarea { font: inherit; color: inherit; }
 .palette-empty strong { display: block; color: var(--fg); font-weight: 600; margin-bottom: var(--sp-2); }
 
 /* 菜单弹出（原顶部菜单移入左下角设置入口） */
-.menu-pop { position: absolute; left: calc(60px + var(--sp-2)); bottom: 38px; width: 224px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2); box-shadow: var(--shadow-float); z-index: 20; }
+.menu-pop { position: absolute; left: calc(52px + var(--sp-2)); bottom: 38px; width: 224px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2); box-shadow: var(--shadow-float); z-index: 20; }
 .menu-pop button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; min-height: 32px; transition: background-color var(--t-fast) var(--ease); }
 .menu-pop button:hover { background: var(--tint-bg); color: var(--fg); }
 .menu-pop .menu-sep { height: 1px; background: var(--border); margin: var(--sp-2) var(--sp-1); }
 .menu-pop .menu-key { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
 
-/* 轻提示 */
-.toast { position: absolute; left: 50%; bottom: 42px; transform: translateX(-50%); background: var(--surface-3); color: var(--fg); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2) var(--sp-5); font-size: 12px; box-shadow: var(--shadow-float); z-index: 25; max-width: calc(100% - 48px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 通知历史弹层 */
+.notif-pop { position: absolute; left: calc(52px + var(--sp-2)); bottom: 44px; width: 320px; max-width: calc(100% - 72px); max-height: 380px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); box-shadow: var(--shadow-float); z-index: 22; overflow: hidden; }
+.notif-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); }
+.notif-title { font-size: 13px; font-weight: 600; }
+.notif-clear { color: var(--accent-text); font-size: 12px; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); }
+.notif-clear:hover { background: var(--tint-bg); }
+.notif-list { list-style: none; margin: 0; padding: var(--sp-2); overflow: auto; display: flex; flex-direction: column; gap: var(--sp-1); }
+.notif-item { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); font-size: 12px; }
+.notif-item:hover { background: var(--surface-2); }
+.notif-item .n-body { flex: 1; min-width: 0; }
+.notif-item .n-text { color: var(--fg); word-break: break-word; }
+.notif-item .n-time { color: var(--fg-muted); font-size: 12px; margin-top: var(--sp-1); }
+.notif-item .n-del { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
+.notif-item:hover .n-del { visibility: visible; }
+.notif-item .n-del:hover { background: var(--surface-3); color: var(--fg); }
+.notif-empty { padding: var(--sp-7) var(--sp-5); text-align: center; color: var(--fg-muted); font-size: 12px; }
+
+/* 轻提示：右上角浮动通知，支持手动关闭与自动关闭 */
+.toast { position: absolute; top: 52px; right: var(--sp-5); display: flex; align-items: center; gap: var(--sp-3); background: var(--surface-3); color: var(--fg); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-5); font-size: 12px; box-shadow: var(--shadow-float); z-index: 25; max-width: min(420px, calc(100% - 48px)); }
+.toast #toast-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast .toast-x { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; }
+.toast .toast-x:hover { background: var(--surface-2); color: var(--fg); }
 
 /* 对话框 */
 .dialog { width: min(560px, calc(100% - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-float); }
@@ -512,15 +535,20 @@ input, textarea { font: inherit; color: inherit; }
 .image-doc .img-meta { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
 .zoom-row { display: flex; align-items: center; gap: var(--sp-2); }
 
-/* 设置页 */
+/* 设置页：IDEA 风格左侧分类 + 右侧独立设置分组 */
 .settings-wrap { display: grid; grid-template-columns: 200px 1fr; flex: 1; min-height: 0; background: var(--bg); }
-.settings-nav { border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); background: var(--surface); display: flex; flex-direction: column; gap: var(--sp-1); }
-.settings-nav button { display: block; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); min-height: 32px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.settings-nav { border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur)); display: flex; flex-direction: column; gap: var(--sp-1); }
+.settings-nav .nav-head { padding: var(--sp-2) var(--sp-3) var(--sp-3); color: var(--fg-muted); font-size: 12px; letter-spacing: 0.02em; }
+.settings-nav button { display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); min-height: 34px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.settings-nav button svg { width: 16px; height: 16px; flex: none; }
 .settings-nav button:hover { background: var(--surface-2); color: var(--fg); }
-.settings-nav button[aria-current="true"] { background: var(--tint-bg); color: var(--fg); }
-.settings-body { overflow: auto; padding: var(--sp-5) var(--sp-7); }
-.settings-body h2 { margin: var(--sp-2) 0 var(--sp-4); font-size: 20px; letter-spacing: -0.01em; }
-.set-group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); overflow: hidden; margin-bottom: var(--sp-6); }
+.settings-nav button[aria-current="true"] { background: var(--tint-bg); color: var(--accent-text); }
+.settings-body { overflow: auto; padding: var(--sp-6) var(--sp-8); }
+.settings-body h2 { margin: 0 0 var(--sp-2); font-size: 20px; letter-spacing: -0.01em; }
+.settings-body .set-lead { margin: 0 0 var(--sp-5); color: var(--fg-muted); font-size: 12px; }
+.set-panel { max-width: 760px; }
+.set-group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); overflow: hidden; margin-bottom: var(--sp-5); }
+.set-group-title { padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); color: var(--fg-muted); font-size: 12px; letter-spacing: 0.02em; }
 .set-row { display: grid; grid-template-columns: 220px 1fr; gap: var(--sp-5); padding: var(--sp-4); border-bottom: 1px solid var(--border); align-items: center; }
 .set-row:last-child { border-bottom: 0; }
 .set-row label { color: var(--fg); font-size: 13px; }
@@ -528,6 +556,30 @@ input, textarea { font: inherit; color: inherit; }
 .set-row select, .set-row input[type="text"] { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: 13px; width: 100%; max-width: 380px; }
 .set-row select:focus, .set-row input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .set-row .switch { justify-self: start; }
+.set-control { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.set-stepper { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.set-stepper button { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--fg-2); }
+.set-stepper button:hover { background: var(--surface-3); color: var(--fg); }
+.set-stepper .val { min-width: 44px; text-align: center; font-family: var(--font-mono); font-size: 13px; }
+.seg-mini { display: inline-flex; padding: var(--sp-1); gap: var(--sp-1); border-radius: var(--r-md); background: var(--surface-2); }
+.seg-mini button { padding: var(--sp-1) var(--sp-3); border-radius: 6px; color: var(--fg-2); font-size: 12px; min-height: 26px; }
+.seg-mini button[aria-pressed="true"] { background: var(--surface-3); color: var(--fg); box-shadow: var(--shadow-seg); }
+.set-status { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--fg-muted); font-size: 12px; }
+.set-status .s-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-muted); flex: none; }
+.set-status[data-state="on"] .s-dot { background: var(--success); }
+.set-notes { margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--surface-2); border-radius: var(--r-lg); color: var(--fg-2); font-size: 12px; line-height: 1.7; white-space: pre-line; }
+.set-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+
+/* 安装向导（演示） */
+.installer-dialog { width: min(620px, calc(100% - 32px)); }
+.folder-browser { border: 1px solid var(--border-strong); border-radius: var(--r-lg); overflow: hidden; background: var(--surface-2); }
+.folder-browser .fb-path { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); color: var(--fg-muted); font-family: var(--font-mono); font-size: 12px; }
+.folder-browser .fb-item { display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); color: var(--fg-2); font-size: 13px; min-height: 34px; }
+.folder-browser .fb-item:hover { background: var(--surface-3); color: var(--fg); }
+.folder-browser .fb-item[aria-selected="true"] { background: var(--tint-bg); color: var(--accent-text); }
+.folder-browser .fb-item svg { width: 16px; height: 16px; flex: none; }
+.install-opts { display: flex; flex-direction: column; gap: var(--sp-3); }
+.install-opts .opt-row { display: flex; align-items: center; gap: var(--sp-3); font-size: 13px; color: var(--fg-2); }
 
 /* 提示条 */
 .banner { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--border-strong); margin: var(--sp-4) var(--sp-5); font-size: 12px; color: var(--fg-2); }
@@ -558,8 +610,13 @@ input, textarea { font: inherit; color: inherit; }
   .statusbar { gap: var(--sp-2); padding: 0 var(--sp-5); }
   .proto-pop { position: fixed; left: 12px; right: 12px; top: 52px; width: auto; max-width: none; }
   .tabbar { gap: var(--sp-2); padding: 0 var(--sp-5); }
-  .tab-center { justify-content: flex-start; }
-  .tab-scroll { flex: 1; min-width: 0; }
+  .tab-left { min-width: 0; overflow: hidden; flex: 0 1 auto; }
+  .tab-left .proto { display: none; }
+  .tab-center { min-width: 0; overflow: hidden; }
+  .tab-scroll { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .tab-new { display: none; }
+  .tab-right .win-actions { display: none; }
+  .win[data-focus="on"] .tabbar { padding-left: 10px; }
   .proto-fab { padding: 0 var(--sp-2); }
   .proto-fab span { display: none; }
   .menu-pop { left: 12px; right: 12px; width: auto; }
@@ -601,6 +658,8 @@ input, textarea { font: inherit; color: inherit; }
   <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12V4.5H11l8 8-6.5 6.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7.5" cy="8.5" r="1.2" fill="currentColor"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8.5a6 6 0 10-12 0c0 6-2.5 7-2.5 7h17S18 14.5 18 8.5zM10 19a2 2 0 004 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
 </svg>
 <main class="stage">
   <div class="win" role="application" aria-label="OpenStark 编辑器" data-side="open" data-focus="off">
@@ -630,6 +689,10 @@ input, textarea { font: inherit; color: inherit; }
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M7.5 9.5l3 2.5-3 2.5"/><path d="M13 14.5h3.5"/></svg>
         </button>
         <span class="act-spacer"></span>
+        <button class="act-btn" id="open-notifications" aria-label="通知" aria-haspopup="dialog" aria-expanded="false" title="通知" aria-controls="notif-pop">
+          <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+          <span class="dot" id="notif-badge" hidden>3</span>
+        </button>
         <button class="act-btn" id="open-palette" aria-label="命令面板" title="命令面板 (Ctrl+Shift+P)">
           <svg class="icon" aria-hidden="true"><use href="#i-command"/></svg>
         </button>
@@ -880,11 +943,12 @@ input, textarea { font: inherit; color: inherit; }
               <button class="chip" data-screen="settings" aria-pressed="false">设置</button>
               <button class="chip" data-screen="terminal" aria-pressed="false">终端</button>
               <button class="chip" data-screen="focus" aria-pressed="false">专注模式</button>
+              <button class="chip" data-screen="installer" aria-pressed="false">安装向导</button>
             </div>
             <div class="proto-group" role="group" aria-label="主题切换">
               <span class="proto-label">主题</span>
-              <button class="chip" id="theme-dark" aria-pressed="true">暗色</button>
-              <button class="chip" id="theme-light" aria-pressed="false">亮色</button>
+              <button class="chip" id="theme-dark" aria-pressed="false">暗色</button>
+              <button class="chip" id="theme-light" aria-pressed="true">亮色</button>
             </div>
           </div>
           <button class="proto-fab" id="proto-toggle" aria-expanded="false" aria-controls="proto-pop" aria-label="原型控制" title="原型控制">
@@ -1202,35 +1266,157 @@ input, textarea { font: inherit; color: inherit; }
           <div class="view" data-view="settings">
             <div class="settings-wrap">
               <nav class="settings-nav" aria-label="设置分类">
-                <button aria-current="true">编辑器</button>
-                <button>终端</button>
-                <button>Git</button>
-                <button>外观</button>
+                <span class="nav-head">设置</span>
+                <button data-cat="appearance" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>外观</button>
+                <button data-cat="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-4 6 4 6M16 6l4 6-4 6M14 4l-4 16"/></svg>编辑器</button>
+                <button data-cat="lsp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>语言服务器</button>
+                <button data-cat="terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M7.5 9.5l3 2.5-3 2.5M13 14.5h3.5"/></svg>终端</button>
+                <button data-cat="knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 5.5c2.5-1 5-1 7.5.5 2.5-1.5 5-1.5 7.5-.5v12c-2.5-1-5-1-7.5.5-2.5-1.5-5-1.5-7.5-.5z"/><path d="M12 6v12"/></svg>知识库</button>
+                <button data-cat="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10M8 10.5l4 4 4-4M4.5 19.5h15"/></svg>更新与最近项目</button>
+                <button data-cat="shortcuts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M7 14h10"/></svg>快捷键</button>
               </nav>
               <div class="settings-body">
-                <h2>编辑器</h2>
-                <div class="set-group">
-                  <div class="set-row">
-                    <div><label for="set-font">字体</label><div class="set-desc">用于代码与终端</div></div>
-                    <select id="set-font"><option>Cascadia Code</option><option>JetBrains Mono</option><option>Consolas</option></select>
+                <section class="set-panel" data-cat="appearance">
+                  <h2>外观</h2>
+                  <p class="set-lead">界面主题与显示风格，改动即时生效。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">主题</div>
+                    <div class="set-row">
+                      <div><label>颜色模式</label><div class="set-desc">跟随系统时随 Windows 深浅色设置切换</div></div>
+                      <div class="seg-mini" role="group" aria-label="颜色模式">
+                        <button aria-pressed="true">深色</button><button aria-pressed="false">亮色</button><button aria-pressed="false">跟随系统</button>
+                      </div>
+                    </div>
                   </div>
-                  <div class="set-row">
-                    <div><label for="set-size">字号</label><div class="set-desc">13px 为默认值</div></div>
-                    <input id="set-size" type="text" value="13" style="max-width:120px">
+                </section>
+                <section class="set-panel" data-cat="editor" hidden>
+                  <h2>编辑器</h2>
+                  <p class="set-lead">代码编辑、缩进与输入行为。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">字体与排版</div>
+                    <div class="set-row">
+                      <div><label for="set-font">字体</label><div class="set-desc">用于代码与终端</div></div>
+                      <select id="set-font"><option>Cascadia Code</option><option>JetBrains Mono</option><option>Consolas</option></select>
+                    </div>
+                    <div class="set-row">
+                      <div><label>字号</label><div class="set-desc">13px 为默认值，范围 9–28px</div></div>
+                      <div class="set-stepper"><button aria-label="减小字号">−</button><span class="val">13</span><button aria-label="增大字号">＋</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="set-tab">缩进宽度</label><div class="set-desc">Tab 宽度与空格转换</div></div>
+                      <select id="set-tab"><option>4 空格</option><option>2 空格</option></select>
+                    </div>
                   </div>
-                  <div class="set-row">
-                    <div><label for="set-tab">缩进</label><div class="set-desc">Tab 宽度与空格转换</div></div>
-                    <select id="set-tab"><option>4 空格</option><option>2 空格</option></select>
+                  <div class="set-group">
+                    <div class="set-group-title">编辑行为</div>
+                    <div class="set-row">
+                      <div><label for="set-wrap">自动换行</label><div class="set-desc">长行在编辑区宽度内折行显示</div></div>
+                      <label class="switch"><input id="set-wrap" type="checkbox" aria-label="自动换行"><span class="track" aria-hidden="true"></span></label>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="set-brackets">括号自动闭合</label><div class="set-desc">输入左括号时自动补全右括号</div></div>
+                      <label class="switch"><input id="set-brackets" type="checkbox" checked aria-label="括号自动闭合"><span class="track" aria-hidden="true"></span></label>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="set-indent">智能缩进</label><div class="set-desc">回车时沿用上一行缩进</div></div>
+                      <label class="switch"><input id="set-indent" type="checkbox" checked aria-label="智能缩进"><span class="track" aria-hidden="true"></span></label>
+                    </div>
                   </div>
-                  <div class="set-row">
-                    <div><label for="lsp-path">Language server 路径</label><div class="set-desc">留空时从本机 PATH 与常见安装目录探测</div></div>
-                    <input id="lsp-path" type="text" placeholder="C:\tools\jdtls\bin\jdtls.bat">
+                </section>
+                <section class="set-panel" data-cat="lsp" hidden>
+                  <h2>语言服务器</h2>
+                  <p class="set-lead">从本机环境探测，不内置运行时；路径留空表示自动探测。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">服务器路径</div>
+                    <div class="set-row">
+                      <div><label for="lsp-java">Java（jdtls）</label><div class="set-desc">留空时从 PATH 与常见安装目录探测</div></div>
+                      <div class="set-control"><input id="lsp-java" type="text" placeholder="自动探测：jdtls"><span class="set-status" data-state="on"><span class="s-dot"></span>运行中</span></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="lsp-ts">TypeScript / JavaScript</label><div class="set-desc">typescript-language-server</div></div>
+                      <div class="set-control"><input id="lsp-ts" type="text" placeholder="自动探测：typescript-language-server"><span class="set-status" data-state="on"><span class="s-dot"></span>运行中</span></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="lsp-html">HTML</label><div class="set-desc">vscode-html-language-server</div></div>
+                      <div class="set-control"><input id="lsp-html" type="text" placeholder="自动探测：vscode-html-language-server"><span class="set-status"><span class="s-dot"></span>未启动</span></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="lsp-css">CSS</label><div class="set-desc">vscode-css-language-server</div></div>
+                      <div class="set-control"><input id="lsp-css" type="text" placeholder="自动探测：vscode-css-language-server"><span class="set-status"><span class="s-dot"></span>未启动</span></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="lsp-json">JSON</label><div class="set-desc">vscode-json-language-server</div></div>
+                      <div class="set-control"><input id="lsp-json" type="text" placeholder="自动探测：vscode-json-language-server"><span class="set-status"><span class="s-dot"></span>未启动</span></div>
+                    </div>
                   </div>
-                  <div class="set-row">
-                    <div><label for="set-autosave">自动保存</label><div class="set-desc">切换标签页时保存未修改的脏文件</div></div>
-                    <label class="switch"><input id="set-autosave" type="checkbox" checked aria-label="自动保存"><span class="track" aria-hidden="true"></span></label>
+                </section>
+                <section class="set-panel" data-cat="terminal" hidden>
+                  <h2>终端</h2>
+                  <p class="set-lead">内置终端使用的 Shell。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">Shell</div>
+                    <div class="set-row">
+                      <div><label for="set-shell">可执行文件</label><div class="set-desc">留空使用 Windows 默认 powershell.exe</div></div>
+                      <input id="set-shell" type="text" placeholder="自动（powershell.exe）">
+                    </div>
                   </div>
-                </div>
+                </section>
+                <section class="set-panel" data-cat="knowledge" hidden>
+                  <h2>知识库</h2>
+                  <p class="set-lead">笔记保存在安装目录 data/knowledge 下，卸载时安装器会提示备份。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">存储与备份</div>
+                    <div class="set-row">
+                      <div><label>知识库目录</label><div class="set-desc">data/knowledge</div></div>
+                      <div class="set-control"><span class="kbd">C:\Users\demo\AppData\Local\OpenStark\data\knowledge</span></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label>上次备份</label><div class="set-desc">尚未备份</div></div>
+                      <div class="set-control"><button class="btn" type="button">备份知识库…</button></div>
+                    </div>
+                  </div>
+                </section>
+                <section class="set-panel" data-cat="updates" hidden>
+                  <h2>更新与最近项目</h2>
+                  <p class="set-lead">更新检查使用 GitHub Release 发布产物，显示版本说明与下载入口。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">版本更新</div>
+                    <div class="set-row">
+                      <div><label>当前版本</label><div class="set-desc">OpenStark 1.2.1</div></div>
+                      <div class="set-control"><button class="btn btn-primary" type="button">检查更新</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label>发现新版本 1.3.0</label><div class="set-desc">GitHub Release · 2026-12-20</div></div>
+                      <div class="set-actions"><button class="btn" type="button">打开发布页</button><button class="btn" type="button">下载安装包</button></div>
+                    </div>
+                    <div class="set-row" style="grid-template-columns:1fr">
+                      <div><label>更新说明</label><div class="set-desc" style="margin-bottom:var(--sp-2)">来自 GitHub Release 正文</div><p class="set-notes">## 新增
+- 安装向导支持自动追加 OpenStark 文件夹
+- 通知中心与右上角浮动通知
+- 设置页按类别重新分组
+
+## 修复
+- 标签左对齐与关闭按钮防误触</p></div>
+                    </div>
+                  </div>
+                  <div class="set-group">
+                    <div class="set-group-title">最近项目</div>
+                    <div class="set-row"><div><label>order-service</label><div class="set-desc">D:\work\order-service</div></div><div class="set-control"><button class="btn" type="button">打开</button></div></div>
+                    <div class="set-row"><div><label>OpenStark</label><div class="set-desc">D:\dev\code\OpenStark</div></div><div class="set-control"><button class="btn" type="button">打开</button></div></div>
+                  </div>
+                </section>
+                <section class="set-panel" data-cat="shortcuts" hidden>
+                  <h2>快捷键</h2>
+                  <p class="set-lead">点击按键串修改，格式如 ctrl-shift-p。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">全局快捷键</div>
+                    <div class="set-row"><div><label>保存</label></div><div class="set-control"><span class="kbd">Ctrl+S</span></div></div>
+                    <div class="set-row"><div><label>命令面板</label></div><div class="set-control"><span class="kbd">Ctrl+Shift+P</span></div></div>
+                    <div class="set-row"><div><label>快速打开</label></div><div class="set-control"><span class="kbd">Ctrl+P</span></div></div>
+                    <div class="set-row"><div><label>打开设置</label></div><div class="set-control"><span class="kbd">Ctrl+,</span></div></div>
+                    <div class="set-row"><div><label>专注模式</label></div><div class="set-control"><span class="kbd">Ctrl+Shift+F</span></div></div>
+                  </div>
+                </section>
               </div>
             </div>
           </div>
@@ -1264,7 +1450,17 @@ input, textarea { font: inherit; color: inherit; }
       <button role="menuitem" data-menu="settings">设置<span class="menu-key">Ctrl+,</span></button>
     </div>
 
-    <div class="toast" id="toast" role="status" hidden></div>
+    <!-- 通知历史弹层（左下角通知图标打开） -->
+    <div class="notif-pop" id="notif-pop" role="dialog" aria-label="通知" hidden>
+      <div class="notif-head">
+        <span class="notif-title">通知</span>
+        <button class="notif-clear" id="notif-clear" type="button">清空全部</button>
+      </div>
+      <ul class="notif-list" id="notif-list" role="list"></ul>
+      <div class="notif-empty" id="notif-empty" hidden>暂无通知</div>
+    </div>
+
+    <div class="toast" id="toast" role="status" hidden><span id="toast-msg"></span><button class="toast-x" id="toast-x" type="button" aria-label="关闭通知"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 
     <!-- 浮层 1：命令面板 -->
     <div class="overlay" id="overlay-palette" role="presentation">
@@ -1355,6 +1551,37 @@ input, textarea { font: inherit; color: inherit; }
         </div>
       </div>
     </div>
+    <!-- 浮层 5：安装向导选择安装位置（演示） -->
+    <div class="overlay" id="overlay-installer" role="presentation">
+      <div class="dialog installer-dialog" role="dialog" aria-modal="true" aria-labelledby="installer-title">
+        <div class="dialog-head">
+          <h2 id="installer-title">选择安装位置</h2>
+          <button class="icon-btn" data-close="overlay-installer" aria-label="关闭对话框"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="dialog-body">
+          <p style="margin:0;color:var(--fg-2)">OpenStark 将安装到以下文件夹。选择其他文件夹时，安装程序会自动在所选位置下创建 <strong>OpenStark</strong> 文件夹，安装目录结构与默认保持一致。</p>
+          <div class="field">
+            <label for="install-path">安装文件夹</label>
+            <input id="install-path" type="text" value="C:\Users\demo\AppData\Local\OpenStark">
+          </div>
+          <div class="folder-browser" role="listbox" aria-label="选择文件夹">
+            <div class="fb-path">此电脑 › D: › Apps</div>
+            <button class="fb-item" type="button" role="option" data-folder="D:\Apps\Tools" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/></svg>Tools</button>
+            <button class="fb-item" type="button" role="option" data-folder="D:\Apps\Dev" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/></svg>Dev</button>
+            <button class="fb-item" type="button" role="option" data-folder="D:\Apps\Games" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/></svg>Games</button>
+          </div>
+          <div class="banner" style="margin:0"><strong>将安装到</strong><span class="grow" id="install-preview" style="font-family:var(--font-mono);font-size:12px">D:\Apps\Dev\OpenStark</span></div>
+          <div class="install-opts">
+            <div class="opt-row"><label class="switch"><input type="checkbox" checked aria-label="创建桌面快捷方式"><span class="track" aria-hidden="true"></span></label><span>创建桌面快捷方式</span></div>
+            <div class="opt-row"><label class="switch"><input type="checkbox" checked aria-label="添加到开始菜单"><span class="track" aria-hidden="true"></span></label><span>添加到开始菜单</span></div>
+          </div>
+        </div>
+        <div class="dialog-foot">
+          <button class="btn btn-ghost" data-close="overlay-installer">取消</button>
+          <button class="btn btn-primary" type="button" id="btn-install">安装</button>
+        </div>
+      </div>
+    </div>
   </div>
 </main>
 
@@ -1369,6 +1596,8 @@ input, textarea { font: inherit; color: inherit; }
   // 状态
   var state = { screen: 'local', tab: 'OrderService.java', side: 'files', sideOpen: true, focus: false, theme: 'dark', gitTab: 'commit', remote: null };
   var toastTimer = null;
+  var notifications = [];
+  var notifSeq = 0;
 
   function setPressed(buttons, attr, predicate) {
     buttons.forEach(function (b) { b.setAttribute('aria-pressed', predicate(b) ? 'true' : 'false'); });
@@ -1380,11 +1609,78 @@ input, textarea { font: inherit; color: inherit; }
   function hideOverlays() { $$('.overlay').forEach(function (o) { o.removeAttribute('data-open'); }); }
   function toast(msg) {
     var t = $('#toast');
-    t.textContent = msg;
+    $('#toast-msg').textContent = msg;
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.hidden = true; }, 1600);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
+    addNotification(msg);
   }
+  function hideToast() {
+    clearTimeout(toastTimer);
+    $('#toast').hidden = true;
+  }
+  function addNotification(msg) {
+    var now = new Date();
+    var time = ('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2);
+    notifications.unshift({ id: ++notifSeq, text: msg, time: time });
+    if (notifications.length > 30) notifications.pop();
+    renderNotifications();
+  }
+  function renderNotifications() {
+    var list = $('#notif-list');
+    list.innerHTML = '';
+    notifications.forEach(function (n) {
+      var li = document.createElement('li');
+      li.className = 'notif-item';
+      li.setAttribute('role', 'listitem');
+      var body = document.createElement('div');
+      body.className = 'n-body';
+      var text = document.createElement('div');
+      text.className = 'n-text';
+      text.textContent = n.text;
+      var time = document.createElement('div');
+      time.className = 'n-time';
+      time.textContent = n.time;
+      body.appendChild(text);
+      body.appendChild(time);
+      var del = document.createElement('button');
+      del.className = 'n-del';
+      del.type = 'button';
+      del.setAttribute('aria-label', '删除通知');
+      del.innerHTML = '<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      del.addEventListener('click', function (e) {
+        e.stopPropagation();
+        notifications = notifications.filter(function (x) { return x.id !== n.id; });
+        renderNotifications();
+      });
+      li.appendChild(body);
+      li.appendChild(del);
+      list.appendChild(li);
+    });
+    $('#notif-empty').hidden = notifications.length > 0;
+    var badge = $('#notif-badge');
+    badge.hidden = notifications.length === 0;
+    badge.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
+  }
+  function setNotifOpen(open) {
+    $('#notif-pop').hidden = !open;
+    $('#open-notifications').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  $('#open-notifications').addEventListener('click', function (e) {
+    e.stopPropagation();
+    setNotifOpen($('#notif-pop').hidden);
+  });
+  $('#notif-clear').addEventListener('click', function () {
+    notifications = [];
+    renderNotifications();
+  });
+  $('#toast-x').addEventListener('click', function (e) {
+    e.stopPropagation();
+    hideToast();
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (!$('#notif-pop').hidden && !e.target.closest('#notif-pop') && !e.target.closest('#open-notifications')) setNotifOpen(false);
+  });
 
   // 侧栏：点同一图标展开/收起，点其它图标切换
   function applySide() {
@@ -1515,6 +1811,7 @@ input, textarea { font: inherit; color: inherit; }
       hideOverlays();
       if (s === 'focus') { setFocus(true); return; }
       setFocus(false);
+      if (s === 'installer') { showOverlay('overlay-installer'); return; }
       if (s === 'local') { openSide('files'); selectTab('OrderService.java'); }
       else if (s === 'git') { openSide('git'); selectTab('git-commit'); }
       else if (s === 'preview') { openSide('knowledge'); selectTab('订单超时关闭方案.md ⤢'); }
@@ -1670,12 +1967,29 @@ input, textarea { font: inherit; color: inherit; }
   });
   $('#btn-uninstall-delete').addEventListener('click', function () { hideOverlays(); });
 
-  // 设置页
+  // 设置页：左侧分类切换右侧独立设置分组
   $$('.settings-nav button').forEach(function (b) {
     b.addEventListener('click', function () {
+      var cat = b.dataset.cat;
       $$('.settings-nav button').forEach(function (x) { x.removeAttribute('aria-current'); });
       b.setAttribute('aria-current', 'true');
+      $$('.set-panel').forEach(function (panel) { panel.hidden = panel.dataset.cat !== cat; });
     });
+  });
+
+  // 安装向导：选择文件夹后自动追加 OpenStark 文件夹
+  function selectInstallFolder(folder) {
+    $$('.folder-browser .fb-item').forEach(function (x) { x.setAttribute('aria-selected', x.dataset.folder === folder ? 'true' : 'false'); });
+    var target = folder.replace(/\\+$/, '') + '\\OpenStark';
+    $('#install-path').value = target;
+    $('#install-preview').textContent = target;
+  }
+  $$('.folder-browser .fb-item').forEach(function (b) {
+    b.addEventListener('click', function () { selectInstallFolder(b.dataset.folder); });
+  });
+  $('#btn-install').addEventListener('click', function () {
+    hideOverlays();
+    toast('已安装到 ' + $('#install-preview').textContent + '（演示）');
   });
 
   // 知识库：两级（知识库列表 -> 笔记列表）
@@ -2084,6 +2398,7 @@ input, textarea { font: inherit; color: inherit; }
     if (e.key === 'Escape') {
       if ($('#branch-pop') && !$('#branch-pop').hidden) { $('#branch-pop').hidden = true; $('#side-branch-btn').setAttribute('aria-expanded', 'false'); return; }
       if (!$('#proto-pop').hidden) { setProtoOpen(false); return; }
+      if (!$('#notif-pop').hidden) { setNotifOpen(false); return; }
       if (!$('#menu-pop').hidden) { closeMenu(); return; }
       if ($('.overlay[data-open]')) { hideOverlays(); return; }
       if (state.focus) { setFocus(false); return; }
@@ -2101,8 +2416,11 @@ input, textarea { font: inherit; color: inherit; }
   });
 
   // 初始化
+  addNotification('已连接远端 SSH demo-host');
+  addNotification('发现新版本 1.3.0（当前 1.2.1）');
+  addNotification('知识库已加载 12 篇笔记');
   updateCommitHint();
-  setTheme('dark');
+  setTheme('light');
   state.side = 'files'; state.sideOpen = true; applySide();
   setFocus(false);
 })();
