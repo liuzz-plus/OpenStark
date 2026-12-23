@@ -20,27 +20,11 @@ use tracing_subscriber::EnvFilter;
 
 const DATA_SUBDIRS: [&str; 6] = ["config", "cache", "tmp", "logs", "state", "knowledge"];
 
-/// 返回数据目录：`OPENSTARK_DATA_DIR` 优先；
-/// 安装布局（`<install>/bin/OpenStark.exe`）落在 `<install>/data`；
-/// 开发运行落在可执行文件同级的 `data/`（位于 `target/` 内）。
-fn resolve_data_dir(exe_path: &Path, override_dir: Option<&Path>) -> PathBuf {
-    if let Some(dir) = override_dir {
-        return dir.to_path_buf();
-    }
-    let exe_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
-    if exe_dir.file_name().and_then(|name| name.to_str()) == Some("bin")
-        && let Some(root) = exe_dir.parent()
-    {
-        return root.join("data");
-    }
-    exe_dir.join("data")
-}
-
-/// 数据目录路径（见 [`resolve_data_dir`]）。
+/// 数据目录路径（解析规则见 [`openstark_ui::shell::resolve_data_dir`]）。
 pub fn data_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("OpenStark.exe"));
     let override_dir = std::env::var_os("OPENSTARK_DATA_DIR").map(PathBuf::from);
-    resolve_data_dir(&exe, override_dir.as_deref())
+    openstark_ui::shell::resolve_data_dir(&exe, override_dir.as_deref())
 }
 
 /// 创建 `data/` 子目录并清空 `data/tmp`。
@@ -207,7 +191,7 @@ fn report_fatal(_message: &str) {}
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_data_dir;
+    use openstark_ui::shell::resolve_data_dir;
     use std::path::Path;
 
     #[test]
