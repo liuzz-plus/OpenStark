@@ -5,6 +5,9 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=OPENSTARK_BUILD_HASH");
+    // 提交或切换分支后重新计算构建哈希
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/refs");
     let hash = std::env::var("OPENSTARK_BUILD_HASH")
         .ok()
         .unwrap_or_else(|| {

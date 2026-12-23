@@ -521,14 +521,14 @@ impl AppShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let data_dir = std::env::var_os("OPENSTARK_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
-                    .map(|dir| dir.join("data"))
-            });
+        let data_dir = std::env::current_exe().ok().map(|exe| {
+            resolve_data_dir(
+                &exe,
+                std::env::var_os("OPENSTARK_DATA_DIR")
+                    .map(PathBuf::from)
+                    .as_deref(),
+            )
+        });
         let settings = data_dir.as_deref().map(Settings::load).unwrap_or_default();
         let system_dark = matches!(
             cx.window_appearance(),
@@ -10911,9 +10911,25 @@ fn git_status_color(letter: char, p: Palette) -> gpui::Hsla {
     }
 }
 
+/// 数据目录解析：`OPENSTARK_DATA_DIR` 优先；
+/// 安装布局（`<install>/bin/OpenStark.exe`）落在 `<install>/data`；
+/// 开发运行落在可执行文件同级的 `data/`。
+pub fn resolve_data_dir(exe_path: &Path, override_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = override_dir {
+        return dir.to_path_buf();
+    }
+    let exe_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
+    if exe_dir.file_name().and_then(|name| name.to_str()) == Some("bin")
+        && let Some(root) = exe_dir.parent()
+    {
+        return root.join("data");
+    }
+    exe_dir.join("data")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::bracket_match_ranges;
+    use super::{bracket_match_ranges, resolve_data_dir};
     use gpui_component::input::Rope;
 
     #[test]
@@ -10935,5 +10951,37 @@ mod tests {
         // 未匹配的括号
         let broken = Rope::from("fn main( {");
         assert!(bracket_match_ranges(&broken, "fn main".len() + 1).is_empty());
+    }
+
+    #[test]
+    fn data_dir_resolves_installed_and_dev_layouts() {
+        use std::path::Path;
+        let installed = Path::new("C:")
+            .join("Apps")
+            .join("OpenStark")
+            .join("bin")
+            .join("OpenStark.exe");
+        assert_eq!(
+            resolve_data_dir(&installed, None),
+            Path::new("C:").join("Apps").join("OpenStark").join("data")
+        );
+        let dev = Path::new("C:")
+            .join("repo")
+            .join("target")
+            .join("debug")
+            .join("OpenStark.exe");
+        assert_eq!(
+            resolve_data_dir(&dev, None),
+            Path::new("C:")
+                .join("repo")
+                .join("target")
+                .join("debug")
+                .join("data")
+        );
+        let override_dir = Path::new("D:").join("stark-data");
+        assert_eq!(
+            resolve_data_dir(&installed, Some(&override_dir)),
+            override_dir
+        );
     }
 }
