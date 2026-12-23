@@ -214,6 +214,32 @@ impl LspManager {
     }
 }
 
+/// LSP 传输抽象：本地 `LspClient` 与远端转发客户端共用编辑器 provider。
+pub trait LspTransport: Clone + 'static {
+    /// 发送请求并返回等待响应的通道。
+    fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<async_channel::Receiver<serde_json::Value>>;
+    /// 发送通知。
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<()>;
+}
+
+impl LspTransport for LspClient {
+    fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<async_channel::Receiver<serde_json::Value>> {
+        LspClient::request(self, method, params)
+    }
+
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<()> {
+        LspClient::notify(self, method, params)
+    }
+}
+
 fn start_server(
     server: &ResolvedServer,
     cwd: Option<&Path>,
@@ -303,11 +329,18 @@ pub fn install_providers(
     path: PathBuf,
     cx: &mut App,
 ) {
-    let provider = Rc::new(RemoteLspProvider {
-        client,
-        ready,
-        uri: path_to_uri(&path),
-    });
+    install_providers_with(state, client, ready, path_to_uri(&path), cx);
+}
+
+/// 为编辑器安装 LSP provider（传输由调用方指定：本地或远端转发，URI 为完整文档 URI）。
+pub fn install_providers_with<T: LspTransport>(
+    state: &Entity<EditorState>,
+    client: T,
+    ready: async_channel::Receiver<()>,
+    uri: String,
+    cx: &mut App,
+) {
+    let provider = Rc::new(RemoteLspProvider { client, ready, uri });
     let completion: Rc<dyn CompletionProvider> = provider.clone();
     let hover: Rc<dyn HoverProvider> = provider.clone();
     let definition: Rc<dyn DefinitionProvider> = provider.clone();
@@ -333,13 +366,13 @@ pub fn server_handle(
         .map(|server| (server.client.clone(), server.ready.clone()))
 }
 
-struct RemoteLspProvider {
-    client: LspClient,
+struct RemoteLspProvider<T: LspTransport> {
+    client: T,
     ready: async_channel::Receiver<()>,
     uri: String,
 }
 
-impl RemoteLspProvider {
+impl<T: LspTransport> RemoteLspProvider<T> {
     fn text_document(&self) -> TextDocumentIdentifier {
         let uri: Uri = self
             .uri
@@ -389,7 +422,7 @@ impl RemoteLspProvider {
     }
 }
 
-impl CompletionProvider for RemoteLspProvider {
+impl<T: LspTransport> CompletionProvider for RemoteLspProvider<T> {
     fn completions(
         &self,
         text: &Rope,
@@ -428,7 +461,7 @@ impl CompletionProvider for RemoteLspProvider {
     }
 }
 
-impl HoverProvider for RemoteLspProvider {
+impl<T: LspTransport> HoverProvider for RemoteLspProvider<T> {
     fn hover(
         &self,
         text: &Rope,
@@ -447,7 +480,7 @@ impl HoverProvider for RemoteLspProvider {
     }
 }
 
-impl DefinitionProvider for RemoteLspProvider {
+impl<T: LspTransport> DefinitionProvider for RemoteLspProvider<T> {
     fn definitions(
         &self,
         text: &Rope,
@@ -494,7 +527,7 @@ fn locations_from_value(value: serde_json::Value) -> Vec<LocationLink> {
     Vec::new()
 }
 
-impl CodeActionProvider for RemoteLspProvider {
+impl<T: LspTransport> CodeActionProvider for RemoteLspProvider<T> {
     fn id(&self) -> SharedString {
         "openstark-lsp".into()
     }
@@ -551,6 +584,282 @@ impl CodeActionProvider for RemoteLspProvider {
             }
         }
         Task::ready(Ok(()))
+    }
+}
+
+/// LSP 端点：本地客户端或远端转发客户端。
+#[derive(Clone)]
+pub enum LspEndpoint {
+    /// 本地语言服务器。
+    Local(LspClient),
+    /// 远端 agent 转发的语言服务器。
+    Remote(RemoteLspClient),
+}
+
+impl LspTransport for LspEndpoint {
+    fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<async_channel::Receiver<serde_json::Value>> {
+        match self {
+            LspEndpoint::Local(client) => client.request(method, params),
+            LspEndpoint::Remote(client) => client.request(method, params),
+        }
+    }
+
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<()> {
+        match self {
+            LspEndpoint::Local(client) => client.notify(method, params),
+            LspEndpoint::Remote(client) => client.notify(method, params),
+        }
+    }
+}
+
+/// 远端语言服务器转发客户端：把 LSP 请求经远端 agent 转发，并从远端事件流接收响应与通知。
+#[derive(Clone)]
+pub struct RemoteLspClient {
+    inner: std::sync::Arc<RemoteLspInner>,
+}
+
+struct RemoteLspInner {
+    handle: openstark_remote::RemoteHandle,
+    server: std::sync::atomic::AtomicU64,
+    next_id: std::sync::atomic::AtomicU64,
+    pending:
+        std::sync::Mutex<std::collections::HashMap<u64, async_channel::Sender<serde_json::Value>>>,
+    notifications: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    ready: std::sync::atomic::AtomicBool,
+    root: String,
+    language: String,
+}
+
+impl RemoteLspClient {
+    /// 创建远端 LSP 客户端（语言服务器在 `start` 时经 `lsp_start` 拉起）。
+    pub fn new(handle: openstark_remote::RemoteHandle, root: String, language: String) -> Self {
+        Self {
+            inner: std::sync::Arc::new(RemoteLspInner {
+                handle,
+                server: std::sync::atomic::AtomicU64::new(0),
+                next_id: std::sync::atomic::AtomicU64::new(1),
+                pending: std::sync::Mutex::new(std::collections::HashMap::new()),
+                notifications: std::sync::Mutex::new(Vec::new()),
+                ready: std::sync::atomic::AtomicBool::new(false),
+                root,
+                language,
+            }),
+        }
+    }
+
+    /// 是否已完成 `initialize` / `initialized` 握手。
+    pub fn is_ready(&self) -> bool {
+        self.inner.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 已接入的远端 server id（0 表示未启动）。
+    pub fn server_id(&self) -> u64 {
+        self.inner.server.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn route_message(&self, message: serde_json::Value) {
+        if let Some(id) = message.get("id").and_then(serde_json::Value::as_u64) {
+            let is_response = message.get("method").is_none()
+                && (message.get("result").is_some() || message.get("error").is_some());
+            if is_response
+                && let Ok(mut pending) = self.inner.pending.lock()
+                && let Some(tx) = pending.remove(&id)
+            {
+                let _ = tx.send_blocking(message);
+                return;
+            }
+        }
+        if let Some(method) = message.get("method").and_then(|v| v.as_str()) {
+            let method = method.to_owned();
+            let is_request = message.get("id").is_some();
+            if is_request {
+                let id = message
+                    .get("id")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let needs_reply = matches!(
+                    method.as_str(),
+                    "workspace/configuration"
+                        | "window/workDoneProgress/create"
+                        | "client/registerCapability"
+                        | "client/unregisterCapability"
+                );
+                if needs_reply {
+                    let result = if method == "workspace/configuration" {
+                        let count = message
+                            .pointer("/params/items")
+                            .and_then(|v| v.as_array())
+                            .map(|items| items.len())
+                            .unwrap_or(0);
+                        serde_json::Value::Array(vec![serde_json::json!({}); count])
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    let _ = self.respond(&id, result);
+                }
+            } else if let Ok(mut notifications) = self.inner.notifications.lock() {
+                notifications.push((method, message));
+            }
+        }
+    }
+
+    /// 启动远端语言服务器并完成 `initialize` / `initialized` 握手（阻塞，应在后台线程调用）。
+    pub fn start(&self, root_uri: Option<String>) -> Result<()> {
+        let server = self.inner.handle.allocate_session_id();
+        let rx = self.inner.handle.register_lsp(server);
+        let pump = self.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("openstark-remote-lsp-{server}"))
+            .spawn(move || {
+                while let Ok(message) = rx.recv_blocking() {
+                    pump.route_message(message);
+                }
+            });
+        let started =
+            self.inner
+                .handle
+                .lsp_start(&self.inner.root, &self.inner.language, Some(server))?;
+        self.inner
+            .server
+            .store(started, std::sync::atomic::Ordering::Relaxed);
+        let params = serde_json::json!({
+            "processId": std::process::id(),
+            "rootUri": root_uri,
+            "capabilities": default_capabilities(),
+            "workspaceFolders": root_uri.map(|uri| vec![serde_json::json!({"uri": uri, "name": "workspace"})]),
+        });
+        let rx = self.request("initialize", params)?;
+        let response = rx
+            .recv_blocking()
+            .map_err(|_| anyhow!("远端 LSP 初始化响应通道关闭"))?;
+        if let Some(error) = response.get("error")
+            && !error.is_null()
+        {
+            self.stop();
+            self.inner
+                .ready
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("远端 LSP 初始化失败: {error}");
+        }
+        self.notify("initialized", serde_json::json!({}))?;
+        self.inner
+            .ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn send_message(&self, message: &serde_json::Value) -> Result<()> {
+        let server = self.inner.server.load(std::sync::atomic::Ordering::Relaxed);
+        if server == 0 {
+            anyhow::bail!("远端语言服务器尚未启动");
+        }
+        self.inner.handle.lsp_send(server, message)
+    }
+
+    /// 取走服务器发出的通知（非阻塞）。
+    pub fn drain_notifications(&self) -> Vec<(String, serde_json::Value)> {
+        self.inner
+            .notifications
+            .lock()
+            .map(|mut items| std::mem::take(&mut *items))
+            .unwrap_or_default()
+    }
+
+    /// 打开文档。
+    pub fn did_open(&self, uri: &str, language_id: &str, version: i32, text: &str) -> Result<()> {
+        self.notify(
+            "textDocument/didOpen",
+            serde_json::json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": version,
+                    "text": text,
+                }
+            }),
+        )
+    }
+
+    /// 文档全量变更。
+    pub fn did_change(&self, uri: &str, version: i32, text: &str) -> Result<()> {
+        self.notify(
+            "textDocument/didChange",
+            serde_json::json!({
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": text}],
+            }),
+        )
+    }
+
+    /// 关闭文档。
+    pub fn did_close(&self, uri: &str) -> Result<()> {
+        self.notify(
+            "textDocument/didClose",
+            serde_json::json!({"textDocument": {"uri": uri}}),
+        )
+    }
+
+    /// 响应服务器发起的请求。
+    pub fn respond(&self, id: &serde_json::Value, result: serde_json::Value) -> Result<()> {
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+        self.send_message(&message)
+    }
+
+    /// 停止远端语言服务器。
+    pub fn stop(&self) {
+        let server = self
+            .inner
+            .server
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        if server != 0 {
+            let _ = self.inner.handle.lsp_stop(server);
+            self.inner.handle.unregister_lsp(server);
+        }
+    }
+}
+
+impl LspTransport for RemoteLspClient {
+    fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<async_channel::Receiver<serde_json::Value>> {
+        let id = self
+            .inner
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = async_channel::bounded(1);
+        self.inner
+            .pending
+            .lock()
+            .map_err(|_| anyhow!("远端 LSP 状态锁失败"))?
+            .insert(id, tx);
+        let message = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        if let Err(err) = self.send_message(&message) {
+            if let Ok(mut pending) = self.inner.pending.lock() {
+                pending.remove(&id);
+            }
+            return Err(err);
+        }
+        Ok(rx)
+    }
+
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<()> {
+        let message = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        self.send_message(&message)
     }
 }
 
@@ -686,8 +995,8 @@ pub fn session_for_language(
 }
 
 /// 在后台任务中向 LSP 发请求并等待结果。
-pub fn request_async(
-    client: LspClient,
+pub fn request_async<T: LspTransport>(
+    client: T,
     ready: async_channel::Receiver<()>,
     method: &str,
     params: serde_json::Value,

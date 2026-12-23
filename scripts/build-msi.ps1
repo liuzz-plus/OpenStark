@@ -15,15 +15,23 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "cargo build 失败" }
 
+    # 构建 Linux musl 静态链接的远端 agent（Windows 无 cc，使用 rust-lld 链接）
+    $prevRustFlags = $env:RUSTFLAGS
+    $env:RUSTFLAGS = "-C linker=rust-lld"
+    try {
+        cargo build -p openstark-agent --target x86_64-unknown-linux-musl --release
+        if ($LASTEXITCODE -ne 0) { throw "cargo build (openstark-agent musl) 失败" }
+    } finally {
+        $env:RUSTFLAGS = $prevRustFlags
+    }
+
     $profile = "target\$Configuration"
     $binary = Join-Path $profile "OpenStark.exe"
     $agent = Join-Path $profile "openstark-agent"
     if (-not (Test-Path $binary)) { throw "缺少 $binary，请先构建 openstark-app" }
-    if (-not (Test-Path $agent)) {
-        # 阶段 0 骨架：openstark-agent 为 Linux 目标，在阶段 2 才纳入构建，先用占位文件打包
-        New-Item -ItemType File -Path $agent -Force | Out-Null
-        Write-Host "警告：未找到 openstark-agent，先用占位文件打包（阶段 2 构建 Linux 目标）"
-    }
+    $agentSource = Join-Path $root (Join-Path "target\x86_64-unknown-linux-musl\release" "openstark-agent")
+    if (-not (Test-Path $agentSource)) { throw "缺少 $agentSource，请先构建 openstark-agent" }
+    Copy-Item -Path $agentSource -Destination $agent -Force
 
     $version = "0.1.0"
     $dist = Join-Path $root "dist"

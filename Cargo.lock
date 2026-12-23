@@ -4571,6 +4571,16 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 [[package]]
 name = "openstark-agent"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "openstark-lsp",
+ "openstark-remote",
+ "openstark-search",
+ "portable-pty",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "openstark-app"
@@ -4625,6 +4635,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openstark-remote"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "openstark-search"
 version = "0.1.0"
 dependencies = [
@@ -4661,6 +4685,7 @@ dependencies = [
  "openstark-git",
  "openstark-lsp",
  "openstark-preview",
+ "openstark-remote",
  "openstark-search",
  "openstark-terminal",
  "raw-window-handle",

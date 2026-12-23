@@ -30,6 +30,55 @@ pub struct Change {
 }
 
 impl Change {
+    /// 由远端状态摘要构造（远端 Git 转发复用同一套 UI）。
+    pub fn from_remote(
+        path: impl Into<PathBuf>,
+        letter: char,
+        staged: bool,
+        untracked: bool,
+    ) -> Self {
+        let status = if untracked {
+            Status::WT_NEW
+        } else {
+            match letter {
+                'A' => {
+                    if staged {
+                        Status::INDEX_NEW
+                    } else {
+                        Status::WT_NEW
+                    }
+                }
+                'D' => {
+                    if staged {
+                        Status::INDEX_DELETED
+                    } else {
+                        Status::WT_DELETED
+                    }
+                }
+                'R' => {
+                    if staged {
+                        Status::INDEX_RENAMED
+                    } else {
+                        Status::WT_RENAMED
+                    }
+                }
+                'C' => Status::CONFLICTED,
+                'M' => {
+                    if staged {
+                        Status::INDEX_MODIFIED
+                    } else {
+                        Status::WT_MODIFIED
+                    }
+                }
+                _ => Status::WT_MODIFIED,
+            }
+        };
+        Self {
+            path: path.into(),
+            status,
+        }
+    }
+
     /// 状态字母（IDEA 风格）：A 新增、M 修改、D 删除、R 重命名、U 未跟踪、C 冲突。
     pub fn letter(&self) -> char {
         let status = self.status;

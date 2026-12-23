@@ -266,11 +266,25 @@ const BOOTSTRAP_JS: &str = r#"
     try {
       window.chrome.webview.postMessage(JSON.stringify({
         type: 'scroll',
-        scrollTop: window.scrollY || document.documentElement.scrollTop || 0,
-        scrollHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)
+        scrollTop: window.scrollY || window.documentElement.scrollTop || 0,
+        scrollHeight: Math.max(window.documentElement.scrollHeight, document.body.scrollHeight)
       }));
     } catch (e) {}
   }, { passive: true });
+
+  document.addEventListener('click', function (event) {
+    var node = event.target;
+    if (!node || !node.closest) return;
+    var link = node.closest('.wikilink');
+    if (!link) return;
+    event.preventDefault();
+    try {
+      window.chrome.webview.postMessage(JSON.stringify({
+        type: 'wikilink',
+        target: link.getAttribute('data-wikilink') || link.textContent || ''
+      }));
+    } catch (e) {}
+  });
 
   window.addEventListener('message', function (event) {
     var data = event.data;
@@ -323,17 +337,21 @@ fn highlight_wikilinks(html: &str) -> String {
         let Some(end) = after.find("]]") else {
             break;
         };
-        let title = &after[..end];
-        if title.contains('\n') || title.len() > 200 {
+        let inner = &after[..end];
+        if inner.contains('\n') || inner.len() > 200 {
             out.push_str(&rest[..start + 2]);
             rest = after;
             continue;
         }
+        let (target, label) = match inner.split_once('|') {
+            Some((target, label)) => (target.trim(), label.trim()),
+            None => (inner.trim(), inner.trim()),
+        };
         out.push_str(&rest[..start]);
         out.push_str(&format!(
             "<span class=\"wikilink\" data-wikilink=\"{}\">{}</span>",
-            escape_html(title),
-            escape_html(title)
+            escape_html(target),
+            escape_html(label)
         ));
         rest = &after[end + 2..];
     }

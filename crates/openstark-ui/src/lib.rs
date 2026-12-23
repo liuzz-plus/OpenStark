@@ -5,9 +5,11 @@
 
 pub mod actions;
 pub mod editor;
+pub mod knowledge;
 pub mod lsp_bridge;
 pub mod preview;
 pub mod preview_image;
+pub mod remote;
 pub mod settings;
 pub mod shell;
 pub mod syntax;

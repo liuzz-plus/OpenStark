@@ -63,12 +63,12 @@
 
 ## 阶段 2：远端与知识库
 
-- [ ] openstark-agent（Linux musl 静态链接、stdio 通信、--version 校验）
-- [ ] WSL 工作区（优先本地 agent 经 /mnt 路径，回退上传）
-- [ ] SSH 工作区（cat 上传 + sha256 校验 + chmod +x、连接配置保存）
-- [ ] 远端文件/搜索/LSP/终端/Git 转发
-- [ ] 知识库：data/knowledge/ 笔记浏览、新建/重命名/删除、双链与反向链接、标签筛选、全文搜索
-- [ ] 知识库卸载备份提示入口
+- [x] openstark-agent（Linux musl 静态链接、stdio 通信、--version 校验）
+- [x] WSL 工作区（优先本地 agent 经 /mnt 路径，回退上传）
+- [x] SSH 工作区（cat 上传 + sha256 校验 + chmod +x、连接配置保存）
+- [x] 远端文件/搜索/LSP/终端/Git 转发
+- [x] 知识库：data/knowledge/ 笔记浏览、新建/重命名/删除、双链与反向链接、标签筛选、全文搜索
+- [x] 知识库卸载备份提示入口
 
 ## 阶段 3：增强
 
