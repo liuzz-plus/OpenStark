@@ -1,0 +1,2111 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design data-theme="dark" data-surface="operate">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenStark 可交互原型</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --font-ui: -apple-system, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei Mono", monospace;
+  --font-math: "Cambria Math", "STIX Two Math", serif;
+  --sp-1: 2px; --sp-2: 4px; --sp-3: 8px; --sp-4: 12px; --sp-5: 16px; --sp-6: 20px; --sp-7: 24px; --sp-8: 32px;
+  --r-sm: 4px; --r-md: 8px; --r-lg: 12px; --r-xl: 18px;
+  --bg: #000000; --bg-side: rgba(28,28,30,0.78); --bg-stage: #0b0b0d; --surface: #1c1c1e; --surface-2: #2c2c2e; --surface-3: #3a3a3c;
+  --select-bg: #032a52; --tint-bg: rgba(10,132,255,0.2); --border: rgba(84,84,88,0.55); --border-strong: rgba(120,120,128,0.7);
+  --fg: #ffffff; --fg-2: #c7c7cc; --fg-muted: #aeaeb2;
+  --accent: #0a84ff; --accent-fill: #0a6ad0; --accent-contrast: #ffffff; --accent-text: #64a8ff;
+  --success: #30d158; --warn: #ff9f0a; --danger: #ff8a80;
+  --diff-add-bg: #08210e; --diff-del-bg: #290b09; --find-bg: #423803;
+  --syn-keyword: #ff7ab2; --syn-string: #ff8f6b; --syn-number: #ffd60a; --syn-type: #64d2ff;
+  --syn-func: #6aa6ff; --syn-prop: #d88bff; --syn-tag: #ff9f0a; --syn-punct: #aeaeb2;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --t-fast: 100ms; --t-base: 160ms; --t-sheet: 180ms;
+  --glass-blur: 24px;
+  --shadow-win-color: rgba(0,0,0,0.55); --shadow-float-color: rgba(0,0,0,0.6);
+  --shadow-win: 0 24px 80px var(--shadow-win-color);
+  --shadow-float: 0 24px 80px var(--shadow-float-color);
+  --overlay-bg: rgba(0,0,0,0.5);
+  --shadow-seg: 0 3px 8px rgba(0,0,0,0.35);
+  --preview-bg: #fbfaf7; --preview-surface: #ffffff; --preview-fg: #1f2127; --preview-fg-2: #4c5160; --preview-border: #dedbd2; --preview-accent: #2f5f9e; --preview-accent-fg: #ffffff;
+}
+[data-theme="light"] {
+  --bg: #ffffff; --bg-side: rgba(242,242,247,0.86); --bg-stage: #e5e5ea; --surface: #ffffff; --surface-2: #f2f2f7; --surface-3: #e5e5ea;
+  --select-bg: #cce4ff; --tint-bg: rgba(0,122,255,0.14); --border: rgba(60,60,67,0.18); --border-strong: rgba(60,60,67,0.32);
+  --fg: #000000; --fg-2: #3a3a3c; --fg-muted: #636366;
+  --accent: #007aff; --accent-fill: #0062cc; --accent-contrast: #ffffff; --accent-text: #0058b0;
+  --success: #167033; --warn: #a35200; --danger: #c4000f;
+  --diff-add-bg: #daf5e1; --diff-del-bg: #ffe4e2; --find-bg: #ffeb99;
+  --syn-keyword: #ad3da4; --syn-string: #c41a16; --syn-number: #0b4f9e; --syn-type: #0b6a8a;
+  --syn-func: #2b5fb0; --syn-prop: #8944ab; --syn-tag: #a34a00; --syn-punct: #3c3c43;
+  --shadow-win-color: var(--light-shadow-win-color); --shadow-float-color: var(--light-shadow-float-color);
+  --shadow-win: 0 24px 64px var(--shadow-win-color);
+  --shadow-float: 0 24px 64px var(--shadow-float-color);
+  --overlay-bg: var(--light-overlay-bg);
+  --shadow-seg: 0 3px 8px rgba(0,0,0,0.12);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg-stage); color: var(--fg); font-family: var(--font-ui);
+  font-size: 13px; line-height: 1.5; letter-spacing: 0.01em;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r-sm);
+}
+input, textarea { font: inherit; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 原型控制：右下角浮动按钮 + 弹出面板（不占应用界面） */
+.proto { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
+.proto-fab { display: inline-flex; align-items: center; gap: var(--sp-2); height: 28px; padding: 0 var(--sp-3); border-radius: var(--r-lg); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--fg-2); font-size: 12px; letter-spacing: 0.02em; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.proto-fab:hover { color: var(--fg); background: var(--surface-2); }
+.proto-fab:active { transform: scale(0.96); }
+.proto-pop { position: absolute; left: 0; top: 34px; width: 440px; max-width: calc(100vw - 48px); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-4); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: var(--sp-3); z-index: 40; }
+.proto-head { display: flex; align-items: center; justify-content: space-between; }
+.proto-title { font-weight: 600; font-size: 13px; }
+.proto-badge { font-size: 12px; color: var(--fg-muted); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 0 var(--sp-2); letter-spacing: 0.02em; }
+.proto-group { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.proto-label { color: var(--fg-muted); font-size: 12px; letter-spacing: 0.02em; min-width: 32px; }
+.chip {
+  padding: var(--sp-1) var(--sp-3); border-radius: var(--r-lg); border: 1px solid var(--border);
+  color: var(--fg-2); font-size: 12px; letter-spacing: 0.02em; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.chip:hover { background: var(--surface-2); color: var(--fg); }
+.chip[aria-pressed="true"] { background: var(--tint-bg); color: var(--accent-text); border-color: var(--accent); }
+.stage { flex: 1; min-height: 0; padding: 0; display: flex; }
+
+/* 应用窗口：iOS 大圆角 + 玻璃标题栏 */
+.win {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
+  overflow: hidden; position: relative;
+}
+.win-actions { display: flex; gap: var(--sp-2); align-items: center; justify-content: flex-end; flex: none; }
+.win-actions button { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-2); background: var(--surface-2); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.win-actions button:hover { color: var(--fg); background: var(--surface-3); }
+.win-actions button:active { transform: scale(0.92); }
+.win-actions .win-close { color: var(--bg); background: var(--danger); }
+.win-actions .win-close:hover { background: var(--danger); color: var(--bg); }
+.win-actions svg { width: 12px; height: 12px; }
+.icon { width: 26px; height: 26px; flex: none; }
+.icon-sm { width: 16px; height: 16px; }
+
+/* 主体：应用工具栏（合并应用图标）+ 可收起列表栏 + 主区 */
+.win-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.activity {
+  width: 60px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-3) 0; background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
+  border-right: 1px solid var(--border); z-index: 1;
+}
+.act-spacer { flex: 1; }
+.act-sep { width: 16px; height: 1px; background: var(--border-strong); margin: var(--sp-1) 0; flex: none; }
+.act-btn {
+  width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2);
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); position: relative; flex: none;
+}
+.act-btn:hover { background: var(--surface-2); color: var(--fg); }
+.act-btn:active { transform: scale(0.94); }
+.act-btn[aria-current="true"] { color: var(--accent-text); background: var(--tint-bg); }
+.act-logo { color: var(--accent-text); background: var(--tint-bg); }
+.act-logo:hover { color: var(--accent-text); background: var(--tint-bg); opacity: 0.85; }
+.act-btn .dot { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--r-md); background: var(--danger); color: var(--bg); font-size: 12px; line-height: 16px; text-align: center; font-weight: 700; }
+.sidebar-wrap { width: 248px; flex: none; overflow: hidden; }
+.win[data-side-panel="terminal"] .sidebar-wrap { width: 440px; }
+.win[data-side="collapsed"] .sidebar-wrap { width: 0; }
+.win[data-focus="on"] .activity, .win[data-focus="on"] .sidebar-wrap { display: none; }
+.sidebar {
+  width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
+  border-right: 1px solid var(--border); overflow: hidden;
+}
+.win[data-side="collapsed"] .sidebar { opacity: 0; pointer-events: none; border-right-color: transparent; }
+.side-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-4) var(--sp-4) var(--sp-3); }
+.side-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+.side-actions { display: flex; gap: var(--sp-1); }
+.icon-btn { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-muted); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.icon-btn:hover { background: var(--surface-2); color: var(--fg); }
+.side-body { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+.group-card { background: var(--surface); border-radius: var(--r-lg); border: 1px solid var(--border); overflow: hidden; }
+.tree-root { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); color: var(--fg-2); font-size: 12px; letter-spacing: 0.02em; font-weight: 600; }
+.tree { list-style: none; margin: 0; padding: 0; }
+.group-card > .tree { padding: var(--sp-2); }
+.tree ul { list-style: none; margin: 0; padding-left: var(--sp-4); }
+.tree-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); text-align: left; font-size: 13px; min-height: 28px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.tree-row:hover { background: var(--surface-2); }
+.tree-row:not(.g-m):not(.g-a):not(.g-u):not(.g-d):hover { color: var(--fg); }
+.tree-row[aria-selected="true"] { background: var(--tint-bg); }
+.tree-row[aria-selected="true"]:not(.g-m):not(.g-a):not(.g-u):not(.g-d) { color: var(--fg); }
+.tree-row .chev { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
+.tree-row .fi { width: 16px; height: 16px; flex: none; }
+.tree-row .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-row .mark { font-size: 12px; flex: none; font-weight: 700; color: currentColor; }
+.g-m { color: var(--accent-text); }
+.g-a { color: var(--success); }
+.g-u { color: var(--warn); }
+.g-d { color: var(--danger); }
+.tree-row.g-m:hover, .tree-row.g-a:hover, .tree-row.g-u:hover, .tree-row.g-d:hover { color: currentColor; }
+.side-panel { display: none; }
+.side-panel { position: relative; }
+.side-panel[data-active] { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.note-list { list-style: none; margin: 0; padding: 0; }
+.note-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); min-height: 30px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.note-item:hover { background: var(--surface-2); color: var(--fg); }
+.note-item[aria-current="true"] { background: var(--tint-bg); color: var(--fg); }
+.note-item .n-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note-item .fi { width: 15px; height: 15px; flex: none; color: var(--fg-muted); }
+.note-item .kb-meta { color: var(--fg-muted); font-size: 12px; flex: none; }
+.group-card .note-item { border-radius: 0; border-bottom: 1px solid var(--border); padding: var(--sp-2) var(--sp-3); min-height: 38px; }
+.group-card .note-item:last-child { border-bottom: 0; }
+.group-card .note-item:hover { background: var(--surface-2); }
+.group-card .note-item[aria-current="true"] { background: var(--tint-bg); }
+.tag-chip { font-size: 12px; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-lg); background: var(--surface-2); color: var(--fg-2); border: 1px solid var(--border); white-space: nowrap; }
+.side-section { padding: var(--sp-4) var(--sp-2) var(--sp-2); font-size: 12px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; }
+.backlink-list { list-style: none; margin: 0; padding: 0; }
+.backlink { display: block; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; }
+.backlink:hover { background: var(--surface-2); color: var(--fg); }
+.side-search { width: 100%; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: 13px; margin-bottom: var(--sp-3); }
+.side-search::placeholder { color: var(--fg-muted); }
+.side-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint-bg); }
+.side-search:focus-visible { outline: none; }
+.side-empty { padding: var(--sp-4) var(--sp-3); text-align: left; }
+.side-empty strong { display: block; font-size: 13px; margin-bottom: var(--sp-1); color: var(--fg); }
+.side-empty span { color: var(--fg-muted); font-size: 12px; }
+.side-pad { padding: 0 var(--sp-3) var(--sp-3); }
+.tag-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.kb-entry { min-height: 44px; }
+.kb-entry .kb-ico { width: 18px; height: 18px; flex: none; color: var(--accent-text); }
+.kb-entry .kb-chev { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
+.kb-back { display: inline-flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); margin: 0 var(--sp-1) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; min-height: 30px; }
+.kb-back:hover { background: var(--surface-2); color: var(--fg); }
+.kb-back svg { width: 14px; height: 14px; transform: rotate(180deg); }
+.remote-group { margin-bottom: var(--sp-2); }
+.remote-dir { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: var(--sp-2) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; font-weight: 600; min-height: 32px; }
+.remote-dir:hover { background: var(--surface-2); color: var(--fg); }
+.remote-dir .chev { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
+.remote-dir .fi { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
+.remote-dir .count { margin-left: auto; color: var(--fg-muted); font-size: 12px; font-weight: 400; }
+.note-item[aria-current="true"] .fi { color: var(--accent-text); }
+
+/* 主区：标签栏即顶栏（左：演示/专注图标，中：分段标签，右：窗口控制） */
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--bg); position: relative; }
+.tabbar { display: flex; align-items: center; gap: var(--sp-3); height: 44px; padding: 0 var(--sp-7); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur)); border-bottom: 1px solid var(--border); flex: none; position: relative; z-index: 2; }
+.tab-left { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
+.tab-center { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); }
+.tab-right { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
+.tab-scroll { display: flex; align-items: center; gap: var(--sp-1); overflow-x: auto; scrollbar-width: none; max-width: 100%; min-width: 0; padding: var(--sp-1); background: var(--surface-2); border-radius: var(--r-md); }
+.focus-exit { width: 34px; height: 34px; display: none; place-items: center; border-radius: var(--r-md); color: var(--accent-text); background: var(--tint-bg); flex: none; transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.focus-exit:hover { background: var(--tint-bg); opacity: 0.85; }
+.focus-exit:active { transform: scale(0.94); }
+.win[data-focus="on"] .focus-exit { display: grid; }
+.win[data-focus="on"] .tabbar { padding-left: var(--sp-4); }
+.win[data-focus="on"] .tab-left .proto { display: none; }
+.win[data-focus="on"] .tab-center { justify-content: flex-start; }
+.tab-scroll::-webkit-scrollbar { display: none; }
+.tab {
+  display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); height: 28px;
+  color: var(--fg-2); white-space: nowrap; position: relative; flex: none; max-width: 190px;
+  border-radius: var(--r-md); transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  font-size: 12px;
+}
+.tab:hover { color: var(--fg); }
+.tab[aria-selected="true"] { color: var(--fg); background: var(--surface-3); box-shadow: var(--shadow-seg); }
+[data-theme="light"] .tab[aria-selected="true"] { background: var(--bg); }
+.tab .tab-label { overflow: hidden; text-overflow: ellipsis; }
+.tab .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-2); flex: none; display: none; }
+.tab[data-dirty] .tab-dot { display: block; }
+.tab[data-dirty] .tab-x { display: none; }
+.tab .tab-x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
+.tab:hover .tab-x, .tab[aria-selected="true"] .tab-x { visibility: visible; }
+.tab .tab-x:hover { background: var(--surface-2); color: var(--fg); }
+.tabbar .tab-new { width: 30px; height: 30px; display: grid; place-items: center; color: var(--fg-muted); border-radius: var(--r-md); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.tabbar .tab-new:hover { color: var(--fg); background: var(--surface-2); }
+.breadcrumb { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-5); color: var(--fg-muted); font-size: 12px; border-bottom: 1px solid var(--border); flex: none; white-space: nowrap; overflow: hidden; }
+.breadcrumb .sep { color: var(--fg-muted); }
+.breadcrumb strong { color: var(--fg-2); font-weight: 500; }
+.editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.view { flex: 1; min-height: 0; display: none; flex-direction: column; }
+.view[data-active] { display: flex; }
+.code-scroll { flex: 1; min-height: 0; overflow-x: clip; overflow-y: auto; background: var(--bg); }
+.code { display: grid; grid-template-columns: 56px 1fr; font-family: var(--font-mono); font-size: 13px; line-height: 20px; padding: var(--sp-3) 0; min-width: max-content; }
+.gutter { user-select: none; text-align: right; padding-right: var(--sp-4); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.gutter .ln { display: block; }
+.gutter .ln.cur { color: var(--fg); font-weight: 600; }
+.codebody { padding-right: var(--sp-7); white-space: pre; }
+.line { display: block; min-height: 20px; border-radius: var(--r-sm); }
+.line.cur { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent); }
+.line.sel { background: var(--select-bg); }
+.line.add { background: var(--diff-add-bg); }
+.line.del { background: var(--diff-del-bg); }
+.line.find { background: var(--find-bg); }
+.tok-k { color: var(--syn-keyword); } .tok-s { color: var(--syn-string); } .tok-n { color: var(--syn-number); }
+.tok-t { color: var(--syn-type); } .tok-f { color: var(--syn-func); } .tok-p { color: var(--syn-prop); }
+.tok-g { color: var(--syn-tag); } .tok-o { color: var(--syn-punct); } .tok-c { color: var(--fg-muted); font-style: italic; }
+.tok-m { color: var(--syn-func); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+.diag-strip { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--border); background: var(--bg); color: var(--fg-2); font-size: 12px; flex: none; }
+.diag-strip .dot-err { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); display: inline-block; margin-right: 4px; }
+.diag-strip .dot-warn { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); display: inline-block; margin-right: 4px; }
+.diag-strip .spacer { flex: 1; }
+
+/* 终端视图（主区）：左侧会话列表 + 右侧终端内容 */
+.term-wrap { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px 1fr; }
+.term-list { border-right: 1px solid var(--border); background: var(--surface); padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-1); overflow: auto; min-height: 0; }
+.term-list-title { padding: var(--sp-2) var(--sp-2) var(--sp-1); font-size: 12px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; }
+.term-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); min-height: 44px; transition: background-color var(--t-fast) var(--ease); flex: none; }
+.term-item:hover { background: var(--surface-2); color: var(--fg); }
+.term-item[aria-current="true"] { background: var(--tint-bg); color: var(--fg); }
+.term-item > svg { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
+.term-item[aria-current="true"] > svg { color: var(--accent-text); }
+.term-item .ti-text { flex: 1; min-width: 0; }
+.term-item .ti-name { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.term-item .ti-sub { display: block; font-size: 12px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.term-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+.term-head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--fg-muted); flex: none; min-height: 40px; }
+.term-head .th-title { font-family: var(--font-mono); color: var(--fg-2); }
+.term-head .spacer { flex: 1; }
+.term-state { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.term-state .sb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); display: inline-block; }
+.term-body { flex: 1; min-height: 0; overflow: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; padding: var(--sp-4); white-space: pre-wrap; color: var(--fg); }
+.term-body .prompt { color: var(--success); }
+.term-body .path { color: var(--syn-func); }
+.term-body .dim { color: var(--fg-muted); }
+.term-body .err { color: var(--danger); }
+.term-body .ok { color: var(--success); }
+.term-line { display: block; }
+.term-input-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--border); background: var(--surface); flex: none; }
+.term-input-row .prompt { color: var(--success); font-family: var(--font-mono); font-size: 13px; flex: none; }
+.term-input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font-family: var(--font-mono); font-size: 13px; color: var(--fg); caret-color: var(--accent); }
+.term-input::placeholder { color: var(--fg-muted); }
+
+/* 状态栏 */
+.statusbar { display: flex; align-items: center; gap: var(--sp-3); height: 30px; padding: 0 var(--sp-7); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur)); border-top: 1px solid var(--border); color: var(--fg-2); font-size: 12px; flex: none; white-space: nowrap; overflow: hidden; }
+.sb-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; min-width: 26px; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); font-size: 12px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.sb-btn:hover { background: var(--surface-2); color: var(--fg); }
+.statusbar .spacer { flex: 1; }
+.sb-item { display: inline-flex; align-items: center; gap: 4px; }
+.sb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-muted); display: inline-block; }
+.sb-dot.ok { background: var(--success); }
+.sb-dot.busy { background: var(--warn); }
+
+/* iOS 开关 */
+.switch { display: inline-flex; align-items: center; gap: var(--sp-2); cursor: pointer; font-size: 13px; color: var(--fg-2); position: relative; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { width: 51px; height: 31px; border-radius: 16px; background: var(--surface-3); position: relative; transition: background-color var(--t-fast) var(--ease); flex: none; }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: var(--surface); box-shadow: var(--shadow-seg); transition: transform var(--t-fast) var(--ease); }
+.switch input:checked + .track { background: var(--accent); }
+.switch input:checked + .track::after { transform: translateX(20px); background: var(--accent-contrast); }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 浮层：命令面板 / 快速打开 / 连接对话框 / 卸载提示 */
+.overlay { position: absolute; inset: 0; background: var(--overlay-bg); display: none; align-items: flex-start; justify-content: center; padding-top: calc(var(--sp-8) * 2 + var(--sp-3)); z-index: 10; backdrop-filter: blur(4px); }
+.overlay[data-open] { display: flex; }
+.palette { width: min(640px, calc(100% - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-float); }
+.palette-input { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.palette-input input { flex: 1; background: none; border: 0; outline: none; font-size: 14px; }
+.palette-input input::placeholder { color: var(--fg-muted); }
+.palette-list { list-style: none; margin: 0; padding: var(--sp-2); max-height: 320px; overflow: auto; }
+.palette-item { display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left; padding: var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); transition: background-color var(--t-fast) var(--ease); }
+.palette-item:hover, .palette-item[aria-selected="true"] { background: var(--tint-bg); color: var(--fg); }
+.palette-item .pi-ico { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
+.palette-item .pi-main { flex: 1; min-width: 0; }
+.palette-item .pi-sub { display: block; color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.palette-item .pi-key { display: flex; gap: var(--sp-1); flex: none; }
+.kbd { font-family: var(--font-mono); font-size: 12px; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--fg-2); }
+.palette-empty { padding: var(--sp-7) var(--sp-5); text-align: center; color: var(--fg-muted); }
+.palette-empty strong { display: block; color: var(--fg); font-weight: 600; margin-bottom: var(--sp-2); }
+
+/* 菜单弹出（原顶部菜单移入左下角设置入口） */
+.menu-pop { position: absolute; left: calc(60px + var(--sp-2)); bottom: 38px; width: 224px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2); box-shadow: var(--shadow-float); z-index: 20; }
+.menu-pop button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; min-height: 32px; transition: background-color var(--t-fast) var(--ease); }
+.menu-pop button:hover { background: var(--tint-bg); color: var(--fg); }
+.menu-pop .menu-sep { height: 1px; background: var(--border); margin: var(--sp-2) var(--sp-1); }
+.menu-pop .menu-key { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
+
+/* 轻提示 */
+.toast { position: absolute; left: 50%; bottom: 42px; transform: translateX(-50%); background: var(--surface-3); color: var(--fg); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-2) var(--sp-5); font-size: 12px; box-shadow: var(--shadow-float); z-index: 25; max-width: calc(100% - 48px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 对话框 */
+.dialog { width: min(560px, calc(100% - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); overflow: hidden; box-shadow: var(--shadow-float); }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-5) var(--sp-7); border-bottom: 1px solid var(--border); }
+.dialog-head h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.dialog-body { padding: var(--sp-6) var(--sp-7); display: flex; flex-direction: column; gap: var(--sp-5); }
+.dialog-foot { display: flex; justify-content: flex-end; gap: var(--sp-3); padding: var(--sp-4) var(--sp-7); border-top: 1px solid var(--border); background: var(--surface-2); }
+.field { display: flex; flex-direction: column; gap: var(--sp-2); }
+.field label { font-size: 12px; color: var(--fg-2); letter-spacing: 0.02em; }
+.field input, .field select { width: 100%; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: 13px; }
+.field input:focus { outline: none; border-color: var(--accent); }
+.field .hint { font-size: 12px; color: var(--fg-muted); }
+.radio-row { display: flex; gap: var(--sp-3); }
+.radio-card { flex: 1; display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--border-strong); border-radius: var(--r-md); cursor: pointer; background: var(--surface-2); }
+.radio-card:has(input:checked) { border-color: var(--accent); background: var(--tint-bg); }
+.radio-card input { accent-color: var(--accent); }
+.btn { padding: var(--sp-2) var(--sp-5); border-radius: var(--r-md); font-size: 13px; border: 1px solid var(--border-strong); color: var(--fg); transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); min-height: 32px; }
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: scale(0.97); }
+.btn-primary { background: var(--accent-fill); color: var(--accent-contrast); border-color: var(--accent-fill); font-weight: 600; }
+.btn-primary:hover { background: var(--accent-fill); opacity: 0.92; }
+.btn-ghost { border-color: transparent; color: var(--fg-2); }
+.btn-ghost:hover { color: var(--fg); }
+
+/* Git 工具（IDEA 风格） */
+.branch-select { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--fg); font-size: 13px; min-height: 32px; }
+.branch-select:hover { background: var(--surface-3); }
+.branch-select > svg { width: 14px; height: 14px; color: var(--accent-text); flex: none; }
+.branch-select .bs-name { flex: 1; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-select .bs-caret { color: var(--fg-muted); }
+.git-side-tabs { margin: var(--sp-3) 0 var(--sp-1); }
+.git-change { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); min-height: 34px; }
+.git-change:last-child { border-bottom: 0; }
+.git-change:hover { background: var(--surface-2); }
+.git-change > svg { width: 15px; height: 15px; flex: none; }
+.git-change .gc-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.git-change .gc-status { font-family: var(--font-mono); font-size: 12px; font-weight: 700; flex: none; }
+.git-mini { margin: var(--sp-3) 0; padding: var(--sp-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); display: flex; flex-direction: column; gap: var(--sp-2); }
+.git-mini textarea { resize: vertical; min-height: 104px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-3); font-family: var(--font-ui); font-size: 13px; line-height: 1.5; }
+.commit-msg { min-height: 104px; resize: vertical; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-3); font-family: var(--font-ui); font-size: 13px; line-height: 1.5; }
+.git-folder { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: var(--sp-2) var(--sp-3); color: var(--fg-2); font-size: 13px; min-height: 30px; text-align: left; }
+.git-folder:hover { background: var(--surface-2); color: var(--fg); }
+.git-folder > svg { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
+.git-folder .gf-icon { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
+.git-folder .gf-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 12px; }
+.git-folder .gf-count { color: var(--fg-muted); font-size: 12px; flex: none; }
+.git-tree { list-style: none; margin: 0; padding: 0; }
+.git-tree .git-change { padding-left: var(--sp-6); }
+.git-tree .git-change .gc-name { font-size: 13px; }
+.branch-pop { position: absolute; z-index: 30; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-1); }
+.branch-pop .bp-search { width: 100%; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-3); font-size: 13px; margin-bottom: var(--sp-1); min-height: 30px; }
+.branch-pop .bp-search::-webkit-search-cancel-button { display: none; }
+.branch-pop .bp-search:focus { outline: none; border-color: var(--accent); }
+.branch-pop .bp-head { padding: var(--sp-2) var(--sp-2) var(--sp-1); font-size: 12px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; }
+.branch-pop .bp-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; padding: var(--sp-2) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; min-height: 32px; }
+.branch-pop .bp-item:hover { background: var(--surface-2); color: var(--fg); }
+.branch-pop .bp-item > svg { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
+.branch-pop .bp-item .bp-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-pop .bp-item .bp-mark { color: var(--accent-text); font-size: 12px; flex: none; }
+.branch-pop .bp-item[aria-selected="true"] { color: var(--fg); }
+.branch-pop .bp-item[aria-selected="true"] > svg { color: var(--accent-text); }
+.branch-pop .bp-sep { height: 1px; background: var(--border); margin: var(--sp-1) var(--sp-1); }
+.branch-pop .bp-empty { padding: var(--sp-4); text-align: center; color: var(--fg-muted); font-size: 12px; }
+.branch-pop .bp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-1); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--border); }
+.branch-pop .bp-act { display: inline-flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2); border-radius: var(--r-md); color: var(--fg-2); font-size: 12px; min-height: 30px; white-space: nowrap; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); text-align: left; }
+.branch-pop .bp-act:hover { background: var(--surface-2); color: var(--fg); }
+.branch-pop .bp-act > svg { width: 15px; height: 15px; flex: none; color: var(--fg-muted); }
+.branch-pop .bp-act:hover > svg { color: var(--accent-text); }
+.branch-pop .bp-item { justify-content: flex-start; padding-right: var(--sp-1); }
+.branch-pop .bp-row { display: flex; align-items: center; gap: 0; border-radius: var(--r-md); }
+.branch-pop .bp-row:hover { background: var(--surface-2); }
+.branch-pop .bp-row .bp-item { flex: 1; min-width: 0; background: none; }
+.branch-pop .bp-row .bp-item:hover { background: none; }
+.branch-pop .bp-row-actions { display: none; gap: 0; padding-right: var(--sp-1); flex: none; }
+.branch-pop .bp-row:hover .bp-row-actions, .branch-pop .bp-row:focus-within .bp-row-actions { display: inline-flex; }
+.branch-pop .bp-mini { width: 24px; height: 24px; display: grid; place-items: center; border-radius: var(--r-sm); color: var(--fg-muted); }
+.branch-pop .bp-mini:hover { background: var(--surface-3); color: var(--fg); }
+.branch-pop .bp-mini > svg { width: 14px; height: 14px; }
+.branch-pop .bp-mini[data-bp-branch-act="delete"]:hover { color: var(--danger); }
+.git-mini textarea:focus { outline: none; border-color: var(--accent); }
+.git-mini-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.git-mini-actions .hint { font-size: 12px; color: var(--fg-muted); }
+.git-mini .btn { min-height: 28px; padding: var(--sp-1) var(--sp-3); font-size: 12px; }
+.git-toolbar { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-5); border-bottom: 1px solid var(--border); background: var(--bg); flex: none; min-height: 46px; }
+.git-toolbar .spacer { flex: 1; }
+.git-toolbar .branch-select { width: auto; min-width: 200px; max-width: 320px; }
+.commit-wrap { display: grid; grid-template-columns: 340px 1fr; flex: 1; min-height: 0; }
+.commit-left { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.commit-right { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.change-group-title { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4) var(--sp-1); font-size: 12px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; }
+.change-group-title input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.change-group-title .count { color: var(--fg-muted); font-weight: 400; }
+.change-list { list-style: none; margin: var(--sp-2); padding: 0; flex: 1; min-height: 0; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.change-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); min-height: 34px; transition: background-color var(--t-fast) var(--ease); }
+.change-row:last-child { border-bottom: 0; }
+.change-row:hover { background: var(--surface-2); }
+.change-row[aria-selected="true"] { background: var(--tint-bg); }
+.change-row input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
+.change-row .ci { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
+.change-row .c-path { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); font-size: 13px; }
+.change-row .c-path b { color: var(--fg); font-weight: 500; }
+.change-row .c-path span { color: var(--fg-muted); }
+.change-row .c-status { font-size: 12px; font-family: var(--font-mono); flex: none; font-weight: 700; }
+.c-warn { color: var(--warn); }
+.c-ok { color: var(--success); }
+.c-blue { color: var(--accent-text); }
+.commit-form { padding: var(--sp-4); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--sp-3); }
+.commit-msg { min-height: 84px; resize: vertical; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-3); font-family: var(--font-ui); font-size: 13px; }
+.commit-msg:focus { outline: none; border-color: var(--accent); }
+.commit-actions { display: flex; align-items: center; gap: var(--sp-3); }
+.commit-option { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: 12px; color: var(--fg-2); }
+.commit-option input { accent-color: var(--accent); width: 15px; height: 15px; }
+.commit-actions .hint { flex: 1; text-align: right; font-size: 12px; color: var(--fg-muted); }
+.commit-buttons { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.commit-buttons .btn { min-height: 30px; padding: var(--sp-1) var(--sp-4); font-size: 12px; }
+.diff-head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--fg-2); flex: none; }
+.diff-head .fname { font-family: var(--font-mono); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-head .diff-stats { display: inline-flex; gap: var(--sp-2); font-family: var(--font-mono); font-size: 12px; flex: none; }
+.diff-head .ds-add { color: var(--success); }
+.diff-head .ds-del { color: var(--danger); }
+.diff-head .spacer { flex: 1; }
+.diff-view { flex: 1; min-height: 0; overflow: auto; font-family: var(--font-mono); font-size: 13px; line-height: 20px; padding: var(--sp-3) 0; }
+.diff-line { display: grid; grid-template-columns: 44px 44px 20px 1fr; white-space: pre; }
+.diff-line .ln { color: var(--fg-muted); text-align: right; padding-right: var(--sp-3); user-select: none; font-variant-numeric: tabular-nums; }
+.diff-line .sg { text-align: center; user-select: none; color: var(--fg-muted); font-weight: 600; }
+.diff-line.add { background: var(--diff-add-bg); }
+.diff-line.add .sg { color: var(--success); }
+.diff-line.del { background: var(--diff-del-bg); }
+.diff-line.del .sg { color: var(--danger); }
+.diff-line.hunk { background: var(--surface-2); color: var(--fg-muted); }
+.diff-split { flex: 1; min-height: 0; overflow: auto; font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
+.split-head { display: grid; grid-template-columns: 1fr 1fr; background: var(--surface-2); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 1; }
+.split-head span { padding: var(--sp-2) var(--sp-4); font-family: var(--font-ui); font-size: 12px; color: var(--fg-muted); }
+.split-head span:first-child { border-right: 1px solid var(--border); }
+.split-body { display: grid; grid-template-columns: 1fr 1fr; }
+.split-side { min-width: 0; overflow-x: auto; }
+.split-side:first-child { border-right: 1px solid var(--border); }
+.split-line { display: grid; grid-template-columns: 42px 1fr; white-space: pre; min-height: 20px; }
+.split-line .ln { color: var(--fg-muted); text-align: right; padding-right: var(--sp-3); user-select: none; font-variant-numeric: tabular-nums; }
+.split-line.add { background: var(--diff-add-bg); }
+.split-line.del { background: var(--diff-del-bg); }
+.split-line.empty { background: var(--surface); }
+.log-view { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4) var(--sp-5); }
+.log-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; }
+.log-item { display: grid; grid-template-columns: 60px 88px 1fr auto; gap: var(--sp-4); align-items: center; padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); }
+.log-item:last-child { border-bottom: 0; }
+.log-item:hover { background: var(--surface-2); }
+.log-item .l-graph { width: 60px; height: 22px; color: var(--accent-text); }
+.log-item .l-hash { font-family: var(--font-mono); color: var(--accent-text); font-size: 12px; }
+.log-item .l-msg { color: var(--fg); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-item .l-meta { color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
+.branch-pill { display: inline-flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-lg); background: var(--surface-2); border: 1px solid var(--border-strong); font-size: 12px; color: var(--fg-2); }
+.segmented { display: inline-flex; background: var(--surface-2); border-radius: var(--r-md); padding: var(--sp-1); gap: var(--sp-1); }
+.seg-btn { padding: var(--sp-1) var(--sp-4); border-radius: var(--r-md); color: var(--fg-2); font-size: 12px; letter-spacing: 0.02em; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease); }
+.seg-btn:hover { color: var(--fg); }
+.seg-btn[aria-selected="true"] { background: var(--surface-3); color: var(--fg); box-shadow: var(--shadow-seg); }
+[data-theme="light"] .seg-btn[aria-selected="true"] { background: var(--bg); }
+.subtabs { display: flex; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); background: var(--bg); flex: none; align-items: center; }
+
+/* 预览视图 */
+.preview-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+.preview-bar { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-5); border-bottom: 1px solid var(--border); color: var(--fg-muted); font-size: 12px; flex: none; min-height: 42px; }
+.preview-bar .spacer { flex: 1; }
+.md-doc { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-6) var(--sp-8); max-width: 860px; width: 100%; margin: 0 auto; }
+.md-doc h1 { font-size: 26px; line-height: 1.2; margin: 0 0 var(--sp-5); letter-spacing: -0.02em; }
+.md-doc h2 { font-size: 18px; margin: var(--sp-6) 0 var(--sp-3); letter-spacing: -0.01em; border-bottom: 1px solid var(--border); padding-bottom: var(--sp-2); }
+.md-doc p { margin: 0 0 var(--sp-4); max-width: 68ch; }
+.md-doc ul { margin: 0 0 var(--sp-4); padding-left: var(--sp-6); }
+.md-doc li { margin-bottom: var(--sp-2); }
+.md-doc code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); }
+.md-doc pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-4); overflow: auto; font-family: var(--font-mono); font-size: 12px; line-height: 19px; margin: 0 0 var(--sp-4); }
+.md-doc blockquote { margin: 0 0 var(--sp-4); padding: var(--sp-1) var(--sp-4); border-left: 3px solid var(--border-strong); color: var(--fg-2); }
+.wikilink { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.tag-inline { font-size: 12px; padding: 0 var(--sp-3); border-radius: var(--r-lg); background: var(--surface-2); border: 1px solid var(--border); color: var(--fg-2); }
+.katex { font-family: var(--font-math); font-style: italic; background: var(--surface-2); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-md); }
+.mermaid { border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-5); background: var(--surface-2); display: flex; justify-content: center; margin-bottom: var(--sp-4); }
+.mermaid svg { max-width: 100%; height: auto; }
+.html-doc { flex: 1; min-height: 0; overflow: auto; background: var(--preview-bg); color: var(--preview-fg); padding: var(--sp-7) var(--sp-8); }
+.html-doc .hero { border: 1px solid var(--preview-border); border-radius: var(--r-xl); padding: var(--sp-7); background: var(--preview-surface); max-width: 720px; margin: 0 auto; }
+.html-doc .hero h1 { font-size: 26px; margin: 0 0 var(--sp-3); color: var(--preview-fg); }
+.html-doc .hero p { color: var(--preview-fg-2); margin: 0 0 var(--sp-5); }
+.html-doc .hero .cta { display: inline-block; background: var(--preview-accent); color: var(--preview-accent-fg); padding: var(--sp-3) var(--sp-5); border-radius: var(--r-lg); text-decoration: none; font-size: 13px; }
+.image-doc { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); background: var(--bg); padding: var(--sp-6); }
+.image-doc .img-meta { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
+.zoom-row { display: flex; align-items: center; gap: var(--sp-2); }
+
+/* 设置页 */
+.settings-wrap { display: grid; grid-template-columns: 200px 1fr; flex: 1; min-height: 0; background: var(--bg); }
+.settings-nav { border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); background: var(--surface); display: flex; flex-direction: column; gap: var(--sp-1); }
+.settings-nav button { display: block; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); min-height: 32px; transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.settings-nav button:hover { background: var(--surface-2); color: var(--fg); }
+.settings-nav button[aria-current="true"] { background: var(--tint-bg); color: var(--fg); }
+.settings-body { overflow: auto; padding: var(--sp-5) var(--sp-7); }
+.settings-body h2 { margin: var(--sp-2) 0 var(--sp-4); font-size: 20px; letter-spacing: -0.01em; }
+.set-group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); overflow: hidden; margin-bottom: var(--sp-6); }
+.set-row { display: grid; grid-template-columns: 220px 1fr; gap: var(--sp-5); padding: var(--sp-4); border-bottom: 1px solid var(--border); align-items: center; }
+.set-row:last-child { border-bottom: 0; }
+.set-row label { color: var(--fg); font-size: 13px; }
+.set-row .set-desc { color: var(--fg-muted); font-size: 12px; margin-top: var(--sp-1); }
+.set-row select, .set-row input[type="text"] { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: 13px; width: 100%; max-width: 380px; }
+.set-row select:focus, .set-row input[type="text"]:focus { outline: none; border-color: var(--accent); }
+.set-row .switch { justify-self: start; }
+
+/* 提示条 */
+.banner { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--border-strong); margin: var(--sp-4) var(--sp-5); font-size: 12px; color: var(--fg-2); }
+.banner strong { color: var(--fg); font-weight: 600; }
+.banner .grow { flex: 1; }
+
+/* 响应式：窄屏自动收起侧栏，保证不横向溢出 */
+@media (max-width: 980px) {
+  .sidebar-wrap { width: 208px; }
+  .commit-wrap { grid-template-columns: 240px 1fr; }
+  .settings-wrap { grid-template-columns: 150px 1fr; }
+}
+@media (max-width: 760px) {
+  .sidebar-wrap { display: none; }
+  .md-doc, .html-doc, .settings-body { padding: var(--sp-5); }
+  .set-row { grid-template-columns: 1fr; gap: var(--sp-2); }
+  .commit-wrap, .settings-wrap { grid-template-columns: 1fr; }
+  .commit-left { border-right: 0; border-bottom: 1px solid var(--border); }
+  .term-wrap { grid-template-columns: 1fr; }
+  .term-list { border-right: 0; border-bottom: 1px solid var(--border); flex-direction: row; overflow-x: auto; padding: var(--sp-2); align-items: center; }
+  .term-list-title { display: none; }
+  .term-item { min-height: 36px; width: auto; flex: none; }
+  .log-item { grid-template-columns: 72px 1fr; }
+  .log-item .l-meta { display: none; }
+  .diag-strip { display: none; }
+  .statusbar .sb-btn[title], .sb-secondary, #remote-status { display: none; }
+  .win-actions { gap: var(--sp-1); }
+  .statusbar { gap: var(--sp-2); padding: 0 var(--sp-5); }
+  .proto-pop { position: fixed; left: 12px; right: 12px; top: 52px; width: auto; max-width: none; }
+  .tabbar { gap: var(--sp-2); padding: 0 var(--sp-5); }
+  .tab-center { justify-content: flex-start; }
+  .tab-scroll { flex: 1; min-width: 0; }
+  .proto-fab { padding: 0 var(--sp-2); }
+  .proto-fab span { display: none; }
+  .menu-pop { left: 12px; right: 12px; width: auto; }
+  .term-wrap { grid-template-columns: 130px 1fr; }
+  .commit-wrap { grid-template-columns: 240px 1fr; }
+  .git-toolbar { padding: var(--sp-2) var(--sp-5); }
+  .git-toolbar .branch-select { min-width: 0; flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 015.5 5h4L12 7.5h6.5A2.5 2.5 0 0121 10v7a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h6.2L17 7.8V20a1 1 0 01-1 1H7.5a1 1 0 01-1-1V4.5a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 3.5V8H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-java" viewBox="0 0 24 24"><path d="M6.5 3.5h6.2L17 7.8V20a1 1 0 01-1 1H7.5a1 1 0 01-1-1V4.5a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 3.5V8H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 13.2h4.8v2.3a2 2 0 01-2 2h-.8a2 2 0 01-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.4 13.9h1a1.2 1.2 0 010 2.4h-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-xml" viewBox="0 0 24 24"><path d="M6.5 3.5h6.2L17 7.8V20a1 1 0 01-1 1H7.5a1 1 0 01-1-1V4.5a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 3.5V8H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 13.2l-2 2.4 2 2.4M14 13.2l2 2.4-2 2.4M12.7 12.6l-1.4 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-md" viewBox="0 0 24 24"><path d="M6.5 3.5h6.2L17 7.8V20a1 1 0 01-1 1H7.5a1 1 0 01-1-1V4.5a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 3.5V8H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.3 18v-4.2l1.9 2.2 1.9-2.2V18M15.2 13.8v3.6M13.9 16.1l1.3 1.5 1.3-1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4.5 5.5c2.5-1 5-1 7.5.5 2.5-1.5 5-1.5 7.5-.5v12c-2.5-1-5-1-7.5.5-2.5-1.5-5-1.5-7.5-.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 6v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 9.5l3 2.5-3 2.5M13 14.5h3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="13" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 7.5h.01M7 16.5h.01" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6.5" cy="5.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="6.5" cy="18.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17.5" cy="10.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 7.7v8.6M6.5 12.5h5.5a3.3 3.3 0 003.3-3.3v.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 9V6.5A2.5 2.5 0 106.5 9H9zm0 0h6m-6 0v6m6-6v6m0-6h2.5A2.5 2.5 0 1015 6.5V9zm0 6v2.5a2.5 2.5 0 102.5-2.5H15zm-6 0H6.5A2.5 2.5 0 109 17.5V15zm0 0h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1.03 1.56V21a2 2 0 11-4 0v-.09A1.7 1.7 0 008.9 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.7 1.7 0 00.34-1.87 1.7 1.7 0 00-1.56-1.03H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 8.9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06a1.7 1.7 0 001.87.34H9a1.7 1.7 0 001.03-1.56V3a2 2 0 114 0v.09a1.7 1.7 0 001.03 1.56 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06a1.7 1.7 0 00-.34 1.87V9a1.7 1.7 0 001.56 1.03H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.56 1.03z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 11-2.1-5.3M19.5 4.5v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor"/></symbol>
+  <symbol id="i-update" viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M4.5 19.5h15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pull" viewBox="0 0 24 24"><path d="M12 4v11M8 11.5l4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-push" viewBox="0 0 24 24"><path d="M12 16V5M8 8.5L12 4.5l4 4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-fetch" viewBox="0 0 24 24"><path d="M7 17.5a4 4 0 01-.6-7.95A6 6 0 0118.2 9a4.3 4.3 0 01.6 8.5M12 12v6M9.5 15.5L12 18l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 12.2l2.4 2.4 4.6-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="6" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="18" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 7v10M6 12h4a4 4 0 004-0.0V12h2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-rebase" viewBox="0 0 24 24"><path d="M5 4v16M9 8h9M9 16h9M15 5.5L18 8l-3 2.5M15 13.5L18 16l-3 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12V4.5H11l8 8-6.5 6.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7.5" cy="8.5" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+<main class="stage">
+  <div class="win" role="application" aria-label="OpenStark 编辑器" data-side="open" data-focus="off">
+    <div class="win-body">
+      <nav class="activity" aria-label="应用工具栏">
+        <button class="act-btn act-logo" id="focus-toggle" aria-label="专注模式" aria-pressed="false" title="专注模式（隐藏工具栏与侧栏）">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5.5"/><path d="M8.5 8.8l3.5 7 3.5-7"/></svg>
+        </button>
+        <span class="act-sep" aria-hidden="true"></span>
+        <button class="act-btn" data-side="files" aria-label="资源管理器" aria-current="true" title="资源管理器（点击展开/收起侧栏）">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/></svg>
+        </button>
+        <button class="act-btn" data-side="search" aria-label="搜索" aria-current="false" title="搜索">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+        </button>
+        <button class="act-btn" data-side="git" aria-label="源代码管理" aria-current="false" title="源代码管理（4 个变更）">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2.2"/><circle cx="6.5" cy="18.5" r="2.2"/><circle cx="17.5" cy="10.5" r="2.2"/><path d="M6.5 7.7v8.6M6.5 12.5h5.5a3.3 3.3 0 003.3-3.3v0.3"/></svg>
+          <span class="dot" aria-hidden="true">4</span>
+        </button>
+        <button class="act-btn" data-side="knowledge" aria-label="知识库" aria-current="false" title="知识库">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 5.5c2.5-1 5-1 7.5.5 2.5-1.5 5-1.5 7.5-.5v12c-2.5-1-5-1-7.5.5-2.5-1.5-5-1.5-7.5-.5z"/><path d="M12 6v12"/></svg>
+        </button>
+        <button class="act-btn" data-side="remote" aria-label="远程资源管理器" aria-current="false" title="远程资源管理器">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/><path d="M7.5 10h9"/></svg>
+        </button>
+        <button class="act-btn" data-side="terminal" aria-label="终端" aria-current="false" title="终端">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M7.5 9.5l3 2.5-3 2.5"/><path d="M13 14.5h3.5"/></svg>
+        </button>
+        <span class="act-spacer"></span>
+        <button class="act-btn" id="open-palette" aria-label="命令面板" title="命令面板 (Ctrl+Shift+P)">
+          <svg class="icon" aria-hidden="true"><use href="#i-command"/></svg>
+        </button>
+        <button class="act-btn" id="open-settings-btn" aria-label="菜单与设置" aria-haspopup="menu" aria-expanded="false" title="菜单与设置" aria-controls="menu-pop">
+          <svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>
+        </button>
+      </nav>
+
+      <div class="sidebar-wrap">
+      <aside class="sidebar" aria-label="侧边栏">
+        <div class="side-panel" data-panel="files" data-active>
+          <div class="side-head">
+            <span class="side-title">资源管理器</span>
+            <div class="side-actions">
+              <button class="icon-btn" aria-label="新建文件" title="新建文件"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button class="icon-btn" aria-label="新建文件夹" title="新建文件夹"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/><path d="M12 11v5M9.5 13.5h5"/></svg></button>
+              <button class="icon-btn" aria-label="刷新" title="刷新"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 11-2.1-5.3M19.5 4.5v4h-4"/></svg></button>
+            </div>
+          </div>
+          <div class="side-body">
+            <div class="tree-root">order-service</div>
+            <div class="group-card">
+              <ul class="tree" role="tree" aria-label="文件树">
+                <li role="none">
+                  <button class="tree-row" role="treeitem" aria-expanded="true" aria-selected="false"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">src</span></button>
+                  <ul role="group">
+                    <li role="none">
+                      <button class="tree-row" role="treeitem" aria-expanded="true" aria-selected="false"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">main</span></button>
+                      <ul role="group">
+                        <li role="none"><button class="tree-row" role="treeitem" aria-selected="false"><svg class="chev" aria-hidden="false"><use href="#i-chev-r"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">java</span></button></li>
+                        <li role="none"><button class="tree-row" role="treeitem" aria-selected="false"><svg class="chev"><use href="#i-chev-r"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">resources</span></button></li>
+                      </ul>
+                    </li>
+                    <li role="none"><button class="tree-row" role="treeitem" aria-selected="false"><svg class="chev"><use href="#i-chev-r"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">test</span></button></li>
+                  </ul>
+                </li>
+                <li role="none">
+                  <button class="tree-row" role="treeitem" aria-expanded="true" aria-selected="false"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name" title="src/main/java/com/acme/order">src/main/java/com/acme/order</span></button>
+                  <ul role="group">
+                    <li role="none"><button class="tree-row g-m" role="treeitem" tabindex="0" aria-selected="true" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="name">OrderService.java</span><span class="mark" title="已修改">M</span></button></li>
+                    <li role="none"><button class="tree-row g-m" role="treeitem" aria-selected="false" data-open-file="OrderController.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="name">OrderController.java</span><span class="mark" title="已修改">M</span></button></li>
+                    <li role="none"><button class="tree-row" role="treeitem" aria-selected="false" data-open-file="OrderRepository.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="name">OrderRepository.java</span></button></li>
+                  </ul>
+                </li>
+                <li role="none"><button class="tree-row g-u" role="treeitem" aria-selected="false" data-open-file="pom.xml"><svg class="fi" aria-hidden="true"><use href="#i-xml"/></svg><span class="name">pom.xml</span><span class="mark" title="未跟踪">U</span></button></li>
+                <li role="none"><button class="tree-row g-m" role="treeitem" aria-selected="false" data-open-file="README.md"><svg class="fi" aria-hidden="true"><use href="#i-md"/></svg><span class="name">README.md</span><span class="mark" title="已修改">M</span></button></li>
+                <li role="none"><button class="tree-row g-u" role="treeitem" aria-selected="false"><svg class="chev" aria-hidden="true"><use href="#i-chev-r"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">docs</span><span class="mark" title="未跟踪">U</span></button></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="side-panel" data-panel="search">
+          <div class="side-head">
+            <span class="side-title">搜索</span>
+            <div class="side-actions"><button class="icon-btn" aria-label="切换搜索选项" title="区分大小写 / 正则 / 包含"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7h15M4.5 12h9M4.5 17h12"/></svg></button></div>
+          </div>
+          <div class="side-body">
+            <label class="sr-only" for="search-q">搜索内容</label>
+            <input class="side-search" id="search-q" type="search" placeholder="在项目中搜索…" value="timeout">
+            <div class="side-section">3 个结果，来自 2 个文件</div>
+            <div class="group-card">
+              <ul class="note-list">
+                <li><button class="note-item" type="button" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderService.java <span style="color:var(--fg-muted)">L48</span></span></button></li>
+                <li><button class="note-item" type="button" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderService.java <span style="color:var(--fg-muted)">L71</span></span></button></li>
+                <li><button class="note-item" type="button" data-open-file="OrderController.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderController.java <span style="color:var(--fg-muted)">L29</span></span></button></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="side-panel" data-panel="git">
+          <div class="side-head"><span class="side-title">Git</span><div class="side-actions"><button class="icon-btn" aria-label="刷新状态" title="刷新状态"><svg class="icon-sm" aria-hidden="true"><use href="#i-refresh"/></svg></button><button class="icon-btn" aria-label="更多操作" title="更多操作"><svg class="icon-sm" aria-hidden="true"><use href="#i-more"/></svg></button></div></div>
+          <div class="side-body">
+            <button class="branch-select" type="button" id="side-branch-btn" title="切换分支"><svg aria-hidden="true"><use href="#i-branch"/></svg><span class="bs-name">feature/order-timeout</span><svg class="bs-caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+            <div class="branch-pop" id="branch-pop" role="dialog" aria-label="分支与 Git 操作" hidden>
+              <input class="bp-search" id="bp-search" type="search" placeholder="搜索分支或操作…" autocomplete="off" aria-label="搜索分支或操作">
+              <div class="bp-actions" id="bp-actions" role="toolbar" aria-label="Git 操作">
+                <button class="bp-act" type="button" data-bp-action="update" title="更新项目 (Ctrl+T)"><svg aria-hidden="true"><use href="#i-update"/></svg><span>更新</span></button>
+                <button class="bp-act" type="button" data-bp-action="pull" title="拉取 Pull"><svg aria-hidden="true"><use href="#i-pull"/></svg><span>拉取</span></button>
+                <button class="bp-act" type="button" data-bp-action="push" title="推送 Push (Ctrl+Shift+K)"><svg aria-hidden="true"><use href="#i-push"/></svg><span>推送</span></button>
+                <button class="bp-act" type="button" data-bp-action="fetch" title="获取全部远程 Fetch"><svg aria-hidden="true"><use href="#i-fetch"/></svg><span>获取</span></button>
+                <button class="bp-act" type="button" data-bp-action="commit" title="提交 Commit (Ctrl+K)"><svg aria-hidden="true"><use href="#i-commit"/></svg><span>提交</span></button>
+                <button class="bp-act" type="button" data-bp-action="merge" title="合并 Merge"><svg aria-hidden="true"><use href="#i-merge"/></svg><span>合并</span></button>
+                <button class="bp-act" type="button" data-bp-action="rebase" title="变基 Rebase"><svg aria-hidden="true"><use href="#i-rebase"/></svg><span>变基</span></button>
+                <button class="bp-act" type="button" data-bp-action="newbranch" title="新建分支 New Branch"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>新建分支</span></button>
+              </div>
+              <div id="bp-list" role="listbox" aria-label="分支">
+                <div class="bp-head">本地分支</div>
+                <div class="bp-row"><button class="bp-item" type="button" role="option" aria-selected="true" data-branch="feature/order-timeout"><svg aria-hidden="true"><use href="#i-branch"/></svg><span class="bp-name">feature/order-timeout</span><span class="bp-mark">✓</span></button><span class="bp-row-actions"><button class="bp-mini" type="button" data-bp-branch-act="merge" title="合并到当前分支" aria-label="合并 feature/order-timeout 到当前分支"><svg aria-hidden="true"><use href="#i-merge"/></svg></button><button class="bp-mini" type="button" data-bp-branch-act="rebase" title="将当前分支变基到此分支" aria-label="变基到 feature/order-timeout"><svg aria-hidden="true"><use href="#i-rebase"/></svg></button></span></div>
+                <div class="bp-row"><button class="bp-item" type="button" role="option" aria-selected="false" data-branch="main"><svg aria-hidden="true"><use href="#i-branch"/></svg><span class="bp-name">main</span></button><span class="bp-row-actions"><button class="bp-mini" type="button" data-bp-branch-act="merge" title="合并到当前分支" aria-label="合并 main 到当前分支"><svg aria-hidden="true"><use href="#i-merge"/></svg></button><button class="bp-mini" type="button" data-bp-branch-act="rebase" title="将当前分支变基到此分支" aria-label="变基到 main"><svg aria-hidden="true"><use href="#i-rebase"/></svg></button></span></div>
+                <div class="bp-row"><button class="bp-item" type="button" role="option" aria-selected="false" data-branch="release/1.4"><svg aria-hidden="true"><use href="#i-branch"/></svg><span class="bp-name">release/1.4</span></button><span class="bp-row-actions"><button class="bp-mini" type="button" data-bp-branch-act="merge" title="合并到当前分支" aria-label="合并 release/1.4 到当前分支"><svg aria-hidden="true"><use href="#i-merge"/></svg></button><button class="bp-mini" type="button" data-bp-branch-act="rebase" title="将当前分支变基到此分支" aria-label="变基到 release/1.4"><svg aria-hidden="true"><use href="#i-rebase"/></svg></button></span></div>
+                <div class="bp-sep" role="separator"></div>
+                <div class="bp-head">远程分支</div>
+                <div class="bp-row"><button class="bp-item" type="button" role="option" aria-selected="false" data-branch="origin/main"><svg aria-hidden="true"><use href="#i-server"/></svg><span class="bp-name">origin/main</span></button><span class="bp-row-actions"><button class="bp-mini" type="button" data-bp-branch-act="merge" title="合并到当前分支" aria-label="合并 origin/main 到当前分支"><svg aria-hidden="true"><use href="#i-merge"/></svg></button><button class="bp-mini" type="button" data-bp-branch-act="rebase" title="将当前分支变基到此分支" aria-label="变基到 origin/main"><svg aria-hidden="true"><use href="#i-rebase"/></svg></button></span></div>
+                <div class="bp-row"><button class="bp-item" type="button" role="option" aria-selected="false" data-branch="origin/feature/order-timeout"><svg aria-hidden="true"><use href="#i-server"/></svg><span class="bp-name">origin/feature/order-timeout</span></button><span class="bp-row-actions"><button class="bp-mini" type="button" data-bp-branch-act="merge" title="合并到当前分支" aria-label="合并 origin/feature/order-timeout 到当前分支"><svg aria-hidden="true"><use href="#i-merge"/></svg></button><button class="bp-mini" type="button" data-bp-branch-act="rebase" title="将当前分支变基到此分支" aria-label="变基到 origin/feature/order-timeout"><svg aria-hidden="true"><use href="#i-rebase"/></svg></button></span></div>
+                <div class="bp-sep" role="separator"></div>
+                <div class="bp-head">标签</div>
+                <button class="bp-item" type="button" role="option" data-branch="v1.3.0"><svg aria-hidden="true"><use href="#i-tag"/></svg><span class="bp-name">v1.3.0</span></button>
+              </div>
+              <div class="bp-empty" id="bp-empty" hidden>没有匹配的分支或操作</div>
+            </div>
+            <div class="segmented git-side-tabs" role="tablist" aria-label="Git 侧栏视图">
+              <button class="seg-btn" role="tab" aria-selected="true" data-git-side-tab="changes">本地更改</button>
+              <button class="seg-btn" role="tab" aria-selected="false" data-git-side-tab="log">历史</button>
+            </div>
+            <div data-git-side-pane="changes">
+              <div class="side-section">更改 · 4</div>
+              <div class="group-card">
+                <ul class="git-tree" role="tree" aria-label="本地更改">
+                  <li role="none">
+                    <button class="git-folder" type="button" role="treeitem" aria-expanded="true"><svg aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="gf-icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="gf-name">src/main/java/com/acme/order</span><span class="gf-count">2</span></button>
+                    <ul role="group">
+                      <li role="none"><button class="git-change" data-git-open="OrderService.java"><svg class="fi g-m" aria-hidden="true"><use href="#i-java"/></svg><span class="gc-name g-m">OrderService.java</span><span class="gc-status g-m">M</span></button></li>
+                      <li role="none"><button class="git-change" data-git-open="OrderController.java"><svg class="fi g-m" aria-hidden="true"><use href="#i-java"/></svg><span class="gc-name g-m">OrderController.java</span><span class="gc-status g-m">M</span></button></li>
+                    </ul>
+                  </li>
+                  <li role="none">
+                    <button class="git-folder" type="button" role="treeitem" aria-expanded="true"><svg aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="gf-icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="gf-name">docs</span><span class="gf-count">1</span></button>
+                    <ul role="group">
+                      <li role="none"><button class="git-change" data-git-open="docs/notes.md"><svg class="fi g-u" aria-hidden="true"><use href="#i-md"/></svg><span class="gc-name g-u">notes.md</span><span class="gc-status g-u">U</span></button></li>
+                    </ul>
+                  </li>
+                  <li role="none"><button class="git-change" data-git-open="pom.xml"><svg class="fi g-u" aria-hidden="true"><use href="#i-xml"/></svg><span class="gc-name g-u">pom.xml</span><span class="gc-status g-u">U</span></button></li>
+                </ul>
+              </div>
+              <div class="git-mini">
+                <label class="sr-only" for="side-commit-msg">提交信息</label>
+                <textarea id="side-commit-msg" placeholder="提交信息 (Ctrl+Enter 提交)"></textarea>
+                <div class="git-mini-actions"><span class="hint">已选 4 个文件</span><button class="btn btn-primary" type="button" id="side-commit-btn">提交</button></div>
+              </div>
+            </div>
+            <div data-git-side-pane="log" hidden>
+              <div class="side-section">最近提交</div>
+              <div class="group-card">
+                <ul class="backlink-list">
+                  <li><button class="backlink" data-git-open="OrderService.java">a3f91c2 · fix(order): 修复重复下单校验</button></li>
+                  <li><button class="backlink" data-git-open="OrderService.java">7d2e04b · feat(order): 新增支付准备步骤</button></li>
+                  <li><button class="backlink" data-git-open="OrderService.java">1c58be0 · chore: 升级 Spring Boot 到 3.3.5</button></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="side-panel" data-panel="knowledge">
+          <div class="side-head">
+            <span class="side-title" id="kb-title">知识库</span>
+            <div class="side-actions">
+              <button class="icon-btn" aria-label="新建笔记" title="新建笔记"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button class="icon-btn" aria-label="更多操作" title="更多操作"><svg class="icon-sm" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></svg></button>
+            </div>
+          </div>
+          <div class="side-body">
+            <div id="kb-level-list">
+              <div class="side-section">全部知识库</div>
+              <div class="group-card">
+                <button class="note-item kb-entry" data-kb-open="java">
+                  <svg class="kb-ico" aria-hidden="true"><use href="#i-book"/></svg>
+                  <span class="n-title">Java 学习笔记</span>
+                  <span class="kb-meta">12 篇</span>
+                  <svg class="kb-chev" aria-hidden="true"><use href="#i-chev-r"/></svg>
+                </button>
+                <button class="note-item kb-entry" data-kb-open="work">
+                  <svg class="kb-ico" aria-hidden="true"><use href="#i-book"/></svg>
+                  <span class="n-title">工作项目文档</span>
+                  <span class="kb-meta">5 篇</span>
+                  <svg class="kb-chev" aria-hidden="true"><use href="#i-chev-r"/></svg>
+                </button>
+                <button class="note-item kb-entry" data-kb-open="reading">
+                  <svg class="kb-ico" aria-hidden="true"><use href="#i-book"/></svg>
+                  <span class="n-title">个人阅读</span>
+                  <span class="kb-meta">8 篇</span>
+                  <svg class="kb-chev" aria-hidden="true"><use href="#i-chev-r"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="kb-level-notes" hidden>
+              <button class="kb-back" id="kb-back" type="button"><svg aria-hidden="true"><use href="#i-chev-r"/></svg>返回知识库</button>
+              <div class="side-section" id="kb-notes-title">Java 学习笔记 · 12 篇笔记</div>
+              <div class="group-card"><ul class="note-list" id="kb-note-list" role="list"></ul></div>
+              <div class="side-section">标签</div>
+              <div class="side-pad tag-row" id="kb-tags"></div>
+              <div class="side-section">反向链接</div>
+              <div class="group-card"><ul class="backlink-list" id="kb-backlinks"></ul></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="side-panel" data-panel="remote">
+          <div class="side-head"><span class="side-title">远程资源管理器</span><div class="side-actions"><button class="icon-btn" id="open-connect" aria-label="新建连接" title="新建连接"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div></div>
+          <div class="side-body">
+            <div class="side-section">目录</div>
+            <div class="remote-group">
+              <button class="remote-dir" type="button" aria-expanded="true"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>生产环境</span><span class="count">1</span></button>
+              <div class="group-card">
+                <ul class="note-list">
+                  <li><button class="note-item" data-remote="SSH prod-build-01"><svg class="fi" aria-hidden="true"><use href="#i-server"/></svg><span class="n-title">prod-build-01</span><span class="kb-meta">SSH</span></button></li>
+                </ul>
+              </div>
+            </div>
+            <div class="remote-group">
+              <button class="remote-dir" type="button" aria-expanded="true"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>测试环境</span><span class="count">1</span></button>
+              <div class="group-card">
+                <ul class="note-list">
+                  <li><button class="note-item" data-remote="SSH staging-01"><svg class="fi" aria-hidden="true"><use href="#i-server"/></svg><span class="n-title">staging-01</span><span class="kb-meta">SSH</span></button></li>
+                </ul>
+              </div>
+            </div>
+            <div class="remote-group">
+              <button class="remote-dir" type="button" aria-expanded="true"><svg class="chev" aria-hidden="true"><use href="#i-chev-d"/></svg><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>本地 WSL</span><span class="count">2</span></button>
+              <div class="group-card">
+                <ul class="note-list">
+                  <li><button class="note-item" data-remote="WSL Ubuntu-24.04"><svg class="fi" aria-hidden="true"><use href="#i-server"/></svg><span class="n-title">Ubuntu-24.04</span><span class="kb-meta">WSL</span></button></li>
+                  <li><button class="note-item" data-remote="WSL Ubuntu-22.04"><svg class="fi" aria-hidden="true"><use href="#i-server"/></svg><span class="n-title">Ubuntu-22.04</span><span class="kb-meta">WSL</span></button></li>
+                </ul>
+              </div>
+            </div>
+            <div class="side-section">工作区</div>
+            <div class="side-empty">
+              <strong>尚未连接</strong>
+              <span>选择一个已保存连接，或新建 SSH / WSL 连接以打开远端工作区。</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+      </div>
+
+      <section class="main" aria-label="编辑区">
+        <div class="tabbar">
+          <div class="tab-left">
+            <button class="focus-exit" id="focus-exit" aria-label="退出专注模式" aria-pressed="false" title="退出专注模式 (Esc)">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5.5"/><path d="M8.5 8.8l3.5 7 3.5-7"/></svg>
+            </button>
+      <div class="proto" role="group" aria-label="原型控制">
+          <div class="proto-pop" id="proto-pop" role="dialog" aria-label="原型控制" hidden>
+            <div class="proto-head">
+              <span class="proto-title">OpenStark 演示原型</span>
+              <span class="proto-badge">界面数据为示例</span>
+            </div>
+            <div class="proto-group" role="group" aria-label="屏幕切换">
+              <span class="proto-label">界面</span>
+              <button class="chip" data-screen="local" aria-pressed="true">Java 项目</button>
+              <button class="chip" data-screen="git" aria-pressed="false">Git 提交</button>
+              <button class="chip" data-screen="preview" aria-pressed="false">预览</button>
+              <button class="chip" data-screen="kb" aria-pressed="false">知识库</button>
+              <button class="chip" data-screen="remote" aria-pressed="false">SSH / WSL</button>
+              <button class="chip" data-screen="settings" aria-pressed="false">设置</button>
+              <button class="chip" data-screen="terminal" aria-pressed="false">终端</button>
+              <button class="chip" data-screen="focus" aria-pressed="false">专注模式</button>
+            </div>
+            <div class="proto-group" role="group" aria-label="主题切换">
+              <span class="proto-label">主题</span>
+              <button class="chip" id="theme-dark" aria-pressed="true">暗色</button>
+              <button class="chip" id="theme-light" aria-pressed="false">亮色</button>
+            </div>
+          </div>
+          <button class="proto-fab" id="proto-toggle" aria-expanded="false" aria-controls="proto-pop" aria-label="原型控制" title="原型控制">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/><circle cx="9" cy="7" r="1.6" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="10.5" cy="17" r="1.6" fill="currentColor" stroke="none"/></svg>
+            <span>演示</span>
+          </button>
+        </div>
+          </div>
+          <div class="tab-center">
+            <div class="tab-scroll" role="tablist" aria-label="编辑器标签">
+            <button class="tab" role="tab" aria-selected="true" data-tab="OrderService.java">
+              <span class="tab-label">OrderService.java</span><span class="tab-dot" aria-hidden="true"></span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="OrderController.java">
+              <span class="tab-label">OrderController.java</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="pom.xml" data-dirty>
+              <span class="tab-label">pom.xml</span><span class="tab-dot" aria-hidden="true"></span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="README.md">
+              <span class="tab-label">README.md</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="订单超时关闭方案.md">
+              <span class="tab-label">订单超时关闭方案.md</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="订单超时关闭方案.md ⤢" data-preview-tab>
+              <span class="tab-label">订单超时关闭方案.md ⤢</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="index.html ⤢">
+              <span class="tab-label">index.html ⤢</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="arch.png ⤢">
+              <span class="tab-label">arch.png ⤢</span>
+              <span class="tab-x" aria-hidden="true">×</span>
+            </button>
+            </div>
+            <button class="tab-new" aria-label="新建标签页" title="新建标签页"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
+          <div class="tab-right">
+        <div class="win-actions">
+          <button aria-label="最小化窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+          <button aria-label="最大化窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+          <button class="win-close" aria-label="关闭窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+        </div>          </div>
+        </div>
+        <div class="breadcrumb" aria-label="面包屑导航">
+          <span>src</span><span class="sep">›</span><span>main</span><span class="sep">›</span><span>java</span><span class="sep">›</span><span>com.acme.order</span><span class="sep">›</span><strong>OrderService.java</strong><span class="sep">›</span><span>OrderService</span><span class="sep">›</span><span>createOrder</span>
+        </div>
+
+        <div class="editor-wrap">
+          <div class="view" data-view="OrderService.java" data-active>
+            <div class="code-scroll" tabindex="0" aria-label="代码编辑器">
+              <div class="code" aria-hidden="true">
+                <div class="gutter"><span class="ln">1</span><span class="ln">2</span><span class="ln">3</span><span class="ln">4</span><span class="ln">5</span><span class="ln">6</span><span class="ln">7</span><span class="ln">8</span><span class="ln">9</span><span class="ln">10</span><span class="ln">11</span><span class="ln">12</span><span class="ln">13</span><span class="ln">14</span><span class="ln">15</span><span class="ln">16</span><span class="ln">17</span><span class="ln">18</span><span class="ln">19</span><span class="ln">20</span><span class="ln cur">21</span><span class="ln">22</span><span class="ln">23</span><span class="ln">24</span><span class="ln">25</span><span class="ln">26</span><span class="ln">27</span><span class="ln">28</span><span class="ln">29</span><span class="ln">30</span><span class="ln mark-mod">31</span><span class="ln">32</span><span class="ln">33</span><span class="ln">34</span><span class="ln">35</span><span class="ln">36</span></div>
+                <div class="codebody"><span class="line cur"><span class="tok-k">package</span> com.acme.order;</span><span class="line"> </span><span class="line"><span class="tok-k">import</span> org.springframework.stereotype.Service;</span><span class="line"><span class="tok-k">import</span> org.springframework.transaction.annotation.Transactional;</span><span class="line"> </span><span class="line"><span class="tok-t">@Service</span></span><span class="line"><span class="tok-k">public class</span> <span class="tok-t">OrderService</span> {</span><span class="line"> </span><span class="line">    <span class="tok-k">private final</span> <span class="tok-t">OrderRepository</span> repository;</span><span class="line">    <span class="tok-k">private final</span> <span class="tok-t">PaymentClient</span> paymentClient;</span><span class="line"> </span><span class="line">    <span class="tok-k">public</span> <span class="tok-f">OrderService</span>(<span class="tok-t">OrderRepository</span> repository,</span><span class="line">            <span class="tok-t">PaymentClient</span> paymentClient) {</span><span class="line">        <span class="tok-k">this</span>.repository = repository;</span><span class="line">        <span class="tok-k">this</span>.paymentClient = paymentClient;</span><span class="line">    }</span><span class="line"> </span><span class="line">    <span class="tok-t">@Transactional</span></span><span class="line">    <span class="tok-k">public</span> <span class="tok-t">Order</span> <span class="tok-f">createOrder</span>(<span class="tok-t">CreateOrderCommand</span> cmd) {</span><span class="line">        <span class="tok-t">Order</span> order = <span class="tok-t">Order</span>.<span class="tok-f">of</span>(cmd);</span><span class="line">        <span class="tok-k">if</span> (repository.<span class="tok-f">existsByNo</span>(order.<span class="tok-f">getNo</span>())) {</span><span class="line">            <span class="tok-k">throw new</span> <span class="tok-t">DuplicateOrderException</span>(order.<span class="tok-f">getNo</span>());</span><span class="line">        }</span><span class="line"> </span><span class="line">        <span class="tok-c">// 调用支付前先落库，失败由定时任务补偿</span></span><span class="line">        repository.<span class="tok-f">save</span>(order);</span><span class="line">        paymentClient.<span class="tok-f">prepare</span>(order);</span><span class="line">        <span class="tok-k">return</span> order;</span><span class="line">    }</span><span class="line"> </span><span class="line">    <span class="tok-k">public void</span> <span class="tok-f">closeExpired</span>() {</span><span class="line">        <span class="tok-t">List</span>&lt;<span class="tok-t">Order</span>&gt; expired = repository.<span class="tok-f">findExpired</span>();</span><span class="line">        expired.<span class="tok-f">forEach</span>(<span class="tok-p">o</span> -&gt; o.<span class="tok-f">markClosed</span>());</span><span class="line">    }</span><span class="line">}</span></div>
+              </div>
+            </div>
+            <div class="diag-strip" role="status">
+              <span><span class="dot-err" aria-hidden="true"></span>1 个错误</span>
+              <span><span class="dot-warn" aria-hidden="true"></span>1 个警告</span>
+              <span class="spacer"></span>
+              <span>行 21，列 9</span><span>空格: 4</span><span>UTF-8</span><span>LF</span><span>Java</span>
+            </div>
+          </div>
+
+          <div class="view" data-view="OrderController.java">
+            <div class="code-scroll" tabindex="0" aria-label="代码编辑器">
+              <div class="code" aria-hidden="true">
+                <div class="gutter"><span class="ln">1</span><span class="ln">2</span><span class="ln">3</span><span class="ln">4</span><span class="ln">5</span><span class="ln">6</span><span class="ln cur">7</span><span class="ln">8</span><span class="ln">9</span><span class="ln">10</span><span class="ln">11</span><span class="ln">12</span><span class="ln">13</span><span class="ln">14</span><span class="ln">15</span><span class="ln">16</span></div>
+                <div class="codebody"><span class="line"><span class="tok-k">package</span> com.acme.order;</span><span class="line"> </span><span class="line"><span class="tok-k">import</span> org.springframework.web.bind.annotation.*;</span><span class="line"> </span><span class="line"><span class="tok-t">@RestController</span></span><span class="line"><span class="tok-t">@RequestMapping</span>(<span class="tok-s">"/api/orders"</span>)</span><span class="line"><span class="tok-k">public class</span> <span class="tok-t">OrderController</span> {</span><span class="line">    <span class="tok-k">private final</span> <span class="tok-t">OrderService</span> orderService;</span><span class="line"> </span><span class="line">    <span class="tok-t">@PostMapping</span></span><span class="line">    <span class="tok-k">public</span> <span class="tok-t">Order</span> <span class="tok-f">create</span>(<span class="tok-t">@RequestBody</span> <span class="tok-t">CreateOrderCommand</span> cmd) {</span><span class="line">        <span class="tok-k">return</span> orderService.<span class="tok-f">createOrder</span>(cmd);</span><span class="line">    }</span><span class="line">}</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="pom.xml">
+            <div class="code-scroll" tabindex="0" aria-label="代码编辑器">
+              <div class="code" aria-hidden="true">
+                <div class="gutter"><span class="ln">1</span><span class="ln">2</span><span class="ln">3</span><span class="ln cur">4</span><span class="ln">5</span><span class="ln">6</span><span class="ln">7</span><span class="ln">8</span><span class="ln">9</span><span class="ln">10</span><span class="ln">11</span><span class="ln">12</span><span class="ln">13</span><span class="ln">14</span><span class="ln">15</span><span class="ln">16</span><span class="ln">17</span><span class="ln">18</span><span class="ln">19</span><span class="ln">20</span><span class="ln">21</span><span class="ln">22</span><span class="ln">23</span></div>
+                <div class="codebody"><span class="line"><span class="tok-o">&lt;</span><span class="tok-g">project</span> <span class="tok-p">xmlns</span>=<span class="tok-s">"http://maven.apache.org/POM/4.0.0"</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">modelVersion</span><span class="tok-o">&gt;</span>4.0.0<span class="tok-o">&lt;/</span><span class="tok-g">modelVersion</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">groupId</span><span class="tok-o">&gt;</span>com.acme<span class="tok-o">&lt;/</span><span class="tok-g">groupId</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">artifactId</span><span class="tok-o">&gt;</span>order-service<span class="tok-o">&lt;/</span><span class="tok-g">artifactId</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">version</span><span class="tok-o">&gt;</span>1.4.0<span class="tok-o">&lt;/</span><span class="tok-g">version</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">properties</span><span class="tok-o">&gt;</span></span><span class="line">    <span class="tok-o">&lt;</span><span class="tok-g">java.version</span><span class="tok-o">&gt;</span>17<span class="tok-o">&lt;/</span><span class="tok-g">java.version</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;/</span><span class="tok-g">properties</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;</span><span class="tok-g">dependencies</span><span class="tok-o">&gt;</span></span><span class="line">    <span class="tok-o">&lt;</span><span class="tok-g">dependency</span><span class="tok-o">&gt;</span></span><span class="line">      <span class="tok-o">&lt;</span><span class="tok-g">groupId</span><span class="tok-o">&gt;</span>org.springframework.boot<span class="tok-o">&lt;/</span><span class="tok-g">groupId</span><span class="tok-o">&gt;</span></span><span class="line">      <span class="tok-o">&lt;</span><span class="tok-g">artifactId</span><span class="tok-o">&gt;</span>spring-boot-starter-web<span class="tok-o">&lt;/</span><span class="tok-g">artifactId</span><span class="tok-o">&gt;</span></span><span class="line">    <span class="tok-o">&lt;/</span><span class="tok-g">dependency</span><span class="tok-o">&gt;</span></span><span class="line">  <span class="tok-o">&lt;/</span><span class="tok-g">dependencies</span><span class="tok-o">&gt;</span></span><span class="line"><span class="tok-o">&lt;/</span><span class="tok-g">project</span><span class="tok-o">&gt;</span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="README.md">
+            <div class="preview-wrap">
+              <div class="preview-bar"><span>Markdown 预览 · WebView2</span><span class="spacer"></span><button class="chip" data-action="toggle-preview">在编辑器中打开</button></div>
+              <div class="md-doc">
+                <h1>order-service</h1>
+                <p>演示项目：订单服务。基于 Spring Boot 的订单创建、支付准备与超时关闭。相关设计见 <button class="wikilink" data-kb-note="order-timeout">订单超时关闭方案</button>。</p>
+                <h2>本地运行</h2>
+                <pre><code>./mvnw spring-boot:run</code></pre>
+                <p>启动后访问 <code>http://localhost:8080/api/orders</code>。提交前请先执行 <code>./mvnw test</code>。</p>
+                <h2>接口</h2>
+                <ul>
+                  <li><code>POST /api/orders</code> 创建订单</li>
+                  <li><code>GET /api/orders/{no}</code> 查询订单</li>
+                </ul>
+                <p>运行环境变量与连接配置见部署文档。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="订单超时关闭方案.md">
+            <div class="code-scroll" tabindex="0" aria-label="Markdown 编辑器">
+              <div class="code" aria-hidden="true">
+                <div class="gutter"><span class="ln">1</span><span class="ln">2</span><span class="ln">3</span><span class="ln">4</span><span class="ln">5</span><span class="ln cur">6</span><span class="ln">7</span><span class="ln">8</span><span class="ln">9</span><span class="ln">10</span><span class="ln">11</span><span class="ln">12</span><span class="ln">13</span><span class="ln">14</span><span class="ln">15</span><span class="ln">16</span></div>
+                <div class="codebody"><span class="line"><span class="tok-k">#</span> 订单超时关闭方案</span><span class="line"> </span><span class="line"><span class="tok-c">标签：#java #spring</span></span><span class="line"> </span><span class="line"><span class="tok-k">##</span> 背景</span><span class="line cur">未支付订单在 30 分钟后应自动关闭，关闭前调用 <span class="tok-f">[[Spring 事务传播行为]]</span> 中的补偿逻辑。</span><span class="line"> </span><span class="line"><span class="tok-k">##</span> 方案</span><span class="line">1. 创建订单时写入 <span class="tok-s">`expire_at`</span> 字段</span><span class="line">2. 定时任务每 5 分钟扫描一次，分批关闭</span><span class="line">3. 关单失败记录告警指标</span><span class="line"> </span><span class="line"><span class="tok-k">##</span> 公式</span><span class="line">超时阈值 $T = 30 \times 60$ 秒。</span><span class="line"> </span><span class="line"><span class="tok-k">##</span> 状态流转</span><span class="line"><span class="tok-s">```mermaid</span></span><span class="line"><span class="tok-s">CREATED --&gt; PREPARED --&gt; PAID</span></span><span class="line"><span class="tok-s">CREATED --&gt; CLOSED</span></span><span class="line"><span class="tok-s">```</span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="订单超时关闭方案.md ⤢">
+            <div class="preview-wrap">
+              <div class="preview-bar">
+                <span>Markdown 预览 · WebView2 渲染</span><span class="spacer"></span>
+                <span>同步滚动</span>
+                <button class="chip" data-action="scroll-sync" aria-pressed="true">已开启</button>
+                <button class="chip" data-action="lock-preview" aria-pressed="false">锁定</button>
+              </div>
+              <div class="md-doc" id="md-preview">
+                <h1>订单超时关闭方案</h1>
+                <p><span class="tag-inline">#java</span> <span class="tag-inline">#spring</span></p>
+                <h2>背景</h2>
+                <p>未支付订单在 30 分钟后应自动关闭，关闭前调用 <button class="wikilink" data-kb-note="spring-tx">Spring 事务传播行为</button> 中的补偿逻辑。</p>
+                <h2>方案</h2>
+                <ol>
+                  <li>创建订单时写入 <code>expire_at</code> 字段</li>
+                  <li>定时任务每 5 分钟扫描一次，分批关闭</li>
+                  <li>关单失败记录告警指标</li>
+                </ol>
+                <h2>公式</h2>
+                <p>超时阈值 <span class="katex">T = 30 × 60</span> 秒，即 <span class="katex">T = 1800</span>。KaTeX 渲染。</p>
+                <h2>状态流转</h2>
+                <div class="mermaid" role="img" aria-label="订单状态流转图：CREATED 到 PREPARED 到 PAID，CREATED 到 CLOSED">
+                  <svg viewBox="0 0 520 120" width="520" height="120" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                    <rect x="12" y="44" width="112" height="36" rx="8" stroke="var(--syn-func)"/>
+                    <text x="68" y="67" text-anchor="middle" fill="var(--fg)" stroke="none" font-size="12" font-family="Consolas, monospace">CREATED</text>
+                    <rect x="204" y="8" width="112" height="36" rx="8" stroke="var(--success)"/>
+                    <text x="260" y="31" text-anchor="middle" fill="var(--fg)" stroke="none" font-size="12" font-family="Consolas, monospace">PAID</text>
+                    <rect x="204" y="80" width="112" height="36" rx="8" stroke="var(--fg-muted)"/>
+                    <text x="260" y="103" text-anchor="middle" fill="var(--fg)" stroke="none" font-size="12" font-family="Consolas, monospace">CLOSED</text>
+                    <path d="M124 56 H162 V26 H204" stroke="var(--fg-2)"/>
+                    <path d="M196 26 l8 0 l-4 5 z" fill="var(--fg-2)" stroke="none"/>
+                    <path d="M124 68 H162 V98 H204" stroke="var(--fg-2)"/>
+                    <path d="M196 98 l8 0 l-4 5 z" fill="var(--fg-2)" stroke="none"/>
+                    <text x="376" y="70" fill="var(--fg-muted)" stroke="none" font-size="12">Mermaid 渲染</text>
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="index.html ⤢">
+            <div class="preview-wrap">
+              <div class="preview-bar"><span>HTML 预览 · WebView2 渲染</span><span class="spacer"></span><button class="chip" data-action="toggle-preview">查看源码</button></div>
+              <div class="html-doc">
+                <div class="hero">
+                  <h1>Order API 文档</h1>
+                  <p>演示页面：这是一个在标签页内直接渲染的 HTML 文件，随窗口缩放自动适配。</p>
+                  <a class="cta" href="#">打开接口列表</a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="arch.png ⤢">
+            <div class="preview-wrap">
+              <div class="preview-bar"><span>图片查看 · 架构图 arch.png</span><span class="spacer"></span><span class="zoom-row"><button class="chip" data-action="zoom-out">−</button><span>100%</span><button class="chip" data-action="zoom-in">＋</button></span></div>
+              <div class="image-doc">
+                <svg viewBox="0 0 480 240" width="480" height="240" role="img" aria-label="演示架构图：浏览器 → 网关 → 订单服务 → 数据库">
+                  <rect x="12" y="96" width="104" height="48" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+                  <text x="64" y="124" text-anchor="middle" fill="var(--fg)" font-size="13">浏览器</text>
+                  <rect x="172" y="96" width="104" height="48" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+                  <text x="224" y="124" text-anchor="middle" fill="var(--fg)" font-size="13">API 网关</text>
+                  <rect x="332" y="96" width="104" height="48" rx="12" fill="var(--surface-2)" stroke="var(--accent)"/>
+                  <text x="384" y="124" text-anchor="middle" fill="var(--fg)" font-size="13">订单服务</text>
+                  <path d="M116 120 H172" stroke="var(--fg-muted)" stroke-width="1.6" stroke-linecap="round"/>
+                  <path d="M276 120 H332" stroke="var(--fg-muted)" stroke-width="1.6" stroke-linecap="round"/>
+                  <path d="M384 144 V180" stroke="var(--fg-muted)" stroke-width="1.6" stroke-linecap="round"/>
+                  <rect x="332" y="180" width="104" height="40" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+                  <text x="384" y="205" text-anchor="middle" fill="var(--fg)" font-size="13">数据库</text>
+                </svg>
+                <span class="img-meta">演示图 · 480 × 240 · PNG</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="git-commit">
+            <div class="git-toolbar">
+              <div class="segmented" role="tablist" aria-label="Git 视图">
+                <button class="seg-btn" role="tab" aria-selected="true" data-git-tab="commit">提交</button>
+                <button class="seg-btn" role="tab" aria-selected="false" data-git-tab="log">日志</button>
+              </div>
+              <span class="spacer"></span>
+            </div>
+            <div class="commit-wrap" data-git-pane="commit">
+              <div class="commit-left">
+                <div class="change-group-title"><input type="checkbox" checked aria-label="全选变更"> 更改 <span class="count">· 4</span></div>
+                <ul class="change-list" role="list">
+                  <li class="change-row" aria-selected="true" data-change-row="OrderService.java">
+                    <input type="checkbox" checked aria-label="勾选 OrderService.java" id="chk-1">
+                    <svg class="ci" aria-hidden="true"><use href="#i-java"/></svg>
+                    <label for="chk-1" class="c-path"><b>OrderService.java</b> <span>src/main/java/com/acme/order</span></label>
+                    <span class="c-status c-blue">M</span>
+                  </li>
+                  <li class="change-row" data-change-row="OrderController.java">
+                    <input type="checkbox" checked aria-label="勾选 OrderController.java" id="chk-2">
+                    <svg class="ci" aria-hidden="true"><use href="#i-java"/></svg>
+                    <label for="chk-2" class="c-path"><b>OrderController.java</b> <span>src/main/java/com/acme/order</span></label>
+                    <span class="c-status c-blue">M</span>
+                  </li>
+                  <li class="change-row" data-change-row="pom.xml">
+                    <input type="checkbox" checked aria-label="勾选 pom.xml" id="chk-3">
+                    <svg class="ci" aria-hidden="true"><use href="#i-xml"/></svg>
+                    <label for="chk-3" class="c-path"><b>pom.xml</b> <span>order-service</span></label>
+                    <span class="c-status c-ok">U</span>
+                  </li>
+                  <li class="change-row" data-change-row="docs/notes.md">
+                    <input type="checkbox" aria-label="勾选 docs/notes.md" id="chk-4">
+                    <svg class="ci" aria-hidden="true"><use href="#i-md"/></svg>
+                    <label for="chk-4" class="c-path"><b>docs/notes.md</b> <span>docs</span></label>
+                    <span class="c-status c-ok">U</span>
+                  </li>
+                </ul>
+                <div class="commit-form">
+                  <label class="sr-only" for="commit-msg">提交信息</label>
+                  <textarea class="commit-msg" id="commit-msg" placeholder="提交信息（可使用 IDEA 风格自动补全）">fix(order): 订单超时关闭改用分批扫描
+
+- 定时任务每 5 分钟扫描一批过期订单
+- 关单失败写入告警指标</textarea>
+                  <div class="commit-actions">
+                    <span class="hint" id="commit-hint">已勾选 3 个文件</span>
+                  </div>
+                  <div class="commit-actions">
+                    <label class="commit-option"><input type="checkbox" id="amend-chk"> 修改上次提交</label>
+                    <span class="spacer" style="flex:1"></span>
+                    <div class="commit-buttons">
+                      <button class="btn" type="button" id="btn-commit">提交</button>
+                      <button class="btn btn-primary" type="button" id="btn-commit-push">提交并推送</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="commit-right">
+                <div class="diff-head">
+                  <span class="fname" id="diff-fname">OrderService.java</span>
+                  <span class="diff-stats" id="diff-stats"><span class="ds-add">+5</span> <span class="ds-del">−1</span></span>
+                  <span class="spacer"></span>
+                  <div class="segmented" role="group" aria-label="差异视图模式">
+                    <button class="seg-btn" type="button" aria-pressed="true" data-diff-mode="unified">统一</button>
+                    <button class="seg-btn" type="button" aria-pressed="false" data-diff-mode="split">并排</button>
+                  </div>
+                  <button class="chip" type="button" data-action="diff-ignore-ws" aria-pressed="true">忽略空白</button>
+                </div>
+                <div class="diff-view" id="diff-view" role="region" aria-label="差异视图"></div>
+                <div class="diff-split" id="diff-split" role="region" aria-label="并排差异视图" hidden>
+                  <div class="split-head"><span>修改前</span><span>修改后</span></div>
+                  <div class="split-body" id="split-body"></div>
+                </div>
+              </div>
+            </div>
+            <div class="commit-wrap" data-git-pane="log" hidden>
+              <div class="log-view" style="grid-column:1 / -1">
+                <div class="log-card">
+                  <div class="log-item"><svg class="l-graph" viewBox="0 0 60 22" aria-hidden="true"><circle cx="10" cy="11" r="4" fill="var(--accent-text)" stroke="none"/><path d="M14 11h40" stroke="currentColor" stroke-width="1.6" fill="none"/></svg><span class="l-hash">a3f91c2</span><span class="l-msg">fix(order): 修复重复下单校验</span><span class="l-meta">刘泽志 · 2 小时前</span></div>
+                  <div class="log-item"><svg class="l-graph" viewBox="0 0 60 22" aria-hidden="true"><circle cx="10" cy="11" r="4" fill="var(--success)" stroke="none"/><path d="M14 11h40M10 4v14" stroke="currentColor" stroke-width="1.6" fill="none"/></svg><span class="l-hash">7d2e04b</span><span class="l-msg">feat(order): 新增支付准备步骤</span><span class="l-meta">刘泽志 · 昨天</span></div>
+                  <div class="log-item"><svg class="l-graph" viewBox="0 0 60 22" aria-hidden="true"><circle cx="10" cy="11" r="4" fill="var(--fg-muted)" stroke="none"/><path d="M14 11h40M10 4v14" stroke="currentColor" stroke-width="1.6" fill="none"/></svg><span class="l-hash">1c58be0</span><span class="l-msg">chore: 升级 Spring Boot 到 3.3.5</span><span class="l-meta">刘泽志 · 3 天前</span></div>
+                  <div class="log-item"><svg class="l-graph" viewBox="0 0 60 22" aria-hidden="true"><circle cx="10" cy="11" r="4" fill="var(--fg-muted)" stroke="none"/><path d="M14 11h40" stroke="currentColor" stroke-width="1.6" fill="none"/></svg><span class="l-hash">9e40d1a</span><span class="l-msg">docs: 补充接口说明</span><span class="l-meta">刘泽志 · 上周</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="terminal">
+            <div class="term-wrap">
+              <div class="term-list" role="listbox" aria-label="终端会话">
+                <div class="term-list-title">已打开的终端</div>
+                <button class="term-item" role="option" data-term="1" aria-current="true">
+                  <svg aria-hidden="true"><use href="#i-terminal"/></svg>
+                  <span class="ti-text"><span class="ti-name">order-service</span><span class="ti-sub">./mvnw spring-boot:run</span></span>
+                </button>
+                <button class="term-item" role="option" data-term="2" aria-current="false">
+                  <svg aria-hidden="true"><use href="#i-terminal"/></svg>
+                  <span class="ti-text"><span class="ti-name">mvn test</span><span class="ti-sub">./mvnw test</span></span>
+                </button>
+                <button class="term-item" role="option" data-term="3" aria-current="false">
+                  <svg aria-hidden="true"><use href="#i-terminal"/></svg>
+                  <span class="ti-text"><span class="ti-name">build</span><span class="ti-sub">./mvnw -pl order-service package</span></span>
+                </button>
+              </div>
+              <div class="term-main">
+                <div class="term-head">
+                  <span class="th-title" id="term-title">order-service — ./mvnw spring-boot:run</span>
+                  <span class="spacer"></span>
+                  <span class="term-state"><span class="sb-dot" aria-hidden="true"></span>运行中</span>
+                  <button class="icon-btn" id="term-clear" aria-label="清空终端" title="清空终端"><svg class="icon-sm" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+                </div>
+                <div class="term-body" id="term-log" role="log" aria-label="终端输出"></div>
+                <div class="term-input-row">
+                  <span class="prompt" aria-hidden="true">➜</span>
+                  <label class="sr-only" for="term-input">终端输入</label>
+                  <input class="term-input" id="term-input" placeholder="输入命令，Enter 执行（演示）" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view" data-view="settings">
+            <div class="settings-wrap">
+              <nav class="settings-nav" aria-label="设置分类">
+                <button aria-current="true">编辑器</button>
+                <button>终端</button>
+                <button>Git</button>
+                <button>外观</button>
+              </nav>
+              <div class="settings-body">
+                <h2>编辑器</h2>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div><label for="set-font">字体</label><div class="set-desc">用于代码与终端</div></div>
+                    <select id="set-font"><option>Cascadia Code</option><option>JetBrains Mono</option><option>Consolas</option></select>
+                  </div>
+                  <div class="set-row">
+                    <div><label for="set-size">字号</label><div class="set-desc">13px 为默认值</div></div>
+                    <input id="set-size" type="text" value="13" style="max-width:120px">
+                  </div>
+                  <div class="set-row">
+                    <div><label for="set-tab">缩进</label><div class="set-desc">Tab 宽度与空格转换</div></div>
+                    <select id="set-tab"><option>4 空格</option><option>2 空格</option></select>
+                  </div>
+                  <div class="set-row">
+                    <div><label for="lsp-path">Language server 路径</label><div class="set-desc">留空时从本机 PATH 与常见安装目录探测</div></div>
+                    <input id="lsp-path" type="text" placeholder="C:\tools\jdtls\bin\jdtls.bat">
+                  </div>
+                  <div class="set-row">
+                    <div><label for="set-autosave">自动保存</label><div class="set-desc">切换标签页时保存未修改的脏文件</div></div>
+                    <label class="switch"><input id="set-autosave" type="checkbox" checked aria-label="自动保存"><span class="track" aria-hidden="true"></span></label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="statusbar" aria-label="状态栏">
+          <button class="sb-btn sb-secondary" title="问题" data-side-target="problems"><span class="sb-item">⊗1 ⚠1</span></button>
+          <span class="spacer"></span>
+          <button class="sb-btn" data-side-target="remote" id="remote-status">本地 · order-service</button>
+          <button class="sb-btn" title="Tab 宽度">空格: 4</button>
+          <button class="sb-btn" title="编码">UTF-8</button>
+          <button class="sb-btn" title="换行符">LF</button>
+          <button class="sb-btn" title="语言模式">Java</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- 主菜单弹层：原顶部 文件/编辑/选择/查看 等全部收进左下角设置入口 -->
+    <div class="menu-pop" id="menu-pop" role="menu" aria-label="主菜单" hidden>
+      <button role="menuitem" data-menu="文件">文件<span class="menu-key">Alt+F</span></button>
+      <button role="menuitem" data-menu="编辑">编辑<span class="menu-key">Alt+E</span></button>
+      <button role="menuitem" data-menu="选择">选择</button>
+      <button role="menuitem" data-menu="查看">查看</button>
+      <button role="menuitem" data-menu="转到">转到</button>
+      <button role="menuitem" data-menu="运行">运行</button>
+      <button role="menuitem" data-menu="终端">终端</button>
+      <button role="menuitem" data-menu="帮助">帮助</button>
+      <div class="menu-sep" role="separator"></div>
+      <button role="menuitem" data-menu="palette">命令面板<span class="menu-key">Ctrl+Shift+P</span></button>
+      <button role="menuitem" data-menu="focus">专注模式<span class="menu-key">Ctrl+Shift+F</span></button>
+      <button role="menuitem" data-menu="settings">设置<span class="menu-key">Ctrl+,</span></button>
+    </div>
+
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- 浮层 1：命令面板 -->
+    <div class="overlay" id="overlay-palette" role="presentation">
+      <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+        <div class="palette-input">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <label class="sr-only" for="palette-q">输入命令或文件名</label>
+          <input id="palette-q" placeholder="输入命令，或按 Ctrl+P 快速打开文件…" autocomplete="off">
+        </div>
+        <ul class="palette-list" id="palette-list" role="listbox" aria-label="匹配结果">
+          <li><button class="palette-item" role="option" aria-selected="true" data-palette="git-commit"><svg class="pi-ico" aria-hidden="true"><use href="#i-branch"/></svg><span class="pi-main">Git: 打开提交窗口</span><span class="pi-key"><span class="kbd">Ctrl+Shift+K</span></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="preview-md"><svg class="pi-ico" aria-hidden="true"><use href="#i-md"/></svg><span class="pi-main">Markdown: 打开预览到侧边<span class="pi-sub">当前文件 · 订单超时关闭方案.md</span></span><span class="pi-key"><span class="kbd">Ctrl+K</span><span class="kbd">V</span></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="remote"><svg class="pi-ico" aria-hidden="true"><use href="#i-server"/></svg><span class="pi-main">Remote: 连接到 WSL / SSH…</span><span class="pi-key"></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="focus"><svg class="pi-ico" aria-hidden="true"><use href="#i-command"/></svg><span class="pi-main">视图: 切换专注模式</span><span class="pi-key"><span class="kbd">Ctrl+Shift+F</span></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="settings"><svg class="pi-ico" aria-hidden="true"><use href="#i-gear"/></svg><span class="pi-main">设置: 打开编辑器设置</span><span class="pi-key"><span class="kbd">Ctrl+,</span></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="theme"><svg class="pi-ico" aria-hidden="true"><use href="#i-folder"/></svg><span class="pi-main">外观: 切换亮色 / 暗色主题</span><span class="pi-key"></span></button></li>
+          <li><button class="palette-item" role="option" data-palette="kb"><svg class="pi-ico" aria-hidden="true"><use href="#i-book"/></svg><span class="pi-main">知识库: 打开笔记「订单超时关闭方案」</span><span class="pi-key"></span></button></li>
+        </ul>
+        <div class="palette-empty" id="palette-empty" hidden><strong>没有匹配的命令</strong>换一个关键词，或按 Esc 关闭。</div>
+      </div>
+    </div>
+
+    <!-- 浮层 2：快速打开文件 -->
+    <div class="overlay" id="overlay-quick" role="presentation">
+      <div class="palette" role="dialog" aria-modal="true" aria-label="快速打开文件">
+        <div class="palette-input">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 016 5h4l2 2.5h6a2.5 2.5 0 012.5 2.5v7a2.5 2.5 0 01-2.5 2.5H6a2.5 2.5 0 01-2.5-2.5z"/></svg>
+          <label class="sr-only" for="quick-q">输入文件名</label>
+          <input id="quick-q" placeholder="按文件名快速打开… (Ctrl+P)" autocomplete="off">
+        </div>
+        <ul class="palette-list" id="quick-list" role="listbox" aria-label="匹配文件">
+          <li><button class="palette-item" role="option" aria-selected="true" data-open-file="OrderService.java"><span class="pi-main">OrderService.java<span class="pi-sub">src/main/java/com/acme/order</span></span></button></li>
+          <li><button class="palette-item" role="option" data-open-file="OrderController.java"><span class="pi-main">OrderController.java<span class="pi-sub">src/main/java/com/acme/order</span></span></button></li>
+          <li><button class="palette-item" role="option" data-open-file="pom.xml"><span class="pi-main">pom.xml<span class="pi-sub">order-service</span></span></button></li>
+        </ul>
+        <div class="palette-empty" id="quick-empty" hidden><strong>没有匹配的文件</strong>试试更短的关键词，或按 Esc 关闭。</div>
+      </div>
+    </div>
+
+    <!-- 浮层 3：连接到远程 -->
+    <div class="overlay" id="overlay-connect" role="presentation">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+        <div class="dialog-head">
+          <h2 id="connect-title">连接到远程</h2>
+          <button class="icon-btn" data-close="overlay-connect" aria-label="关闭对话框"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="dialog-body">
+          <div class="radio-row" role="radiogroup" aria-label="连接类型">
+            <label class="radio-card"><input type="radio" name="conn-type" value="ssh" checked> SSH 主机</label>
+            <label class="radio-card"><input type="radio" name="conn-type" value="wsl"> WSL 发行版</label>
+          </div>
+          <div class="field" id="field-ssh">
+            <label for="conn-host">主机</label>
+            <input id="conn-host" type="text" value="dev@prod-build-01.example.com" placeholder="user@host">
+            <span class="hint">首次连接会把 openstark-agent 上传到 ~/.openstark/bin/，并校验版本与 sha256。</span>
+          </div>
+          <div class="field" id="field-wsl" hidden>
+            <label for="conn-distro">发行版</label>
+            <select id="conn-distro"><option>Ubuntu-24.04</option><option>Ubuntu-22.04</option><option>Debian</option></select>
+            <span class="hint">优先经 /mnt/ 直接运行本地安装目录内的 openstark-agent，不产生上传。</span>
+          </div>
+          <div class="field">
+            <label for="conn-path">远端目录</label>
+            <input id="conn-path" type="text" value="/srv/apps/order-service">
+          </div>
+        </div>
+        <div class="dialog-foot">
+          <button class="btn btn-ghost" data-close="overlay-connect">取消</button>
+          <button class="btn btn-primary" id="btn-connect">连接</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 浮层 4：卸载备份提示（演示用） -->
+    <div class="overlay" id="overlay-uninstall" role="presentation">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="uninstall-title">
+        <div class="dialog-head">
+          <h2 id="uninstall-title">卸载前备份知识库</h2>
+          <button class="icon-btn" data-close="overlay-uninstall" aria-label="关闭对话框"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="dialog-body">
+          <p style="margin:0">检测到知识库目录 <code style="font-family:var(--font-mono);font-size:12px">data\knowledge</code>，共 12 篇笔记。卸载程序默认保留 <code style="font-family:var(--font-mono);font-size:12px">data\</code> 目录；如您勾选「删除 data」，知识库将一并删除。</p>
+          <div class="banner" style="margin:0"><strong>建议</strong><span class="grow">先将知识库压缩备份到其他位置。</span><button class="btn" type="button">备份到…</button></div>
+        </div>
+        <div class="dialog-foot">
+          <button class="btn btn-ghost" data-close="overlay-uninstall">仅保留 data 并卸载</button>
+          <button class="btn" type="button" id="btn-uninstall-delete">删除 data 并卸载</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (sel) { return document.querySelector(sel); };
+  var $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+  var win = $('.win');
+
+  // 状态
+  var state = { screen: 'local', tab: 'OrderService.java', side: 'files', sideOpen: true, focus: false, theme: 'dark', gitTab: 'commit', remote: null };
+  var toastTimer = null;
+
+  function setPressed(buttons, attr, predicate) {
+    buttons.forEach(function (b) { b.setAttribute('aria-pressed', predicate(b) ? 'true' : 'false'); });
+  }
+  function showOverlay(id) {
+    $$('.overlay').forEach(function (o) { if (o.id === id) o.setAttribute('data-open', ''); else o.removeAttribute('data-open'); });
+    closeMenu();
+  }
+  function hideOverlays() { $$('.overlay').forEach(function (o) { o.removeAttribute('data-open'); }); }
+  function toast(msg) {
+    var t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 1600);
+  }
+
+  // 侧栏：点同一图标展开/收起，点其它图标切换
+  function applySide() {
+    win.setAttribute('data-side', state.sideOpen ? 'open' : 'collapsed');
+    win.setAttribute('data-side-panel', state.side);
+    $$('.act-btn[data-side]').forEach(function (b) {
+      if (b.dataset.side === 'terminal' && state.tab === 'terminal') return;
+      b.setAttribute('aria-current', (state.sideOpen && b.dataset.side === state.side) ? 'true' : 'false');
+    });
+    $$('.side-panel').forEach(function (p) {
+      if (p.dataset.panel === state.side) p.setAttribute('data-active', ''); else p.removeAttribute('data-active');
+    });
+  }
+  function showSide(name, forceOpen) {
+    if (state.side === name && state.sideOpen && !forceOpen) {
+      state.sideOpen = false;
+    } else {
+      state.side = name;
+      state.sideOpen = true;
+    }
+    applySide();
+  }
+  function openSide(name) {
+    state.side = name;
+    state.sideOpen = true;
+    applySide();
+  }
+  $$('.act-btn[data-side]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      setFocus(false);
+      if (b.dataset.side === 'terminal') {
+        $$('.act-btn[data-side]').forEach(function (x) { x.setAttribute('aria-current', x === b ? 'true' : 'false'); });
+        selectTab('terminal');
+        return;
+      }
+      if (state.tab === 'terminal') { openSide(b.dataset.side); return; }
+      showSide(b.dataset.side);
+    });
+  });
+  $$('[data-side-target]').forEach(function (b) {
+    b.addEventListener('click', function () { setFocus(false); openSide(b.dataset.sideTarget); });
+  });
+
+  // 专注模式：隐藏左侧工具栏与侧栏，应用图标嵌入标签栏左侧（点击退出），主内容区占满窗口
+  function setFocus(on) {
+    state.focus = on;
+    win.setAttribute('data-focus', on ? 'on' : 'off');
+    $('#focus-toggle').setAttribute('aria-pressed', on ? 'true' : 'false');
+    var exit = $('#focus-exit');
+    if (exit) exit.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on) { closeMenu(); hideOverlays(); }
+    var chip = $('[data-screen="focus"]');
+    if (chip) chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  $('#focus-toggle').addEventListener('click', function () { setFocus(!state.focus); });
+  $('#focus-exit').addEventListener('click', function () { setFocus(false); });
+
+  // 标签页
+  function selectTab(name) {
+    state.tab = name;
+    if (name === 'terminal') ensureTab('terminal', '终端');
+    $$('.act-btn[data-side="terminal"]').forEach(function (b) { b.setAttribute('aria-current', name === 'terminal' ? 'true' : 'false'); });
+    if (name !== 'terminal') applySide();
+    $$('.tab[role="tab"]').forEach(function (t) {
+      var active = t.dataset.tab === name;
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (active) { t.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    });
+    $$('.view').forEach(function (v) { if (v.dataset.view === name) v.setAttribute('data-active', ''); else v.removeAttribute('data-active'); });
+    var bc = $('.breadcrumb');
+    bc.hidden = (name === 'git-commit' || name === 'settings' || name === 'terminal');
+  }
+  function ensureTab(name, label) {
+    var t = $('.tab[data-tab="' + name + '"]');
+    if (t) return t;
+    var b = document.createElement('button');
+    b.className = 'tab';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', 'false');
+    b.dataset.tab = name;
+    b.innerHTML = '<span class="tab-label"></span><span class="tab-x" aria-hidden="true">×</span>';
+    b.querySelector('.tab-label').textContent = label || name;
+    $('.tab-scroll').appendChild(b);
+    return b;
+  }
+  $('.tab-scroll').addEventListener('click', function (e) {
+    var t = e.target.closest('.tab[role="tab"]');
+    if (!t) return;
+    if (e.target.closest('.tab-x')) {
+      e.stopPropagation();
+      t.remove();
+      if (state.tab === t.dataset.tab) {
+        var next = $('.tab[role="tab"]');
+        if (next) selectTab(next.dataset.tab);
+      }
+      return;
+    }
+    if (t.dataset.previewTab) {
+      setFocus(false);
+      openSide('knowledge');
+      selectTab('订单超时关闭方案.md ⤢');
+      return;
+    }
+    selectTab(t.dataset.tab);
+  });
+  $('.tab-new').addEventListener('click', function () { toast('演示原型：新建标签页'); });
+  function openFile(name) {
+    var tab = $('.tab[data-tab="' + name + '"]');
+    if (!tab) { toast('演示原型：' + name); return; }
+    selectTab(name);
+  }
+  $$('[data-open-file]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      hideOverlays();
+      var name = b.dataset.openFile;
+      if (!(name === 'README.md')) { if (!state.focus) { /* 保持侧栏状态 */ } }
+      openFile(name);
+      $$('.tree-row').forEach(function (r) { r.setAttribute('aria-selected', r.dataset.openFile === name ? 'true' : 'false'); });
+    });
+  });
+
+  // 屏幕切换（右下角原型控制）
+  $$('.proto-pop .chip[data-screen]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var s = b.dataset.screen;
+      state.screen = s;
+      setPressed($$('.proto-pop .chip[data-screen]'), 'aria-pressed', function (x) { return x === b; });
+      hideOverlays();
+      if (s === 'focus') { setFocus(true); return; }
+      setFocus(false);
+      if (s === 'local') { openSide('files'); selectTab('OrderService.java'); }
+      else if (s === 'git') { openSide('git'); selectTab('git-commit'); }
+      else if (s === 'preview') { openSide('knowledge'); selectTab('订单超时关闭方案.md ⤢'); }
+      else if (s === 'kb') { openSide('knowledge'); selectTab('订单超时关闭方案.md'); }
+      else if (s === 'remote') { openSide('remote'); selectTab('OrderService.java'); }
+      else if (s === 'settings') { openSide('files'); selectTab('settings'); }
+      else if (s === 'terminal') { openSide('files'); selectTab('terminal'); }
+    });
+  });
+
+  // 原型控制弹层
+  function setProtoOpen(open) {
+    var pop = $('#proto-pop');
+    pop.hidden = !open;
+    $('#proto-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  $('#proto-toggle').addEventListener('click', function (e) {
+    e.stopPropagation();
+    setProtoOpen($('#proto-pop').hidden);
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (!$('#proto-pop').hidden && !e.target.closest('.proto')) setProtoOpen(false);
+  });
+
+  // 主题
+  function setTheme(t) {
+    state.theme = t;
+    document.documentElement.setAttribute('data-theme', t);
+    $('#theme-dark').setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
+    $('#theme-light').setAttribute('aria-pressed', t === 'light' ? 'true' : 'false');
+  }
+  $('#theme-dark').addEventListener('click', function () { setTheme('dark'); });
+  $('#theme-light').addEventListener('click', function () { setTheme('light'); });
+
+  // 菜单弹层（左下角设置入口）
+  function openMenu() {
+    $('#menu-pop').hidden = false;
+    $('#open-settings-btn').setAttribute('aria-expanded', 'true');
+  }
+  function closeMenu() {
+    var p = $('#menu-pop');
+    if (p && !p.hidden) { p.hidden = true; $('#open-settings-btn').setAttribute('aria-expanded', 'false'); }
+  }
+  function toggleMenu() {
+    if ($('#menu-pop').hidden) openMenu(); else closeMenu();
+  }
+  $('#open-settings-btn').addEventListener('click', function (e) { e.stopPropagation(); toggleMenu(); });
+  $$('#menu-pop button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var m = b.dataset.menu;
+      closeMenu();
+      if (m === 'palette') { openPalette(); }
+      else if (m === 'focus') { setFocus(true); }
+      else if (m === 'settings') { setFocus(false); openSide('files'); selectTab('settings'); toast('已打开设置'); }
+      else if (m === '终端') { setFocus(false); openSide('files'); selectTab('terminal'); }
+      else { toast('演示原型：' + m + '菜单'); }
+    });
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (!$('#menu-pop').hidden && !e.target.closest('#menu-pop') && !e.target.closest('#open-settings-btn')) closeMenu();
+  });
+
+  // 命令面板
+  function openPalette() {
+    showOverlay('overlay-palette');
+    var input = $('#palette-q');
+    input.value = '';
+    filterPalette('');
+    input.focus();
+  }
+  function filterPalette(q) {
+    q = q.trim().toLowerCase();
+    var any = false;
+    $$('#palette-list .palette-item').forEach(function (it) {
+      var hit = !q || it.textContent.toLowerCase().indexOf(q) >= 0;
+      it.parentElement.hidden = !hit;
+      if (hit) any = true;
+    });
+    $('#palette-empty').hidden = any;
+  }
+  $('#open-palette').addEventListener('click', openPalette);
+  $('#palette-q').addEventListener('input', function (e) { filterPalette(e.target.value); });
+  $$('#palette-list .palette-item').forEach(function (it) {
+    it.addEventListener('click', function () {
+      var action = it.dataset.palette;
+      hideOverlays();
+      if (action === 'git-commit') { setFocus(false); openSide('git'); selectTab('git-commit'); }
+      else if (action === 'preview-md') { setFocus(false); openSide('knowledge'); selectTab('订单超时关闭方案.md ⤢'); }
+      else if (action === 'remote') { setFocus(false); openSide('remote'); showOverlay('overlay-connect'); }
+      else if (action === 'focus') { setFocus(true); }
+      else if (action === 'settings') { setFocus(false); openSide('files'); selectTab('settings'); }
+      else if (action === 'theme') { setTheme(state.theme === 'dark' ? 'light' : 'dark'); }
+      else if (action === 'kb') { setFocus(false); openSide('knowledge'); selectTab('订单超时关闭方案.md'); }
+    });
+  });
+
+  // 快速打开
+  function openQuick() {
+    showOverlay('overlay-quick');
+    var input = $('#quick-q');
+    input.value = '';
+    filterQuick('');
+    input.focus();
+  }
+  function filterQuick(q) {
+    q = q.trim().toLowerCase();
+    var any = false;
+    $$('#quick-list .palette-item').forEach(function (it) {
+      var hit = !q || it.textContent.toLowerCase().indexOf(q) >= 0;
+      it.parentElement.hidden = !hit;
+      if (hit) any = true;
+    });
+    $('#quick-empty').hidden = any;
+  }
+  $('#quick-q').addEventListener('input', function (e) { filterQuick(e.target.value); });
+  $$('#quick-list .palette-item').forEach(function (it) {
+    it.addEventListener('click', function () { hideOverlays(); openFile(it.dataset.openFile); });
+  });
+
+  // 连接对话框
+  $('#open-connect').addEventListener('click', function () { showOverlay('overlay-connect'); });
+  $$('input[name="conn-type"]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      var isSsh = $('input[name="conn-type"]:checked').value === 'ssh';
+      $('#field-ssh').hidden = !isSsh;
+      $('#field-wsl').hidden = isSsh;
+    });
+  });
+  $$('[data-remote]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      state.remote = b.dataset.remote;
+      var st = $('#remote-status');
+      st.textContent = state.remote + ' · order-service';
+      st.title = '已连接 ' + state.remote;
+      openSide('files');
+      selectTab('OrderService.java');
+    });
+  });
+  $('#btn-connect').addEventListener('click', function () {
+    var isSsh = $('input[name="conn-type"]:checked').value === 'ssh';
+    var host = $('#conn-host').value || '主机';
+    var distro = $('#conn-distro').value;
+    state.remote = isSsh ? 'SSH ' + host.split('@').pop() : 'WSL ' + distro;
+    var st = $('#remote-status');
+    st.textContent = state.remote + ' · order-service';
+    st.title = '已连接 ' + state.remote;
+    hideOverlays();
+    openSide('files');
+    selectTab('OrderService.java');
+  });
+  $$('[data-close]').forEach(function (b) {
+    b.addEventListener('click', function () { hideOverlays(); });
+  });
+  $('#btn-uninstall-delete').addEventListener('click', function () { hideOverlays(); });
+
+  // 设置页
+  $$('.settings-nav button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $$('.settings-nav button').forEach(function (x) { x.removeAttribute('aria-current'); });
+      b.setAttribute('aria-current', 'true');
+    });
+  });
+
+  // 知识库：两级（知识库列表 -> 笔记列表）
+  var KB = {
+    java: {
+      title: 'Java 学习笔记',
+      notes: [
+        { id: 'order-timeout', name: '订单超时关闭方案' },
+        { id: 'jvm-tuning', name: 'JVM 调优笔记' },
+        { id: 'spring-tx', name: 'Spring 事务传播行为' }
+      ],
+      tags: ['#java', '#spring', '#jvm'],
+      backlinks: [
+        { id: 'spring-tx', name: 'Spring 事务传播行为' },
+        { id: 'jvm-tuning', name: 'JVM 调优笔记' }
+      ]
+    },
+    work: {
+      title: '工作项目文档',
+      notes: [
+        { id: 'order-timeout', name: '订单超时关闭方案' },
+        { id: 'api-spec', name: '订单接口约定' }
+      ],
+      tags: ['#api', '#spring'],
+      backlinks: [{ id: 'order-timeout', name: '订单超时关闭方案' }]
+    },
+    reading: {
+      title: '个人阅读',
+      notes: [
+        { id: 'reading', name: '本周阅读清单' },
+        { id: 'ddd-notes', name: '领域驱动设计摘录' }
+      ],
+      tags: ['#reading'],
+      backlinks: []
+    }
+  };
+  function showKbLevel(level) {
+    var listEl = $('#kb-level-list');
+    var notesEl = $('#kb-level-notes');
+    if (!level) {
+      listEl.hidden = false; notesEl.hidden = true;
+      $('#kb-title').textContent = '知识库';
+      return;
+    }
+    var kb = KB[level];
+    if (!kb) return;
+    listEl.hidden = true; notesEl.hidden = false;
+    $('#kb-title').textContent = kb.title;
+    $('#kb-notes-title').textContent = kb.title + ' · ' + kb.notes.length + ' 篇笔记';
+    $('#kb-note-list').innerHTML = kb.notes.map(function (n) {
+      return '<li role="listitem"><button class="note-item" data-kb-note="' + n.id + '"' + (n.id === 'order-timeout' ? ' aria-current="true"' : '') + '><svg class="fi" aria-hidden="true"><use href="#i-md"/></svg><span class="n-title">' + n.name + '</span></button></li>';
+    }).join('');
+    $('#kb-tags').innerHTML = kb.tags.map(function (t) { return '<span class="tag-chip">' + t + '</span>'; }).join('');
+    $('#kb-backlinks').innerHTML = kb.backlinks.map(function (b) {
+      return '<li><button class="backlink" data-kb-note="' + b.id + '">' + b.name + '</button></li>';
+    }).join('');
+    bindKbNotes();
+  }
+  function bindKbNotes() {
+    $$('#kb-level-notes [data-kb-note], .md-doc [data-kb-note]').forEach(function (b) {
+      if (b.dataset.bound) return;
+      b.dataset.bound = '1';
+      b.addEventListener('click', function () {
+        $$('#kb-level-notes [data-kb-note]').forEach(function (n) { n.setAttribute('aria-current', n === b ? 'true' : 'false'); });
+        openSide('knowledge');
+        selectTab('订单超时关闭方案.md ⤢');
+      });
+    });
+  }
+  $$('[data-kb-open]').forEach(function (b) {
+    b.addEventListener('click', function () { showKbLevel(b.dataset.kbOpen); });
+  });
+  $('#kb-back').addEventListener('click', function () { showKbLevel(null); });
+  bindKbNotes();
+
+  // Git：IDEA 风格提交工具窗 + 差异视图（统一 / 并排）
+  var DIFFS = {
+    'OrderService.java': {
+      stats: ['+5', '−1'],
+      unified: '<div class="diff-line hunk"><span class="ln"></span><span class="ln"></span><span class="sg"></span><span>@@ -44,7 +44,9 @@ public void closeExpired()</span></div>' +
+        '<div class="diff-line"><span class="ln">44</span><span class="ln">44</span><span class="sg"></span><span>    List&lt;Order&gt; expired = repository.findExpired();</span></div>' +
+        '<div class="diff-line del"><span class="ln">45</span><span class="ln"></span><span class="sg">−</span><span>    expired.forEach(o -&gt; o.markClosed());</span></div>' +
+        '<div class="diff-line add"><span class="ln">45</span><span class="ln">45</span><span class="sg">+</span><span>    int batch = 200;</span></div>' +
+        '<div class="diff-line add"><span class="ln">46</span><span class="ln">46</span><span class="sg">+</span><span>    for (int i = 0; i &lt; expired.size(); i += batch) {</span></div>' +
+        '<div class="diff-line add"><span class="ln">47</span><span class="ln">47</span><span class="sg">+</span><span>        closeBatch(expired.subList(i, Math.min(i + batch, expired.size())));</span></div>' +
+        '<div class="diff-line add"><span class="ln">48</span><span class="ln">48</span><span class="sg">+</span><span>    }</span></div>' +
+        '<div class="diff-line"><span class="ln">49</span><span class="ln">49</span><span class="sg"></span><span>}</span></div>',
+      splitLeft: '<div class="split-line"><span class="ln">44</span><span>    List&lt;Order&gt; expired = repository.findExpired();</span></div>' +
+        '<div class="split-line del"><span class="ln">45</span><span>    expired.forEach(o -&gt; o.markClosed());</span></div>' +
+        '<div class="split-line empty"><span class="ln"></span><span> </span></div>' +
+        '<div class="split-line empty"><span class="ln"></span><span> </span></div>' +
+        '<div class="split-line empty"><span class="ln"></span><span> </span></div>' +
+        '<div class="split-line"><span class="ln">49</span><span>}</span></div>',
+      splitRight: '<div class="split-line"><span class="ln">44</span><span>    List&lt;Order&gt; expired = repository.findExpired();</span></div>' +
+        '<div class="split-line empty"><span class="ln"></span><span> </span></div>' +
+        '<div class="split-line add"><span class="ln">45</span><span>    int batch = 200;</span></div>' +
+        '<div class="split-line add"><span class="ln">46</span><span>    for (int i = 0; i &lt; expired.size(); i += batch) {</span></div>' +
+        '<div class="split-line add"><span class="ln">47</span><span>        closeBatch(expired.subList(i, Math.min(i + batch, expired.size())));</span></div>' +
+        '<div class="split-line add"><span class="ln">48</span><span>    }</span></div>' +
+        '<div class="split-line"><span class="ln">49</span><span>}</span></div>'
+    },
+    'OrderController.java': {
+      stats: ['+1', '−0'],
+      unified: '<div class="diff-line hunk"><span class="ln"></span><span class="ln"></span><span class="sg"></span><span>@@ -10,3 +10,4 @@ public Order create(...)</span></div>' +
+        '<div class="diff-line"><span class="ln">10</span><span class="ln">10</span><span class="sg"></span><span>    @PostMapping</span></div>' +
+        '<div class="diff-line add"><span class="ln">11</span><span class="ln">11</span><span class="sg">+</span><span>    @Validated</span></div>' +
+        '<div class="diff-line"><span class="ln">12</span><span class="ln">12</span><span class="sg"></span><span>    public Order create(@RequestBody CreateOrderCommand cmd) {</span></div>',
+      splitLeft: '<div class="split-line"><span class="ln">10</span><span>    @PostMapping</span></div>' +
+        '<div class="split-line empty"><span class="ln"></span><span> </span></div>' +
+        '<div class="split-line"><span class="ln">12</span><span>    public Order create(@RequestBody CreateOrderCommand cmd) {</span></div>',
+      splitRight: '<div class="split-line"><span class="ln">10</span><span>    @PostMapping</span></div>' +
+        '<div class="split-line add"><span class="ln">11</span><span>    @Validated</span></div>' +
+        '<div class="split-line"><span class="ln">12</span><span>    public Order create(@RequestBody CreateOrderCommand cmd) {</span></div>'
+    },
+    'pom.xml': {
+      stats: ['+14', '−0'],
+      unified: '<div class="diff-line hunk"><span class="ln"></span><span class="ln"></span><span class="sg"></span><span>@@ -0,0 +1,14 @@</span></div>' +
+        '<div class="diff-line add"><span class="ln">1</span><span class="ln">1</span><span class="sg">+</span><span>&lt;project xmlns="http://maven.apache.org/POM/4.0.0"&gt;</span></div>' +
+        '<div class="diff-line add"><span class="ln">2</span><span class="ln">2</span><span class="sg">+</span><span>  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;</span></div>' +
+        '<div class="diff-line add"><span class="ln">3</span><span class="ln">3</span><span class="sg">+</span><span>  &lt;artifactId&gt;order-service&lt;/artifactId&gt;</span></div>' +
+        '<div class="diff-line add"><span class="ln">4</span><span class="ln">4</span><span class="sg">+</span><span>  &lt;version&gt;1.4.0&lt;/version&gt;</span></div>',
+      splitLeft: '<div class="split-line empty"><span class="ln"></span><span>（新文件）</span></div>',
+      splitRight: '<div class="split-line add"><span class="ln">1</span><span>&lt;project xmlns="http://maven.apache.org/POM/4.0.0"&gt;</span></div>' +
+        '<div class="split-line add"><span class="ln">2</span><span>  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;</span></div>' +
+        '<div class="split-line add"><span class="ln">3</span><span>  &lt;artifactId&gt;order-service&lt;/artifactId&gt;</span></div>' +
+        '<div class="split-line add"><span class="ln">4</span><span>  &lt;version&gt;1.4.0&lt;/version&gt;</span></div>'
+    },
+    'docs/notes.md': {
+      stats: ['+2', '−0'],
+      unified: '<div class="diff-line hunk"><span class="ln"></span><span class="ln"></span><span class="sg"></span><span>@@ -0,0 +1,3 @@</span></div>' +
+        '<div class="diff-line add"><span class="ln">1</span><span class="ln">1</span><span class="sg">+</span><span># 订单服务笔记</span></div>' +
+        '<div class="diff-line add"><span class="ln">2</span><span class="ln">2</span><span class="sg">+</span><span>超时关单方案见知识库。</span></div>',
+      splitLeft: '<div class="split-line empty"><span class="ln"></span><span>（新文件）</span></div>',
+      splitRight: '<div class="split-line add"><span class="ln">1</span><span># 订单服务笔记</span></div>' +
+        '<div class="split-line add"><span class="ln">2</span><span>超时关单方案见知识库。</span></div>'
+    }
+  };
+  var diffMode = 'unified';
+  function renderDiff(name) {
+    var d = DIFFS[name] || DIFFS['OrderService.java'];
+    $('#diff-fname').textContent = name;
+    $('#diff-stats').innerHTML = '<span class="ds-add">' + d.stats[0] + '</span> <span class="ds-del">' + d.stats[1] + '</span>';
+    $('#diff-view').innerHTML = d.unified;
+    $('#split-body').innerHTML = '<div class="split-side">' + d.splitLeft + '</div><div class="split-side">' + d.splitRight + '</div>';
+    $('#diff-view').hidden = diffMode !== 'unified';
+    $('#diff-split').hidden = diffMode !== 'split';
+  }
+  renderDiff('OrderService.java');
+  $$('.change-row').forEach(function (row) {
+    row.addEventListener('click', function (e) {
+      if (!(e.target.tagName === 'INPUT' || e.target.tagName === 'LABEL')) {
+        $$('.change-row').forEach(function (r) { r.setAttribute('aria-selected', r === row ? 'true' : 'false'); });
+      }
+      renderDiff(row.dataset.changeRow);
+    });
+  });
+  $$('[data-diff-mode]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      diffMode = b.dataset.diffMode;
+      $$('[data-diff-mode]').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+      renderDiff($('#diff-fname').textContent);
+    });
+  });
+  function updateCommitHint() {
+    var n = $$('.change-row input[type="checkbox"]:checked').length;
+    var hint = $('#commit-hint');
+    hint.textContent = n === 0 ? '尚未勾选文件' : '已勾选 ' + n + ' 个文件';
+    $('#btn-commit').disabled = n === 0;
+    $('#btn-commit').style.opacity = n === 0 ? '0.5' : '1';
+    $('#btn-commit-push').disabled = n === 0;
+    $('#btn-commit-push').style.opacity = n === 0 ? '0.5' : '1';
+  }
+  $$('.change-row input[type="checkbox"]').forEach(function (c) { c.addEventListener('change', updateCommitHint); });
+  $$('.change-group-title input[type="checkbox"]').forEach(function (all) {
+    all.addEventListener('change', function () {
+      $$('.change-row input[type="checkbox"]').forEach(function (c) { c.checked = all.checked; });
+      updateCommitHint();
+    });
+  });
+  function doCommit() {
+    var hint = $('#commit-hint');
+    hint.textContent = '已提交到 feature/order-timeout（演示）';
+    hint.style.color = 'var(--success)';
+  }
+  $('#btn-commit').addEventListener('click', doCommit);
+  $('#btn-commit-push').addEventListener('click', function () { doCommit(); toast('已推送（演示）'); });
+  $$('[data-action="diff-ignore-ws"]').forEach(function (b) { b.addEventListener('click', function () { var p = b.getAttribute('aria-pressed') === 'true'; b.setAttribute('aria-pressed', p ? 'false' : 'true'); }); });
+  $$('.seg-btn[data-git-tab]').forEach(function (s) {
+    s.addEventListener('click', function () {
+      var t = s.dataset.gitTab;
+      $$('.seg-btn[data-git-tab]').forEach(function (x) { x.setAttribute('aria-selected', x === s ? 'true' : 'false'); });
+      $$('[data-git-pane]').forEach(function (p) { p.hidden = p.dataset.gitPane !== t; });
+    });
+  });
+  // Git 侧栏：本地更改 / 历史切换、打开提交窗口、快速提交
+  $$('.seg-btn[data-git-side-tab]').forEach(function (s) {
+    s.addEventListener('click', function () {
+      var t = s.dataset.gitSideTab;
+      $$('.seg-btn[data-git-side-tab]').forEach(function (x) { x.setAttribute('aria-selected', x === s ? 'true' : 'false'); });
+      $$('[data-git-side-pane]').forEach(function (p) { p.hidden = p.dataset.gitSidePane !== t; });
+    });
+  });
+  $$('[data-git-open]').forEach(function (b) {
+    b.addEventListener('click', function () { openSide('git'); selectTab('git-commit'); renderDiff(b.dataset.gitOpen); });
+  });
+  $('#side-commit-btn').addEventListener('click', function () { toast('已提交到 feature/order-timeout（演示）'); });
+  // 分支下拉（IDEA 风格：搜索 + 本地/远程分组 + 当前分支勾选）
+  var branchPop = $('#branch-pop');
+  var branchBtn = $('#side-branch-btn');
+  function filterBranches(q) {
+    q = q.trim().toLowerCase();
+    var any = false;
+    $$('#bp-list .bp-row').forEach(function (row) {
+      var it = row.querySelector('.bp-item');
+      var hit = !q || it.dataset.branch.toLowerCase().indexOf(q) >= 0;
+      row.hidden = !hit;
+      if (hit) any = true;
+    });
+    $$('#bp-list > .bp-item').forEach(function (it) {
+      var hit = !q || it.dataset.branch.toLowerCase().indexOf(q) >= 0;
+      it.hidden = !hit;
+      if (hit) any = true;
+    });
+    $$('#bp-list .bp-head').forEach(function (h) { h.hidden = !!q; });
+    $$('#bp-list .bp-sep').forEach(function (h) { h.hidden = !!q; });
+    $$('#bp-actions .bp-act').forEach(function (b) {
+      var label = (b.textContent + ' ' + b.getAttribute('title')).toLowerCase();
+      var hit = !q || label.indexOf(q) >= 0;
+      b.hidden = !hit;
+      if (hit) any = true;
+    });
+    $('#bp-empty').hidden = any;
+  }
+  function openBranchPop() {
+    var r = branchBtn.getBoundingClientRect();
+    var pr = branchBtn.closest('.side-panel').getBoundingClientRect();
+    branchPop.style.left = '12px';
+    branchPop.style.right = '12px';
+    branchPop.style.top = (r.bottom - pr.top + 4) + 'px';
+    branchPop.hidden = false;
+    branchBtn.setAttribute('aria-expanded', 'true');
+    $('#bp-search').value = '';
+    filterBranches('');
+    $('#bp-search').focus();
+  }
+  function closeBranchPop() {
+    if (!branchPop.hidden) { branchPop.hidden = true; branchBtn.setAttribute('aria-expanded', 'false'); }
+  }
+  branchBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (branchPop.hidden) openBranchPop(); else closeBranchPop();
+  });
+  $('#bp-search').addEventListener('input', function (e) { filterBranches(e.target.value); });
+  function setCurrentBranch(it) {
+    var name = it.dataset.branch;
+    $$('#bp-list .bp-item').forEach(function (x) {
+      x.setAttribute('aria-selected', x === it ? 'true' : 'false');
+      var m = x.querySelector('.bp-mark');
+      if (m) m.remove();
+    });
+    var mark = document.createElement('span'); mark.className = 'bp-mark'; mark.textContent = '✓';
+    it.appendChild(mark);
+    branchBtn.querySelector('.bs-name').textContent = name;
+    closeBranchPop();
+    toast('已切换分支：' + name + '（演示）');
+  }
+  $$('#bp-list .bp-item').forEach(function (it) {
+    it.addEventListener('click', function () { setCurrentBranch(it); });
+  });
+  // 每个分支行的悬停操作：合并到当前 / 变基到该分支
+  $$('#bp-list .bp-row').forEach(function (row) {
+    var it = row.querySelector('.bp-item');
+    var name = it.dataset.branch;
+    row.querySelectorAll('[data-bp-branch-act]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var act = b.dataset.bpBranchAct;
+        closeBranchPop();
+        toast(act === 'merge' ? ('已合并 ' + name + ' 到当前分支（演示）') : ('当前分支已变基到 ' + name + '（演示）'));
+      });
+    });
+  });
+  // 顶部 Git 操作按钮
+  $$('#bp-actions .bp-act').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var act = b.dataset.bpAction;
+      if (act === 'commit') {
+        closeBranchPop();
+        openSide('git');
+        selectTab('git-commit');
+        return;
+      }
+      closeBranchPop();
+      var msg = {
+        update: '更新项目完成：已快进 2 个提交（演示）',
+        pull: '拉取完成：origin/feature/order-timeout，无冲突（演示）',
+        push: '推送完成：1 个提交已推送到 origin/feature/order-timeout（演示）',
+        fetch: '已获取全部远程：origin（演示）',
+        merge: '合并完成：已选择分支并合并到当前分支（演示）',
+        rebase: '变基完成：当前分支已变基（演示）',
+        newbranch: '新建分支（演示）：feature/order-timeout'
+      };
+      toast(msg[act] || '操作完成（演示）');
+    });
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (!branchPop.hidden && !e.target.closest('#branch-pop') && !e.target.closest('#side-branch-btn')) closeBranchPop();
+  });
+  $$('.git-folder').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var open = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', open ? 'false' : 'true');
+      var grp = b.nextElementSibling;
+      if (grp) grp.hidden = open;
+      var chev = b.querySelector('use');
+      if (chev) chev.setAttribute('href', open ? '#i-chev-r' : '#i-chev-d');
+    });
+  });
+
+  // 远程资源管理器：目录分组展开/收起
+  $$('.remote-dir').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var open = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', open ? 'false' : 'true');
+      var card = b.nextElementSibling;
+      if (card) card.hidden = open;
+    });
+  });
+
+  // 预览相关
+  $$('[data-action="toggle-preview"]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (state.tab === 'README.md') { selectTab('README.md'); }
+      else if (state.tab === 'index.html ⤢') { selectTab('pom.xml'); toast('演示原型：查看源码'); }
+      else { selectTab('订单超时关闭方案.md'); }
+    });
+  });
+  $$('[data-action="scroll-sync"], [data-action="lock-preview"]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = b.getAttribute('aria-pressed') === 'true'; b.setAttribute('aria-pressed', p ? 'false' : 'true'); });
+  });
+  var zoom = 100;
+  $$('[data-action="zoom-in"]').forEach(function (b) { b.addEventListener('click', function () { zoom = Math.min(300, zoom + 25); updateZoom(); }); });
+  $$('[data-action="zoom-out"]').forEach(function (b) { b.addEventListener('click', function () { zoom = Math.max(50, zoom - 25); updateZoom(); }); });
+  function updateZoom() {
+    var l = document.querySelector('.zoom-row span'); if (l) l.textContent = zoom + '%';
+    var svg = document.querySelector('.image-doc svg');
+    if (svg) { svg.setAttribute('width', String(480 * zoom / 100)); svg.setAttribute('height', String(240 * zoom / 100)); }
+  }
+
+  // 终端视图（主区）：左侧会话列表 + 右侧终端内容
+  var TERM_DATA = {
+    '1': {
+      title: 'order-service — ./mvnw spring-boot:run',
+      log: '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span> <span class="dim">(feature/order-timeout)</span> ./mvnw test -q</span>' +
+           '<span class="term-line"><span class="dim">[INFO] 运行 OrderServiceTest、OrderControllerTest</span></span>' +
+           '<span class="term-line"><span class="ok">[INFO] 测试通过：24 个用例，0 失败</span></span>' +
+           '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span> ./mvnw spring-boot:run -q</span>' +
+           '<span class="term-line"><span class="dim">2026-12-21 20:42:13  INFO  Started OrderApplication in 2.14 seconds</span></span>' +
+           '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span></span>'
+    },
+    '2': {
+      title: 'mvn test — ./mvnw test',
+      log: '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span> ./mvnw -q test -Dtest=OrderServiceTest</span>' +
+           '<span class="term-line"><span class="dim">[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0</span></span>' +
+           '<span class="term-line"><span class="ok">[INFO] BUILD SUCCESS (2.31 s)</span></span>' +
+           '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span></span>'
+    },
+    '3': {
+      title: 'build — ./mvnw -pl order-service package',
+      log: '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span> ./mvnw -pl order-service package -DskipTests</span>' +
+           '<span class="term-line"><span class="dim">[INFO] Building jar: target/order-service-1.4.0.jar</span></span>' +
+           '<span class="term-line"><span class="ok">[INFO] BUILD SUCCESS (4.87 s)</span></span>' +
+           '<span class="term-line"><span class="prompt">➜</span> <span class="path">order-service</span></span>'
+    }
+  };
+  var termCurrent = '1';
+  function setTerm(id) {
+    termCurrent = id;
+    $$('.term-item').forEach(function (x) { x.setAttribute('aria-current', x.dataset.term === id ? 'true' : 'false'); });
+    $('#term-title').textContent = TERM_DATA[id].title;
+    $('#term-log').innerHTML = TERM_DATA[id].log;
+  }
+  $$('.term-item').forEach(function (t) {
+    t.addEventListener('click', function () { setTerm(t.dataset.term); });
+  });
+  setTerm('1');
+  $('#term-clear').addEventListener('click', function () { $('#term-log').innerHTML = ''; });
+  $('#term-input').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    var v = this.value.trim();
+    this.value = '';
+    if (!v) return;
+    var log = $('#term-log');
+    if (v === 'clear') { log.innerHTML = ''; return; }
+    var line = document.createElement('span');
+    line.className = 'term-line';
+    var p = document.createElement('span'); p.className = 'prompt'; p.textContent = '➜ ';
+    var c = document.createElement('span'); c.className = 'path'; c.textContent = v;
+    line.appendChild(p); line.appendChild(c); line.appendChild(document.createTextNode('\n'));
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+  });
+
+  // 键盘
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if ($('#branch-pop') && !$('#branch-pop').hidden) { $('#branch-pop').hidden = true; $('#side-branch-btn').setAttribute('aria-expanded', 'false'); return; }
+      if (!$('#proto-pop').hidden) { setProtoOpen(false); return; }
+      if (!$('#menu-pop').hidden) { closeMenu(); return; }
+      if ($('.overlay[data-open]')) { hideOverlays(); return; }
+      if (state.focus) { setFocus(false); return; }
+      return;
+    }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'P' || e.key === 'p')) { e.preventDefault(); openPalette(); return; }
+    if (e.ctrlKey && !e.shiftKey && (e.key === 'P' || e.key === 'p')) { e.preventDefault(); openQuick(); return; }
+    if (e.ctrlKey && e.key === ',') { e.preventDefault(); setFocus(false); openSide('files'); selectTab('settings'); return; }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'K' || e.key === 'k')) { e.preventDefault(); setFocus(false); openSide('git'); selectTab('git-commit'); return; }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); setFocus(!state.focus); return; }
+    if (e.ctrlKey && (e.key === 'B' || e.key === 'b')) { e.preventDefault(); showSide(state.side, false); return; }
+  });
+  $$('.overlay').forEach(function (o) {
+    o.addEventListener('mousedown', function (e) { if (e.target === o) hideOverlays(); });
+  });
+
+  // 初始化
+  updateCommitHint();
+  setTheme('dark');
+  state.side = 'files'; state.sideOpen = true; applySide();
+  setFocus(false);
+})();
+</script>
+</body>
+</html>
