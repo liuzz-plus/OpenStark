@@ -24,8 +24,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # 仓库使用 sha256 对象格式，actions/checkout 按提交 SHA 拉取会失败，改为下载分支归档
+      - name: Fetch site sources
+        run: |
+          curl -fsSL "https://github.com/${{ github.repository }}/archive/refs/heads/main.tar.gz" -o repo.tar.gz
+          mkdir -p site-src
+          tar -xzf repo.tar.gz --strip-components=1 -C site-src
+          test -f site-src/site/index.html
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -33,7 +38,7 @@ jobs:
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: site-src/site
 
       - name: Deploy to GitHub Pages
         id: deployment
