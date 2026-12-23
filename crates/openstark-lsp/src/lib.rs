@@ -483,8 +483,24 @@ pub fn path_to_uri(path: &Path) -> String {
     } else {
         format!("/{text}")
     };
-    let encoded = text
-        .split('/')
+    format!("file://{}", encode_uri_path(&text))
+}
+
+/// 把远端 POSIX 绝对路径（如 `/home/user/app.ts`）转换为 `file://` URI。
+///
+/// 不做本机当前目录补全，避免在 Windows 上把 `/tmp/x` 误当作相对路径拼上盘符。
+pub fn posix_path_to_uri(path: &str) -> String {
+    let text = path.trim().replace('\\', "/");
+    let text = if text.starts_with('/') {
+        text
+    } else {
+        format!("/{text}")
+    };
+    format!("file://{}", encode_uri_path(&text))
+}
+
+fn encode_uri_path(text: &str) -> String {
+    text.split('/')
         .map(|segment| {
             segment
                 .bytes()
@@ -500,8 +516,7 @@ pub fn path_to_uri(path: &Path) -> String {
                 .collect::<String>()
         })
         .collect::<Vec<_>>()
-        .join("/");
-    format!("file://{encoded}")
+        .join("/")
 }
 
 /// 客户端默认能力声明。
@@ -556,7 +571,7 @@ mod tests {
     use super::transport::{encode_message, read_message};
     use super::{
         ResolvedServer, RpcMessage, ServerKind, ServerProbe, default_capabilities, path_to_uri,
-        probe_on_path, resolve_server,
+        posix_path_to_uri, probe_on_path, resolve_server,
     };
     use serde_json::json;
     use std::io::{BufReader, Write};
@@ -586,6 +601,18 @@ mod tests {
         assert!(uri.starts_with("file:///C:/Work/"));
         assert!(uri.ends_with("/Main.java"));
         assert!(uri.contains('%'));
+    }
+
+    #[test]
+    fn posix_path_to_uri_keeps_remote_absolute_path() {
+        assert_eq!(
+            posix_path_to_uri("/tmp/ostark-ui-it/src/app.ts"),
+            "file:///tmp/ostark-ui-it/src/app.ts"
+        );
+        assert_eq!(
+            posix_path_to_uri("/home/user/项目/a.ts"),
+            "file:///home/user/%E9%A1%B9%E7%9B%AE/a.ts"
+        );
     }
 
     #[test]

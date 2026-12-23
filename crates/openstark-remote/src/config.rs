@@ -44,6 +44,9 @@ pub struct RemoteConnection {
     /// SSH 端口（0 表示默认 22）。
     #[serde(default)]
     pub port: u16,
+    /// SSH 私钥文件路径（空表示使用 ssh 默认密钥/agent）。
+    #[serde(default)]
+    pub identity: String,
 }
 
 fn default_group() -> String {
@@ -60,6 +63,7 @@ impl RemoteConnection {
             host: host.into(),
             path: path.into(),
             port: 0,
+            identity: String::new(),
         }
     }
 
@@ -76,6 +80,7 @@ impl RemoteConnection {
             host: distro.into(),
             path: path.into(),
             port: 0,
+            identity: String::new(),
         }
     }
 

@@ -63,6 +63,7 @@ fn wsl_workspace_round_trip() {
         host: "Ubuntu-22.04".into(),
         path: root.into(),
         port: 0,
+        identity: String::new(),
     };
     let workspace = connect(&connection).expect("连接 WSL 工作区失败");
     assert_eq!(

@@ -137,12 +137,14 @@ pub struct RepoSnapshot {
 /// 分支信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchInfo {
-    /// 分支名。
+    /// 分支名（标签时为标签名）。
     pub name: String,
     /// 是否远程分支。
     pub remote: bool,
     /// 是否当前分支。
     pub is_head: bool,
+    /// 是否标签。
+    pub tag: bool,
 }
 
 /// 提交摘要。
@@ -352,6 +354,11 @@ pub fn git_cli(path: impl AsRef<Path>, args: &[&str]) -> Result<String, GitError
 
 /// 提交已暂存的变更，返回新提交哈希。
 pub fn commit(path: impl AsRef<Path>, message: &str) -> Result<String, GitError> {
+    commit_with(path, message, false)
+}
+
+/// 提交已暂存的变更；`amend` 为真时替换上一次提交（沿用其父提交）。
+pub fn commit_with(path: impl AsRef<Path>, message: &str, amend: bool) -> Result<String, GitError> {
     let repo = open_repo(path.as_ref())?;
     let signature = repo
         .signature()
@@ -359,16 +366,31 @@ pub fn commit(path: impl AsRef<Path>, message: &str) -> Result<String, GitError>
     let mut index = repo.index()?;
     let tree_id = index.write_tree()?;
     let tree = repo.find_tree(tree_id)?;
-    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit> = parent.iter().collect();
-    let oid = repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        message,
-        &tree,
-        &parents,
-    )?;
+    let head = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+    let parents: Vec<git2::Commit> = if amend {
+        head.iter()
+            .flat_map(|commit| commit.parents().collect::<Vec<_>>())
+            .collect()
+    } else {
+        head.iter().cloned().collect()
+    };
+    let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+    // amend 时新提交的父提交是旧 HEAD 的父提交，不能直接走 libgit2 的 HEAD 更新校验，
+    // 先创建提交再把当前分支引用指向它。
+    let oid = if amend {
+        let oid = repo.commit(None, &signature, &signature, message, &tree, &parent_refs)?;
+        repo.head()?.set_target(oid, "amend")?;
+        oid
+    } else {
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &parent_refs,
+        )?
+    };
     Ok(oid.to_string())
 }
 
@@ -401,11 +423,23 @@ pub fn branches(path: impl AsRef<Path>) -> Result<Vec<BranchInfo>, GitError> {
             is_head: kind == BranchType::Local && head_name.as_deref() == Some(name.as_str()),
             remote: kind == BranchType::Remote,
             name,
+            tag: false,
         });
     }
+    if let Ok(tags) = repo.tag_names(None) {
+        for tag in tags.iter().flatten() {
+            result.push(BranchInfo {
+                name: tag.to_owned(),
+                remote: false,
+                is_head: false,
+                tag: true,
+            });
+        }
+    }
     result.sort_by(|a, b| {
-        a.remote
-            .cmp(&b.remote)
+        a.tag
+            .cmp(&b.tag)
+            .then_with(|| a.remote.cmp(&b.remote))
             .then_with(|| b.is_head.cmp(&a.is_head))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -506,10 +540,23 @@ pub fn log(path: impl AsRef<Path>, limit: usize) -> Result<Vec<CommitInfo>, GitE
     Ok(commits)
 }
 
+/// 单个文件 Diff 的最大行数（超出后截断，避免超大文件生成过多界面元素）。
+pub const MAX_DIFF_LINES: usize = 5_000;
+
 /// 计算单个文件相对 HEAD 的 Diff。
 ///
 /// 已跟踪文件比较 HEAD 与工作区（含索引）；未跟踪文件把全部内容视为新增。
+/// 超过 [`MAX_DIFF_LINES`] 行时截断。
 pub fn file_diff(path: impl AsRef<Path>, file: &str) -> Result<FileDiff, GitError> {
+    file_diff_with(path, file, false)
+}
+
+/// 计算单个文件相对 HEAD 的 Diff；`ignore_whitespace` 为真时忽略空白差异。
+pub fn file_diff_with(
+    path: impl AsRef<Path>,
+    file: &str,
+    ignore_whitespace: bool,
+) -> Result<FileDiff, GitError> {
     let repo = open_repo(path.as_ref())?;
     let file = file.replace('\\', "/");
     let workdir = repo.workdir().unwrap_or(Path::new(".")).to_path_buf();
@@ -529,6 +576,9 @@ pub fn file_diff(path: impl AsRef<Path>, file: &str) -> Result<FileDiff, GitErro
         };
         if let Ok(content) = std::fs::read_to_string(&full_path) {
             for (index, line) in content.lines().enumerate() {
+                if index >= MAX_DIFF_LINES {
+                    break;
+                }
                 diff.additions += 1;
                 diff.lines.push(DiffLine {
                     kind: DiffLineKind::Added,
@@ -545,6 +595,9 @@ pub fn file_diff(path: impl AsRef<Path>, file: &str) -> Result<FileDiff, GitErro
     let mut options = DiffOptions::new();
     let _ = options.pathspec(Path::new(&file));
     options.context_lines(3);
+    if ignore_whitespace {
+        options.ignore_whitespace(true);
+    }
     let diff = repo.diff_tree_to_workdir_with_index(Some(&head_tree), Some(&mut options))?;
     let result = collect_diff(&diff, &file);
     let _ = file;
@@ -588,6 +641,7 @@ fn collect_diff(diff: &git2::Diff, file: &str) -> FileDiff {
         });
         true
     });
+    result.lines.truncate(MAX_DIFF_LINES);
     result
 }
 
@@ -1132,6 +1186,71 @@ mod tests {
         assert!(conflicts.is_empty());
         assert!(dir.join("feature.txt").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branches_include_tags_and_amend_replaces_head() {
+        let dir = init_repo("tag-amend");
+        commit_initial(
+            &dir, "a.txt", "base
+",
+        );
+        let head_before = head_id(&dir).unwrap().unwrap();
+
+        {
+            let repo = Repository::open(&dir).unwrap();
+            let commit_obj = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.tag_lightweight("v1.0", commit_obj.as_object(), false)
+                .unwrap();
+        }
+
+        let list = branches(&dir).unwrap();
+        let tag = list.iter().find(|b| b.name == "v1.0").unwrap();
+        assert!(tag.tag);
+        assert!(!tag.remote);
+
+        std::fs::write(
+            dir.join("a.txt"),
+            "base
+amended
+",
+        )
+        .unwrap();
+        stage_all(&dir).unwrap();
+        let new_id = super::commit_with(&dir, "amended message", true).unwrap();
+        assert_ne!(new_id, head_before);
+        assert_eq!(head_id(&dir).unwrap().as_deref(), Some(new_id.as_str()));
+        let history = log(&dir, 10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].summary, "amended message");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_diff_can_ignore_whitespace() {
+        let dir = init_repo("ignore-ws");
+        commit_initial(
+            &dir,
+            "a.txt",
+            "alpha
+beta
+",
+        );
+        std::fs::write(
+            dir.join("a.txt"),
+            "alpha  
+beta
+",
+        )
+        .unwrap();
+        let normal = file_diff(&dir, "a.txt").unwrap();
+        assert_eq!(normal.additions, 1);
+        assert_eq!(normal.deletions, 1);
+        let ignored = super::file_diff_with(&dir, "a.txt", true).unwrap();
+        assert_eq!(ignored.additions, 0);
+        assert_eq!(ignored.deletions, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

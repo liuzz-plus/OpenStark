@@ -46,12 +46,15 @@ pub struct RemoteSnapshot {
 /// 远端分支。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteBranch {
-    /// 分支名。
+    /// 分支名（标签时为标签名）。
     pub name: String,
     /// 是否远程分支。
     pub remote: bool,
     /// 是否当前分支。
     pub is_head: bool,
+    /// 是否标签。
+    #[serde(default)]
+    pub tag: bool,
 }
 
 /// 远端提交摘要。

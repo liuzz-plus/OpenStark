@@ -57,10 +57,12 @@ pub enum Panel {
     Outline,
     /// 任务。
     Tasks,
+    /// 问题（LSP 诊断汇总）。
+    Problems,
 }
 
 impl Panel {
-    const ALL: [Panel; 7] = [
+    const ALL: [Panel; 8] = [
         Panel::Files,
         Panel::Search,
         Panel::Git,
@@ -68,6 +70,7 @@ impl Panel {
         Panel::Remote,
         Panel::Outline,
         Panel::Tasks,
+        Panel::Problems,
     ];
 
     fn title(self) -> &'static str {
@@ -79,6 +82,7 @@ impl Panel {
             Panel::Remote => "远程资源管理器",
             Panel::Outline => "大纲",
             Panel::Tasks => "任务",
+            Panel::Problems => "问题",
         }
     }
 
@@ -91,6 +95,7 @@ impl Panel {
             Panel::Remote => IconName::Server,
             Panel::Outline => IconName::ListTree,
             Panel::Tasks => IconName::Play,
+            Panel::Problems => IconName::TriangleAlert,
         }
     }
 }
@@ -112,6 +117,10 @@ pub enum TabContent {
         kind: PreviewKind,
         /// 图片预览的缩放倍数。
         zoom: f32,
+        /// 锁定后预览页滚动不再反向同步编辑器。
+        locked: bool,
+        /// HTML 预览是否显示源码。
+        show_source: bool,
     },
     /// 内置终端（左侧会话列表 + 右侧终端内容区，可拖拽调整列表宽度）。
     Terminal {
@@ -177,6 +186,29 @@ pub struct Tab {
     pub content: TabContent,
 }
 
+/// 诊断严重度转为数字编码（1 错误 / 2 警告 / 3 信息 / 4 提示）。
+fn severity_code(severity: Option<lsp_types::DiagnosticSeverity>) -> u8 {
+    match severity {
+        Some(lsp_types::DiagnosticSeverity::ERROR) => 1,
+        Some(lsp_types::DiagnosticSeverity::WARNING) => 2,
+        Some(lsp_types::DiagnosticSeverity::INFORMATION) => 3,
+        Some(lsp_types::DiagnosticSeverity::HINT) => 4,
+        _ => 1,
+    }
+}
+
+/// 问题面板条目（来自本地或远端 LSP 诊断）。
+struct ProblemItem {
+    path: PathBuf,
+    relative: String,
+    line: usize,
+    column: usize,
+    /// 1 错误 / 2 警告 / 3 信息 / 4 提示。
+    severity: u8,
+    message: String,
+    remote: bool,
+}
+
 /// 覆盖层（命令面板 / 快速打开）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayMode {
@@ -184,6 +216,8 @@ pub enum OverlayMode {
     Command,
     /// 快速打开文件。
     QuickOpen,
+    /// 为分屏右栏选择文件。
+    SplitOpen,
     /// 未打开覆盖层。
     None,
 }
@@ -240,6 +274,8 @@ pub struct SearchPanelState {
     feedback: Option<String>,
     /// 命中是否来自远端工作区（路径为远端相对路径）。
     remote: bool,
+    /// 进行中的远端搜索任务 id。
+    remote_task: Option<u64>,
 }
 
 /// Git 提交窗口状态。
@@ -276,6 +312,14 @@ pub struct GitCommitState {
     rebase_todos: Option<Vec<openstark_git::RebaseTodo>>,
     /// 交互式 rebase 的基线引用（如 `main` / `HEAD~3`）。
     rebase_base: Option<String>,
+    /// 是否修改上次提交（amend）。
+    amend: bool,
+    /// Diff 是否忽略空白差异。
+    ignore_whitespace: bool,
+    /// Git 侧栏分段：0 本地更改 / 1 历史。
+    sidebar_tab: usize,
+    /// Git 侧栏折叠的文件夹路径。
+    collapsed_folders: std::collections::HashSet<String>,
 }
 
 /// 输入弹层（新建文件/文件夹、重命名、新建分支）。
@@ -390,6 +434,8 @@ pub struct AppShell {
     menu_open: bool,
     search_query: Entity<InputState>,
     search_replace: Entity<InputState>,
+    search_include: Entity<InputState>,
+    search_exclude: Entity<InputState>,
     search: SearchPanelState,
     git: GitCommitState,
     git_message: Entity<TextareaState>,
@@ -402,6 +448,7 @@ pub struct AppShell {
     remote_group_input: Entity<InputState>,
     remote_host_input: Entity<InputState>,
     remote_port_input: Entity<InputState>,
+    remote_identity_input: Entity<InputState>,
     remote_path_input: Entity<InputState>,
     /// 远端 LSP 客户端：语言 -> 转发客户端。
     remote_lsp: std::collections::HashMap<openstark_lsp::ServerKind, lsp_bridge::RemoteLspClient>,
@@ -450,6 +497,23 @@ pub struct AppShell {
     task_feedback: Option<String>,
     /// 待处理的分屏切换（渲染阶段创建右栏 EditorState）。
     pending_split: bool,
+    /// 待加载到分屏右栏的文件（渲染阶段创建 EditorState）。
+    pending_split_right: Option<PathBuf>,
+    /// 远端文件监听：是否需要刷新。
+    remote_fs_dirty: bool,
+    /// 上次因远端文件变化刷新的时间（防抖）。
+    remote_fs_last_reload: Option<std::time::Instant>,
+    /// 括号匹配高亮：编辑器实体 -> (上次光标偏移, 高亮集合)。
+    bracket_marks: std::collections::HashMap<
+        gpui::EntityId,
+        (usize, gpui_component::input::RangeDecorationCollection),
+    >,
+    /// 设置页左侧分类下标。
+    settings_category: usize,
+    /// 提交信息补全候选项（输入 `@` 触发；空表示未打开）。
+    commit_suggestions: Vec<String>,
+    /// 当前活动编辑器的诊断摘要（错误数, 警告数, 首条消息）。
+    active_diagnostics: (usize, usize, String),
 }
 
 impl AppShell {
@@ -495,6 +559,16 @@ impl AppShell {
                 .placeholder("替换为…")
                 .clean_on_escape()
         });
+        let search_include = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("包含文件（如 *.java, src/**）")
+                .clean_on_escape()
+        });
+        let search_exclude = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("排除文件（如 target/**, *.min.js）")
+                .clean_on_escape()
+        });
         let git_message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("提交信息")
@@ -513,6 +587,10 @@ impl AppShell {
             cx.new(|cx| InputState::new(window, cx).placeholder("分组（如 生产环境）"));
         let remote_host_input = cx.new(|cx| InputState::new(window, cx).placeholder("user@host"));
         let remote_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("22（可选）"));
+        let remote_identity_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("SSH 私钥文件路径（可选，默认使用 ssh 密钥/agent）")
+        });
         let remote_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("/srv/app"));
         let knowledge_search_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -546,6 +624,8 @@ impl AppShell {
             menu_open: false,
             search_query,
             search_replace,
+            search_include,
+            search_exclude,
             search: SearchPanelState::default(),
             git: GitCommitState::default(),
             git_message,
@@ -568,6 +648,7 @@ impl AppShell {
             remote_group_input,
             remote_host_input,
             remote_port_input,
+            remote_identity_input,
             remote_path_input,
             remote_lsp: std::collections::HashMap::new(),
             remote_lsp_ready: std::collections::HashMap::new(),
@@ -586,6 +667,13 @@ impl AppShell {
             upgrade_checking: false,
             task_feedback: None,
             pending_split: false,
+            pending_split_right: None,
+            remote_fs_dirty: false,
+            remote_fs_last_reload: None,
+            bracket_marks: std::collections::HashMap::new(),
+            settings_category: 0,
+            commit_suggestions: Vec::new(),
+            active_diagnostics: (0, 0, String::new()),
             lsp: LspManager::new(),
             toast: None,
             subscriptions: Vec::new(),
@@ -665,8 +753,11 @@ impl AppShell {
     fn sync_preview_visibility(&self, cx: &mut Context<Self>) {
         let active = self.active_tab;
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let TabContent::Preview { view, .. } = &tab.content {
-                let visible = i == active;
+            if let TabContent::Preview {
+                view, show_source, ..
+            } = &tab.content
+            {
+                let visible = i == active && !*show_source;
                 view.update(cx, |view, _| view.set_active(visible));
             }
         }
@@ -695,6 +786,15 @@ impl AppShell {
             },
         );
         self.subscriptions.push(prompt_sub);
+        let commit_sub = cx.subscribe(
+            &self.git_message,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.refresh_commit_suggestions(cx);
+                }
+            },
+        );
+        self.subscriptions.push(commit_sub);
         let kb_search_sub = cx.subscribe(
             &self.knowledge_search_input,
             |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -744,6 +844,12 @@ impl AppShell {
                     if shell.sync_preview_scroll_to_editor(cx) {
                         cx.notify();
                     }
+                    if shell.sync_bracket_match(cx) {
+                        cx.notify();
+                    }
+                    if shell.sync_bracket_match(cx) {
+                        cx.notify();
+                    }
                     if shell.sync_preview_wikilinks(cx) {
                         cx.notify();
                     }
@@ -755,6 +861,18 @@ impl AppShell {
                             cx.notify();
                         }
                     }
+                    if shell.remote_fs_dirty {
+                        let now = std::time::Instant::now();
+                        let due = shell
+                            .remote_fs_last_reload
+                            .is_none_or(|at| now.duration_since(at) > Duration::from_millis(300));
+                        if due {
+                            shell.remote_fs_dirty = false;
+                            shell.remote_fs_last_reload = Some(now);
+                            shell.reload_remote_tree(cx);
+                            shell.refresh_remote_git(cx);
+                        }
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -764,19 +882,65 @@ impl AppShell {
         .detach();
     }
 
+    /// 括号匹配高亮：光标位于括号上或紧邻括号时高亮该括号与匹配括号。
+    fn sync_bracket_match(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return false;
+        };
+        let state = match &tab.content {
+            TabContent::Editor { state, .. } => state.clone(),
+            TabContent::SplitEditor { left, .. } => left.clone(),
+            _ => return false,
+        };
+        let entity_id = state.entity_id();
+        let cursor = state.read(cx).cursor();
+        if let Some((last_cursor, _)) = self.bracket_marks.get(&entity_id)
+            && *last_cursor == cursor
+        {
+            return false;
+        }
+        let text = state.read(cx).text().clone();
+        let ranges = bracket_match_ranges(&text, cursor);
+        let color = self.palette().find_bg;
+        let decorations: Vec<gpui_component::input::RangeDecoration> = ranges
+            .into_iter()
+            .map(|range| {
+                gpui_component::input::RangeDecoration::new(range)
+                    .with_style(gpui_component::input::RangeDecorationStyle::Fill)
+                    .with_color(color)
+            })
+            .collect();
+        match self.bracket_marks.get_mut(&entity_id) {
+            Some((last_cursor, collection)) => {
+                *last_cursor = cursor;
+                collection.set(decorations, cx);
+            }
+            None => {
+                let collection = state.update(cx, |state, cx| {
+                    state.create_range_decorations_collection(decorations, cx)
+                });
+                self.bracket_marks.insert(entity_id, (cursor, collection));
+            }
+        }
+        true
+    }
+
     /// 预览页滚动 → 反向同步对应的源编辑器（按滚动比例映射到编辑器内容高度）。
     fn sync_preview_scroll_to_editor(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return false;
         };
-        let (view, preview_path) = match &tab.content {
-            TabContent::Preview { view, .. } => (view.clone(), tab.path.clone()),
+        let (view, preview_path, locked) = match &tab.content {
+            TabContent::Preview { view, locked, .. } => (view.clone(), tab.path.clone(), *locked),
             _ => return false,
         };
         let Some((scroll_top, scroll_height, client_height)) = view.read(cx).take_scroll_report()
         else {
             return false;
         };
+        if locked {
+            return false;
+        }
         let max_scroll = (scroll_height - client_height).max(1.0);
         let ratio = (scroll_top / max_scroll).clamp(0.0, 1.0) as f64;
         let Some(preview_path) = preview_path else {
@@ -819,6 +983,15 @@ impl AppShell {
                 _ => None,
             })
             .collect();
+        let mut active_summary = (0, 0, String::new());
+        let active_state = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| match &tab.content {
+                TabContent::Editor { state, .. } => Some(state.entity_id()),
+                TabContent::SplitEditor { left, .. } => Some(left.entity_id()),
+                _ => None,
+            });
         for (state, uri, remote) in editors {
             let diagnostics = if remote {
                 self.remote_diagnostics
@@ -828,8 +1001,32 @@ impl AppShell {
             } else {
                 self.lsp.diagnostics(&uri).to_vec()
             };
+            if active_state == Some(state.entity_id()) {
+                let mut errors = 0usize;
+                let mut warnings = 0usize;
+                let mut first = String::new();
+                for diagnostic in &diagnostics {
+                    match diagnostic.severity {
+                        Some(lsp_types::DiagnosticSeverity::ERROR) => {
+                            errors += 1;
+                            if first.is_empty() {
+                                first = diagnostic.message.clone();
+                            }
+                        }
+                        Some(lsp_types::DiagnosticSeverity::WARNING) => {
+                            warnings += 1;
+                            if first.is_empty() {
+                                first = diagnostic.message.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                active_summary = (errors, warnings, first);
+            }
             lsp_bridge::diagnostics_for_state(&state, &diagnostics, cx);
         }
+        self.active_diagnostics = active_summary;
     }
 
     fn start_workspace_watch(&mut self, cx: &mut Context<Self>) {
@@ -958,7 +1155,7 @@ impl AppShell {
             state.set_value("", window, cx);
             state.focus(window, cx);
         });
-        if mode == OverlayMode::QuickOpen {
+        if matches!(mode, OverlayMode::QuickOpen | OverlayMode::SplitOpen) {
             self.quick_items = self.quick_open_items("");
         }
         cx.notify();
@@ -990,7 +1187,7 @@ impl AppShell {
     fn overlay_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.overlay_query.read(cx).value().to_string();
         match self.overlay {
-            OverlayMode::QuickOpen => {
+            OverlayMode::QuickOpen | OverlayMode::SplitOpen => {
                 self.quick_items = self.quick_open_items(&query);
                 self.overlay_selected = 0;
             }
@@ -1014,6 +1211,12 @@ impl AppShell {
                     } else {
                         self.pending_open = Some(item.path);
                     }
+                }
+            }
+            OverlayMode::SplitOpen => {
+                if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
+                    self.overlay = OverlayMode::None;
+                    self.pending_split_right = Some(item.path);
                 }
             }
             OverlayMode::Command => {
@@ -1088,7 +1291,11 @@ impl AppShell {
                 }
             }
             CommandAction::About => {
-                self.show_toast("OpenStark 0.1.0 — 个人自用 Windows 代码编辑器");
+                self.show_toast(concat!(
+                    "OpenStark ",
+                    env!("CARGO_PKG_VERSION"),
+                    " — 个人自用 Windows 代码编辑器"
+                ));
             }
         }
         cx.notify();
@@ -1194,6 +1401,23 @@ impl AppShell {
         self.knowledge.selected = Some(relative);
         if path.is_file() {
             self.open_preview_for_path(path, PreviewKind::Markdown, window, cx);
+        } else {
+            self.show_toast("笔记不存在");
+            cx.notify();
+        }
+    }
+
+    /// 在编辑器标签中打开知识库笔记（复用 Markdown 编辑与高亮）。
+    fn edit_knowledge_note(
+        &mut self,
+        relative: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.knowledge.note_path(&relative);
+        self.knowledge.selected = Some(relative);
+        if path.is_file() {
+            self.open_file(path, window, cx);
         } else {
             self.show_toast("笔记不存在");
             cx.notify();
@@ -1545,6 +1769,7 @@ impl AppShell {
             for (index, note) in notes.into_iter().enumerate() {
                 let relative = note.relative.clone();
                 let relative_click = relative.clone();
+                let relative_edit = relative.clone();
                 let relative_rename = relative.clone();
                 let relative_delete = relative.clone();
                 let selected = self.knowledge.selected.as_deref() == Some(relative.as_str());
@@ -1573,6 +1798,15 @@ impl AppShell {
                                 .text_ellipsis()
                                 .child(note.title.clone()),
                         )
+                        .child(tool_button(
+                            SharedString::from(format!("kb-edit-{index}")),
+                            IconName::SquarePen,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.edit_knowledge_note(relative_edit.clone(), window, cx);
+                            }),
+                        ))
                         .child(tool_button(
                             SharedString::from(format!("kb-rename-{index}")),
                             IconName::Pencil,
@@ -1766,6 +2000,9 @@ impl AppShell {
         self.remote_port_input.update(cx, |state, cx| {
             state.set_value(form.port.clone(), window, cx);
         });
+        self.remote_identity_input.update(cx, |state, cx| {
+            state.set_value(form.identity.clone(), window, cx);
+        });
         self.remote_path_input.update(cx, |state, cx| {
             state.set_value(form.path.clone(), window, cx);
         });
@@ -1779,6 +2016,7 @@ impl AppShell {
         form.group = self.remote_group_input.read(cx).value().to_string();
         form.host = self.remote_host_input.read(cx).value().to_string();
         form.port = self.remote_port_input.read(cx).value().to_string();
+        form.identity = self.remote_identity_input.read(cx).value().to_string();
         form.path = self.remote_path_input.read(cx).value().to_string();
         form
     }
@@ -1842,6 +2080,7 @@ impl AppShell {
                             "已连接 {}",
                             session.connection.label_with_project()
                         ));
+                        shell.start_remote_events(cx);
                         shell.refresh_git(cx);
                     }
                     Err(err) => {
@@ -1856,8 +2095,58 @@ impl AppShell {
         cx.notify();
     }
 
+    /// 启动远端事件监听：文件监听启动 + 后台消费 agent 事件（fs_changed 触发防抖刷新）。
+    fn start_remote_events(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.session.clone() else {
+            return;
+        };
+        let workspace = session.workspace.clone();
+        let handle = session.workspace.handle.clone();
+        let events = handle.events();
+        // 启动远端目录监听（失败仅记录日志，不影响连接）
+        let task = cx.background_executor().spawn(async move {
+            if let Err(err) = workspace.watch() {
+                let _ = err;
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = task.await;
+            loop {
+                // 阻塞接收事件（async_channel 同步 recv 会阻塞，包一层轮询避免卡死后台线程）
+                match events.try_recv() {
+                    Ok(ev) => {
+                        let updated = this.update(cx, |shell, cx| match ev {
+                            openstark_remote::client::RemoteEvent::Notice { event, .. }
+                                if event == "fs_changed" =>
+                            {
+                                shell.remote_fs_dirty = true;
+                                cx.notify();
+                            }
+                            _ => {}
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                    Err(async_channel::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(200))
+                            .await;
+                        if handle.is_closed() {
+                            break;
+                        }
+                    }
+                    Err(async_channel::TryRecvError::Closed) => break,
+                }
+            }
+        })
+        .detach();
+    }
+
     fn disconnect_remote(&mut self, cx: &mut Context<Self>) {
         self.shutdown_remote_lsp();
+        self.remote_fs_dirty = false;
+        self.remote_fs_last_reload = None;
         if let Some(session) = self.remote.session.take() {
             session.workspace.handle.close();
         }
@@ -1968,7 +2257,7 @@ impl AppShell {
                 target.connection.path.clone()
             });
         let absolute = crate::remote::remote_absolute(&root, &target.relative);
-        openstark_lsp::path_to_uri(Path::new(&absolute))
+        openstark_lsp::posix_path_to_uri(&absolute)
     }
 
     fn open_remote_file(&mut self, relative: String, cx: &mut Context<Self>) {
@@ -2028,16 +2317,23 @@ impl AppShell {
         let (tx, rx) = async_channel::unbounded::<()>();
         self.remote_lsp_ready.insert(kind, rx);
         let client_bg = client.clone();
-        let root_uri = openstark_lsp::path_to_uri(Path::new(root));
-        cx.background_executor()
-            .spawn(async move {
-                let result = client_bg.start(Some(root_uri));
-                if let Err(err) = &result {
-                    let _ = err;
-                }
-                let _ = tx.send_blocking(());
-            })
-            .detach();
+        let root_uri = openstark_lsp::posix_path_to_uri(root);
+        let task = cx
+            .background_executor()
+            .spawn(async move { client_bg.start(Some(root_uri)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = tx.send_blocking(());
+            if let Err(err) = result {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.remote_lsp.remove(&kind);
+                    shell.remote_lsp_ready.remove(&kind);
+                    shell.show_toast(format!("远端 LSP 启动失败：{err}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         Some(client)
     }
 
@@ -2097,6 +2393,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
+                .searchable(true)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -2152,7 +2449,7 @@ impl AppShell {
             let root = connection.path.clone();
             let uri = {
                 let absolute = crate::remote::remote_absolute(&root, &relative);
-                openstark_lsp::path_to_uri(Path::new(&absolute))
+                openstark_lsp::posix_path_to_uri(&absolute)
             };
             if let Some(client) = self.ensure_remote_lsp(kind, &root, cx) {
                 let ready = self.remote_lsp_ready.get(&kind).cloned();
@@ -2381,10 +2678,11 @@ impl AppShell {
         };
         let root = session.connection.path.clone();
         let handle = session.handle.clone();
+        let ignore_whitespace = self.git.ignore_whitespace;
         let task = cx.background_executor().spawn(async move {
             let value = handle.call(
                 "git_file_diff",
-                serde_json::json!({ "root": root, "file": file }),
+                serde_json::json!({ "root": root, "file": file, "ignore_whitespace": ignore_whitespace }),
             )?;
             let diff: openstark_remote::protocol::RemoteFileDiff = serde_json::from_value(value)?;
             Ok::<_, anyhow::Error>(diff)
@@ -3064,6 +3362,12 @@ impl AppShell {
                 None,
                 p,
             ))
+            .child(field(
+                "SSH 私钥（可选）",
+                Input::new(&self.remote_identity_input).into_any_element(),
+                None,
+                p,
+            ))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -3193,7 +3497,15 @@ impl AppShell {
             cx.notify();
             return;
         };
-        let language = LanguageKind::from_path(&path);
+        let degraded = crate::editor::should_degrade_highlight(&text);
+        let language = if degraded {
+            LanguageKind::Plain
+        } else {
+            LanguageKind::from_path(&path)
+        };
+        if degraded {
+            self.show_toast("大文件已降级为纯文本模式（关闭语法高亮）");
+        }
         let title = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -3209,6 +3521,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
+                .searchable(true)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -3485,6 +3798,8 @@ impl AppShell {
                 view,
                 kind,
                 zoom: 1.0,
+                locked: false,
+                show_source: false,
             },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -3681,7 +3996,7 @@ impl AppShell {
             self.git.diff = None;
             return;
         };
-        self.git.diff = openstark_git::file_diff(root, &file).ok();
+        self.git.diff = openstark_git::file_diff_with(root, &file, self.git.ignore_whitespace).ok();
     }
 
     fn select_git_file(&mut self, file: String, cx: &mut Context<Self>) {
@@ -3691,6 +4006,63 @@ impl AppShell {
         } else if let Some(root) = self.git.root.clone() {
             self.refresh_selected_diff(&root);
         }
+        cx.notify();
+    }
+
+    /// 提交信息补全：输入末尾的 `@` 触发路径/类名候选，`@query` 时按查询过滤。
+    fn refresh_commit_suggestions(&mut self, cx: &Context<Self>) {
+        let text = self.git_message.read(cx).value().to_string();
+        let token_start = text
+            .rfind(|ch: char| ch.is_whitespace())
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let token = &text[token_start..];
+        let Some(query) = token.strip_prefix('@') else {
+            self.commit_suggestions.clear();
+            return;
+        };
+        let query = query.to_lowercase();
+        let mut candidates: Vec<String> = Vec::new();
+        for change in &self.git.changes {
+            let path = change.path.to_string_lossy().replace('\\', "/");
+            if query.is_empty() || path.to_lowercase().contains(&query) {
+                candidates.push(path.clone());
+            }
+        }
+        for file in self.workspace.fuzzy_files("") {
+            let relative = file.relative.clone();
+            if query.is_empty() || relative.to_lowercase().contains(&query) {
+                candidates.push(relative);
+            }
+            if candidates.len() >= 80 {
+                break;
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+        candidates.truncate(20);
+        self.commit_suggestions = candidates;
+    }
+
+    /// 插入选中的提交信息补全候选（替换当前 `@token`）。
+    fn apply_commit_suggestion(
+        &mut self,
+        candidate: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.git_message.read(cx).value().to_string();
+        let token_start = text
+            .rfind(|ch: char| ch.is_whitespace())
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let mut updated = text[..token_start].to_owned();
+        updated.push_str(&candidate);
+        updated.push(' ');
+        self.git_message.update(cx, |state, cx| {
+            state.set_value(updated, window, cx);
+        });
+        self.commit_suggestions.clear();
         cx.notify();
     }
 
@@ -3712,6 +4084,7 @@ impl AppShell {
             };
             let handle = session.workspace.handle.clone();
             let message_text = message.trim().to_owned();
+            let amend = self.git.amend;
             let task = cx.background_executor().spawn(async move {
                 if selected.is_empty() {
                     handle.call("git_stage_all", serde_json::json!({"root": root_text}))?;
@@ -3723,7 +4096,7 @@ impl AppShell {
                 }
                 handle.call(
                     "git_commit",
-                    serde_json::json!({"root": root_text, "message": message_text}),
+                    serde_json::json!({"root": root_text, "message": message_text, "amend": amend}),
                 )?;
                 Ok::<_, anyhow::Error>(())
             });
@@ -3749,18 +4122,22 @@ impl AppShell {
         }
         // 有勾选时仅提交勾选文件；未勾选任何文件时提交全部变更
         let selected: Vec<String> = self.git.checked.iter().cloned().collect();
+        let amend = self.git.amend;
         let result = (|| -> Result<(), openstark_git::GitError> {
             if selected.is_empty() {
                 openstark_git::stage_all(&root)?;
             } else {
                 openstark_git::stage_selection(&root, &selected)?;
             }
-            openstark_git::commit(&root, message.trim())?;
+            openstark_git::commit_with(&root, message.trim(), amend)?;
             Ok(())
         })();
         match result {
             Ok(()) => {
-                self.git.feedback = Some(if selected.is_empty() {
+                self.git.amend = false;
+                self.git.feedback = Some(if amend {
+                    "已修改上次提交".into()
+                } else if selected.is_empty() {
                     "提交成功（全部变更）".into()
                 } else {
                     format!("提交成功（{} 个文件）", selected.len())
@@ -3778,6 +4155,20 @@ impl AppShell {
             }
         }
         cx.notify();
+    }
+
+    /// 提交并推送：提交成功后立即执行 `git push`。
+    fn git_commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_commit_action(window, cx);
+        if self
+            .git
+            .feedback
+            .as_deref()
+            .is_some_and(|text| text.starts_with("提交失败") || text == "请填写提交信息")
+        {
+            return;
+        }
+        self.git_cli_action(&["push"], cx);
     }
 
     /// Git 侧栏：执行简单 git 子命令（pull/push/fetch 等回退命令行）。
@@ -3884,6 +4275,35 @@ impl AppShell {
 
     // ---- 搜索 ----
 
+    /// 取消进行中的搜索（本地取消标记 / 远端 search_cancel 请求）。
+    fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = &self.search.cancel {
+            flag.cancel();
+        }
+        if let Some(task) = self.search.remote_task
+            && let Some(session) = self.remote.session.clone()
+        {
+            let handle = session.workspace.handle.clone();
+            let _ = handle.post("search_cancel", serde_json::json!({"task": task}));
+        }
+        self.search.feedback = Some("正在取消搜索…".into());
+        cx.notify();
+    }
+
+    fn search_globs(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let parse = |text: String| -> Vec<String> {
+            text.split([',', '\n', ' ', ';'])
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        };
+        (
+            parse(self.search_include.read(cx).value().to_string()),
+            parse(self.search_exclude.read(cx).value().to_string()),
+        )
+    }
+
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let query = self.search_query.read(cx).value().to_string();
         if query.trim().is_empty() {
@@ -3895,15 +4315,24 @@ impl AppShell {
             let handle = session.workspace.handle.clone();
             let root = session.connection.path.clone();
             let pattern = query.clone();
+            let task_id = handle.allocate_session_id();
             self.search.searching = true;
             self.search.remote = true;
+            self.search.remote_task = Some(task_id);
             self.search.feedback = None;
-            self.search.query = query.into();
+            self.search.query = query.clone().into();
+            let (include, exclude) = self.search_globs(cx);
+            let options = serde_json::json!({
+                "root": root,
+                "pattern": pattern,
+                "case_sensitive": self.search.case_sensitive,
+                "regex": self.search.regex,
+                "whole_word": self.search.whole_word,
+                "include": include,
+                "exclude": exclude,
+            });
             let task = cx.background_executor().spawn(async move {
-                let value = handle.call(
-                    "search",
-                    serde_json::json!({"root": root, "pattern": pattern}),
-                )?;
+                let value = handle.call_with_id(task_id, "search", options)?;
                 let hits: Vec<openstark_remote::protocol::RemoteHit> =
                     serde_json::from_value(value)?;
                 Ok::<_, anyhow::Error>(crate::remote::to_search_hits(hits))
@@ -3912,6 +4341,8 @@ impl AppShell {
                 let result = task.await;
                 let _ = this.update(cx, |shell, cx| {
                     shell.search.searching = false;
+                    shell.search.remote_task = None;
+                    shell.search.feedback = None;
                     match result {
                         Ok(hits) => shell.search.hits = hits,
                         Err(err) => shell.search.feedback = Some(format!("搜索失败：{err}")),
@@ -3929,12 +4360,13 @@ impl AppShell {
             return;
         };
         self.search.remote = false;
+        let (include, exclude) = self.search_globs(cx);
         let options = SearchOptions {
             case_sensitive: self.search.case_sensitive,
             regex: self.search.regex,
             whole_word: self.search.whole_word,
-            include: Vec::new(),
-            exclude: Vec::new(),
+            include,
+            exclude,
             directories: Vec::new(),
         };
         let flag = CancelFlag::new();
@@ -3950,6 +4382,7 @@ impl AppShell {
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.search.searching = false;
+                shell.search.feedback = None;
                 match result {
                     Ok(hits) => shell.search.hits = hits,
                     Err(err) => shell.search.feedback = Some(format!("搜索失败：{err}")),
@@ -3962,8 +4395,39 @@ impl AppShell {
     }
 
     fn run_replace_all(&mut self, cx: &mut Context<Self>) {
-        if self.remote.session.is_some() {
-            self.show_toast("远端工作区暂不支持批量替换");
+        let query = self.search_query.read(cx).value().to_string();
+        let replacement = self.search_replace.read(cx).value().to_string();
+        if query.trim().is_empty() {
+            return;
+        }
+        if let Some(session) = self.remote.session.clone() {
+            let workspace = session.workspace.clone();
+            let (include, exclude) = self.search_globs(cx);
+            let options = serde_json::json!({
+                "case_sensitive": self.search.case_sensitive,
+                "regex": self.search.regex,
+                "whole_word": self.search.whole_word,
+                "include": include,
+                "exclude": exclude,
+            });
+            self.search.feedback = Some("正在远端替换…".into());
+            let task = cx
+                .background_executor()
+                .spawn(async move { workspace.replace_all(&query, &replacement, options) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |shell, cx| {
+                    match result {
+                        Ok((files, total)) => {
+                            shell.search.feedback =
+                                Some(format!("已替换 {total} 处（{files} 个文件）"));
+                        }
+                        Err(err) => shell.search.feedback = Some(format!("替换失败：{err}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
             cx.notify();
             return;
         }
@@ -3972,17 +4436,13 @@ impl AppShell {
             cx.notify();
             return;
         };
-        let query = self.search_query.read(cx).value().to_string();
-        let replacement = self.search_replace.read(cx).value().to_string();
-        if query.trim().is_empty() {
-            return;
-        }
+        let (include, exclude) = self.search_globs(cx);
         let options = SearchOptions {
             case_sensitive: self.search.case_sensitive,
             regex: self.search.regex,
             whole_word: self.search.whole_word,
-            include: Vec::new(),
-            exclude: Vec::new(),
+            include,
+            exclude,
             directories: Vec::new(),
         };
         let cancel = CancelFlag::new();
@@ -4074,7 +4534,7 @@ impl AppShell {
                 .map(|session| session.connection.path.clone())
                 .unwrap_or_else(|| target.connection.path.clone());
             let absolute = crate::remote::remote_absolute(&root, &target.relative);
-            let uri = openstark_lsp::path_to_uri(Path::new(&absolute));
+            let uri = openstark_lsp::posix_path_to_uri(&absolute);
             Some((lsp_bridge::LspEndpoint::Remote(client), ready, uri))
         } else {
             let (client, ready, uri) = lsp_bridge::session_for_language(&self.lsp, language, path)?;
@@ -4616,6 +5076,7 @@ impl AppShell {
             Panel::Remote => self.render_remote_panel(p, cx).into_any_element(),
             Panel::Outline => self.render_outline_panel(p, cx).into_any_element(),
             Panel::Tasks => self.render_tasks_panel(p, cx).into_any_element(),
+            Panel::Problems => self.render_problems_panel(p, cx).into_any_element(),
         };
 
         div()
@@ -4867,7 +5328,9 @@ impl AppShell {
 
         panel = panel
             .child(Input::new(&self.search_query).small())
-            .child(Input::new(&self.search_replace).small());
+            .child(Input::new(&self.search_replace).small())
+            .child(Input::new(&self.search_include).small())
+            .child(Input::new(&self.search_exclude).small());
 
         // 选项行
         let options = h_flex().gap(px(4.)).items_center().text_size(px(11.));
@@ -4958,6 +5421,19 @@ impl AppShell {
                         "搜索"
                     }),
             )
+            .when(self.search.searching, |this| {
+                this.child(
+                    div()
+                        .id("search-cancel")
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(p.surface2)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_search(cx)))
+                        .child("取消"),
+                )
+            })
             .child(
                 div()
                     .id("search-replace-all")
@@ -5199,13 +5675,188 @@ impl AppShell {
                         }))
                         .child("Stash 当前变更"),
                 );
-            for (index, branch) in branches.iter().enumerate() {
-                let name = branch.name.clone();
-                let is_head = branch.is_head;
-                let remote = branch.remote;
+            let sections: [(&str, Vec<&openstark_git::BranchInfo>); 3] = [
+                (
+                    "本地分支",
+                    branches
+                        .iter()
+                        .filter(|branch| !branch.tag && !branch.remote)
+                        .collect(),
+                ),
+                (
+                    "远程分支",
+                    branches
+                        .iter()
+                        .filter(|branch| !branch.tag && branch.remote)
+                        .collect(),
+                ),
+                (
+                    "标签",
+                    branches.iter().filter(|branch| branch.tag).collect(),
+                ),
+            ];
+            for (section_index, (section_label, items)) in sections.into_iter().enumerate() {
+                if items.is_empty() {
+                    continue;
+                }
                 pop = pop.child(
                     div()
-                        .id(("git-branch-item", index))
+                        .px(px(8.))
+                        .pt(px(4.))
+                        .text_size(px(10.))
+                        .text_color(p.fg_muted)
+                        .child(section_label),
+                );
+                for (index, branch) in items.into_iter().enumerate() {
+                    let name = branch.name.clone();
+                    let is_head = branch.is_head;
+                    let remote = branch.remote;
+                    let tag = branch.tag;
+                    let row_id = format!("git-branch-{section_index}-{index}");
+                    pop = pop.child(
+                        div()
+                            .id(row_id)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(if is_head { p.accent_text } else { p.fg2 })
+                            .hover(move |style| style.bg(p.surface2))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.checkout_branch_action(name.clone(), cx);
+                            }))
+                            .child(if is_head { "✓ " } else { "" })
+                            .when(tag, |this| {
+                                this.child(
+                                    Icon::new(IconName::Tag)
+                                        .with_size(px(12.))
+                                        .text_color(p.fg_muted),
+                                )
+                            })
+                            .child(div().flex_1().child(format!(
+                                "{}{}",
+                                branch.name,
+                                if remote { " (远程)" } else { "" }
+                            )))
+                            .when(!is_head && !tag, |this| {
+                                let merge_name = branch.name.clone();
+                                this.child(tool_button(
+                                    SharedString::from(format!(
+                                        "git-merge-{section_index}-{index}"
+                                    )),
+                                    IconName::GitMerge,
+                                    p,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.git_merge_branch_action(merge_name.clone(), cx);
+                                    }),
+                                ))
+                                .child(tool_button(
+                                    SharedString::from(format!(
+                                        "git-rebase-{section_index}-{index}"
+                                    )),
+                                    IconName::GitBranch,
+                                    p,
+                                    cx.listener({
+                                        let base = branch.name.clone();
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_rebase_dialog(&base, cx);
+                                        }
+                                    }),
+                                ))
+                            }),
+                    );
+                }
+            }
+            panel = panel.child(pop);
+        }
+
+        // 本地更改 / 历史 分段控件
+        let sidebar_tab = self.git.sidebar_tab;
+        panel = panel.child(
+            h_flex()
+                .gap(px(4.))
+                .items_center()
+                .child(
+                    div()
+                        .id("git-sidebar-local")
+                        .flex_1()
+                        .text_center()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .bg(if sidebar_tab == 0 { p.tint } else { p.surface2 })
+                        .text_color(if sidebar_tab == 0 {
+                            p.accent_text
+                        } else {
+                            p.fg2
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git.sidebar_tab = 0;
+                            cx.notify();
+                        }))
+                        .child(format!("本地更改（{}）", self.git.changes.len())),
+                )
+                .child(
+                    div()
+                        .id("git-sidebar-history")
+                        .flex_1()
+                        .text_center()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .bg(if sidebar_tab == 1 { p.tint } else { p.surface2 })
+                        .text_color(if sidebar_tab == 1 {
+                            p.accent_text
+                        } else {
+                            p.fg2
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git.sidebar_tab = 1;
+                            cx.notify();
+                        }))
+                        .child(format!("历史（{}）", self.git.log.len())),
+                ),
+        );
+
+        let changes = self.git.changes.clone();
+        let checked_count = self.git.checked.len();
+        if sidebar_tab == 1 {
+            // 历史：最近提交列表
+            let mut history = div()
+                .id("git-sidebar-history-list")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .gap(px(2.));
+            if self.git.log.is_empty() {
+                history = history.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("暂无提交记录"),
+                );
+            }
+            for (index, commit) in self.git.log.iter().enumerate() {
+                let summary = commit.summary.clone();
+                let id = commit.id.clone();
+                let author = commit.author.clone();
+                history = history.child(
+                    div()
+                        .id(("git-sidebar-log", index))
                         .flex()
                         .items_center()
                         .gap(px(6.))
@@ -5213,278 +5864,177 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(if is_head { p.accent_text } else { p.fg2 })
                         .hover(move |style| style.bg(p.surface2))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.checkout_branch_action(name.clone(), cx);
+                            this.git.selected_tab = 1;
+                            this.open_git_commit(cx);
                         }))
-                        .child(if is_head { "✓ " } else { "" })
-                        .child(div().flex_1().child(format!(
-                            "{}{}",
-                            branch.name,
-                            if remote { " (远程)" } else { "" }
-                        )))
-                        .when(!is_head, |this| {
-                            let merge_name = branch.name.clone();
-                            this.child(tool_button(
-                                SharedString::from(format!("git-merge-{index}")),
-                                IconName::GitMerge,
-                                p,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.git_merge_branch_action(merge_name.clone(), cx);
-                                }),
-                            ))
-                            .child(tool_button(
-                                SharedString::from(format!("git-rebase-{index}")),
-                                IconName::GitBranch,
-                                p,
-                                cx.listener({
-                                    let base = branch.name.clone();
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_rebase_dialog(&base, cx);
-                                    }
-                                }),
-                            ))
-                        }),
-                );
-            }
-            panel = panel.child(pop);
-        }
-
-        // 变更列表
-        let changes = self.git.changes.clone();
-        let checked_count = self.git.checked.len();
-        panel = panel.child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(p.fg_muted)
-                        .child(format!(
-                            "本地更改（{}）{}",
-                            changes.len(),
-                            if checked_count > 0 {
-                                format!(" · 已勾选 {checked_count}")
-                            } else {
-                                String::new()
-                            }
-                        )),
-                )
-                .child(
-                    div()
-                        .id("git-check-all")
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(p.surface2)
-                        .text_size(px(11.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.git.checked.len() == this.git.changes.len() {
-                                this.git.checked.clear();
-                            } else {
-                                this.git.checked = this
-                                    .git
-                                    .changes
-                                    .iter()
-                                    .map(|change| {
-                                        change.path.to_string_lossy().replace(['\\', '/'], "/")
-                                    })
-                                    .collect();
-                            }
-                            cx.notify();
-                        }))
-                        .child(if checked_count == changes.len() && !changes.is_empty() {
-                            "取消全选"
-                        } else {
-                            "全选"
-                        }),
-                ),
-        );
-        let mut list = div()
-            .id("git-changes")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .gap(px(1.));
-        for (index, change) in changes.iter().enumerate() {
-            let file = change.path.to_string_lossy().replace('\\', "/");
-            let letter = change.letter();
-            let is_selected = self.git.selected_file.as_deref() == Some(file.as_str());
-            let color = match letter {
-                'A' => p.success,
-                'M' => p.accent_text,
-                'D' => p.danger,
-                'C' => p.danger,
-                _ => p.warn,
-            };
-            let is_checked = self.git.checked.contains(&file);
-            let file_for_click = file.clone();
-            let file_for_stage = file.clone();
-            let file_for_rollback = file.clone();
-            let file_for_check = file.clone();
-            list = list.child(
-                div()
-                    .id(("git-change", index))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(is_selected, |this| this.bg(p.surface2))
-                    .hover(move |style| style.bg(p.surface2))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_git_file(file_for_click.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .id(("git-check", index))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(14.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if is_checked { p.accent } else { p.border })
-                            .when(is_checked, |this| this.bg(p.accent))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .text_color(gpui::white())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if !this.git.checked.remove(&file_for_check) {
-                                    this.git.checked.insert(file_for_check.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .when(is_checked, |this| this.child("✓")),
-                    )
-                    .child(
-                        div()
-                            .w(px(10.))
-                            .text_color(color)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(letter.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.))
-                            .child(file.clone()),
-                    )
-                    .child(tool_button(
-                        SharedString::from(format!("git-stage-{index}")),
-                        if change.staged() {
-                            IconName::Minus
-                        } else {
-                            IconName::Plus
-                        },
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            this.git_toggle_stage(file_for_stage.clone(), cx);
-                        }),
-                    ))
-                    .child(tool_button(
-                        SharedString::from(format!("git-rollback-{index}")),
-                        IconName::RotateCcw,
-                        p,
-                        cx.listener(move |this, _, window, cx| {
-                            let _ = &this;
-                            let file = file_for_rollback.clone();
-                            let rx = window.prompt(
-                                gpui::PromptLevel::Warning,
-                                "回滚文件变更？",
-                                Some(&format!("将丢弃 {file} 的工作区修改（未跟踪文件会被删除）")),
-                                &[
-                                    gpui::PromptButton::ok("回滚"),
-                                    gpui::PromptButton::cancel("取消"),
-                                ],
-                                cx,
-                            );
-                            cx.spawn(async move |this, cx| {
-                                if let Ok(0) = rx.await {
-                                    let _ = this.update(cx, |shell, cx| {
-                                        shell.git_rollback_file(file, cx);
-                                    });
-                                }
-                            })
-                            .detach();
-                        }),
-                    )),
-            );
-        }
-        panel = panel.child(list);
-
-        // 提交信息 + 提交按钮
-        panel =
-            panel
-                .child(
-                    div()
-                        .h(px(96.))
-                        .w_full()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.border)
-                        .overflow_hidden()
-                        .when(commit_tab_active, |this| {
-                            this.flex()
-                                .items_center()
-                                .justify_center()
-                                .px(px(8.))
-                                .text_size(px(11.))
-                                .text_color(p.fg_muted)
-                                .child("提交信息在提交窗口中填写")
-                        })
-                        .when(!commit_tab_active, |this| {
-                            this.child(Textarea::new(&self.git_message).size_full())
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .items_center()
                         .child(
                             div()
-                                .id("git-commit-button")
-                                .px(px(12.))
-                                .py(px(6.))
-                                .rounded(px(8.))
-                                .bg(p.accent)
-                                .text_color(gpui::white())
-                                .text_size(px(12.))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.git_commit_action(window, cx)
-                                }))
-                                .child("提交"),
+                                .w(px(54.))
+                                .text_size(px(11.))
+                                .text_color(p.warn)
+                                .child(id),
                         )
                         .child(
                             div()
-                                .id("git-open-window-button")
-                                .px(px(10.))
-                                .py(px(6.))
-                                .rounded(px(8.))
-                                .bg(p.surface2)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(12.))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.open_git_commit(cx)))
-                                .child("提交窗口"),
+                                .child(summary),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.fg_muted)
+                                .child(author),
                         ),
                 );
+            }
+            panel = panel.child(history);
+        } else {
+            panel = panel.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
+                        if checked_count > 0 {
+                            format!("已勾选 {checked_count}")
+                        } else {
+                            String::new()
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("git-check-all")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(p.surface2)
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.git.checked.len() == this.git.changes.len() {
+                                    this.git.checked.clear();
+                                } else {
+                                    this.git.checked = this
+                                        .git
+                                        .changes
+                                        .iter()
+                                        .map(|change| {
+                                            change.path.to_string_lossy().replace(['\\', '/'], "/")
+                                        })
+                                        .collect();
+                                }
+                                cx.notify();
+                            }))
+                            .child(if checked_count == changes.len() && !changes.is_empty() {
+                                "取消全选"
+                            } else {
+                                "全选"
+                            }),
+                    ),
+            );
+            let mut list = div()
+                .id("git-changes")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .gap(px(1.));
+            for element in git_change_tree_elements(&self.git, &changes, p, cx) {
+                list = list.child(element);
+            }
+            panel = panel.child(list);
+        }
+
+        // 提交信息 + 提交按钮
+        panel = panel.child(
+            div()
+                .h(px(104.))
+                .w_full()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .overflow_hidden()
+                .when(commit_tab_active, |this| {
+                    this.flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(8.))
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("提交信息在提交窗口中填写")
+                })
+                .when(!commit_tab_active, |this| {
+                    this.child(Textarea::new(&self.git_message).size_full())
+                }),
+        );
+        if !self.commit_suggestions.is_empty() {
+            let mut suggestions = div()
+                .id("git-commit-suggestions")
+                .flex()
+                .flex_col()
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface);
+            for (index, candidate) in self.commit_suggestions.clone().into_iter().enumerate() {
+                let candidate_click = candidate.clone();
+                suggestions = suggestions.child(
+                    div()
+                        .id(("git-commit-suggestion", index))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_commit_suggestion(candidate_click.clone(), window, cx);
+                        }))
+                        .child(candidate),
+                );
+            }
+            panel = panel.child(suggestions);
+        }
+        panel = panel.child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .id("git-commit-button")
+                        .px(px(12.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.accent)
+                        .text_color(gpui::white())
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.git_commit_action(window, cx)),
+                        )
+                        .child("提交"),
+                )
+                .child(
+                    div()
+                        .id("git-open-window-button")
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.open_git_commit(cx)))
+                        .child("提交窗口"),
+                ),
+        );
         if let Some(feedback) = &self.git.feedback {
             panel = panel.child(
                 div()
@@ -5726,6 +6276,16 @@ impl AppShell {
     }
 
     fn render_settings(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        const CATEGORIES: [&str; 7] = [
+            "外观",
+            "编辑器",
+            "语言服务器",
+            "终端",
+            "知识库",
+            "更新与最近项目",
+            "快捷键",
+        ];
+        let category = self.settings_category.min(CATEGORIES.len() - 1);
         let settings = self.settings.clone();
         let mut page = div()
             .id("settings-page")
@@ -5745,331 +6305,376 @@ impl AppShell {
                 .child("设置"),
         );
 
-        // 外观卡片
-        let mut appearance = section_card("外观", p);
-        appearance = appearance.child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .py(px(6.))
-                .child("主题")
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .children(ThemePreference::ALL.into_iter().map(|pref| {
-                            let active = settings.appearance.theme == pref;
-                            div()
-                                .id(SharedString::from(format!("theme-{pref:?}")))
-                                .px(px(10.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .cursor_pointer()
-                                .bg(if active { p.tint } else { p.surface2 })
-                                .text_color(if active { p.accent_text } else { p.fg2 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_theme_preference(pref, cx);
-                                }))
-                                .child(pref.label())
-                        })),
-                ),
-        );
-        page = page.child(appearance);
-
-        // 编辑器卡片
-        let mut editor = section_card("编辑器", p);
-        editor = editor
-            .child(setting_row(
-                "字号（px）",
-                format!("{}", settings.editor.font_size),
-                p,
-            ))
-            .child(setting_row(
-                "缩进宽度",
-                format!("{}", settings.editor.tab_size),
-                p,
-            ))
-            .child(setting_row(
-                "自动换行",
-                if settings.editor.word_wrap {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .to_owned(),
-                p,
-            ))
-            .child(setting_row(
-                "括号自动闭合",
-                if settings.editor.auto_close_brackets {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .to_owned(),
-                p,
-            ))
-            .child(setting_row(
-                "智能缩进",
-                if settings.editor.smart_indent {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-                .to_owned(),
-                p,
-            ));
-        // 可点击调节的快捷按钮
-        editor = editor.child(
-            h_flex()
-                .gap(px(6.))
-                .pt(px(8.))
-                .child(settings_action_button(
-                    "font-dec",
-                    "字号 −",
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        this.settings.editor.font_size =
-                            (this.settings.editor.font_size - 1.0).clamp(9.0, 28.0);
-                        apply_editor_font(&this.settings, cx);
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                ))
-                .child(settings_action_button(
-                    "font-inc",
-                    "字号 ＋",
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        this.settings.editor.font_size =
-                            (this.settings.editor.font_size + 1.0).clamp(9.0, 28.0);
-                        apply_editor_font(&this.settings, cx);
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                ))
-                .child(settings_action_button(
-                    "tab-dec",
-                    "缩进 −",
-                    p,
-                    cx.listener(|this, _, window, cx| {
-                        this.settings.editor.tab_size =
-                            this.settings.editor.tab_size.saturating_sub(1).max(1);
-                        this.apply_editor_settings_to_active(window, cx);
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                ))
-                .child(settings_action_button(
-                    "tab-inc",
-                    "缩进 ＋",
-                    p,
-                    cx.listener(|this, _, window, cx| {
-                        this.settings.editor.tab_size = (this.settings.editor.tab_size + 1).min(8);
-                        this.apply_editor_settings_to_active(window, cx);
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                ))
-                .child(settings_action_button(
-                    "toggle-wrap",
-                    "切换自动换行",
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        this.settings.editor.word_wrap = !this.settings.editor.word_wrap;
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                ))
-                .child(settings_action_button(
-                    "toggle-auto-close",
-                    "切换括号闭合",
-                    p,
-                    cx.listener(|this, _, window, cx| {
-                        this.settings.editor.auto_close_brackets =
-                            !this.settings.editor.auto_close_brackets;
-                        this.apply_editor_settings_to_active(window, cx);
-                        this.persist_settings();
-                        cx.notify();
-                    }),
-                )),
-        );
-        page = page.child(editor);
-
-        // 语言服务器卡片
-        let mut lsp_card = section_card("语言服务器（从本机环境探测，可留空自动探测）", p);
-        for (kind, running) in self.lsp.statuses() {
-            let failure = self
-                .lsp
-                .failure(kind)
-                .map(ToOwned::to_owned)
-                .unwrap_or_default();
-            let path = self.settings.lsp.get(kind).unwrap_or("").to_owned();
-            lsp_card = lsp_card.child(
+        // 左侧分类
+        let mut nav = div()
+            .id("settings-nav")
+            .flex()
+            .flex_col()
+            .w(px(160.))
+            .flex_shrink_0()
+            .gap(px(2.));
+        for (index, label) in CATEGORIES.into_iter().enumerate() {
+            let active = index == category;
+            nav = nav.child(
                 div()
-                    .flex()
-                    .flex_col()
+                    .id(("settings-category", index))
+                    .px(px(10.))
                     .py(px(6.))
-                    .gap(px(2.))
-                    .child(
-                        h_flex().justify_between().child(kind.display_name()).child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(if running { p.success } else { p.fg_muted })
-                                .child(if running {
-                                    "运行中"
-                                } else if failure.is_empty() {
-                                    "未启动"
-                                } else {
-                                    "未检测到"
-                                }),
-                        ),
-                    )
-                    .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
-                        if path.is_empty() {
-                            format!("自动探测：{}", kind.executable())
-                        } else {
-                            path
-                        },
-                    )),
+                    .rounded(px(8.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .bg(if active { p.tint } else { p.surface })
+                    .text_color(if active { p.accent_text } else { p.fg2 })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_category = index;
+                        cx.notify();
+                    }))
+                    .child(label),
             );
         }
-        page = page.child(lsp_card);
 
-        // 终端卡片
-        let mut terminal_card = section_card("终端", p);
-        terminal_card = terminal_card.child(setting_row(
-            "Shell",
-            if settings.terminal.shell.is_empty() {
-                "自动（Windows 默认 powershell.exe）".into()
-            } else {
-                settings.terminal.shell.clone()
-            },
-            p,
-        ));
-        page = page.child(terminal_card);
+        let mut cards = div().flex().flex_col().flex_1().min_w(px(0.)).gap(px(16.));
+        if category == 0 {
+            // 外观卡片
+            let mut appearance = section_card("外观", p);
+            appearance =
+                appearance.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .py(px(6.))
+                        .child("主题")
+                        .child(h_flex().gap(px(6.)).children(
+                            ThemePreference::ALL.into_iter().map(|pref| {
+                                let active = settings.appearance.theme == pref;
+                                div()
+                                    .id(SharedString::from(format!("theme-{pref:?}")))
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .text_size(px(12.))
+                                    .cursor_pointer()
+                                    .bg(if active { p.tint } else { p.surface2 })
+                                    .text_color(if active { p.accent_text } else { p.fg2 })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_theme_preference(pref, cx);
+                                    }))
+                                    .child(pref.label())
+                            }),
+                        )),
+                );
+            cards = cards.child(appearance);
+        }
 
-        // 知识库卡片
-        let mut knowledge_card = section_card("知识库（卸载时安装器会提示备份）", p);
-        let knowledge_root = self.knowledge.root.display().to_string();
-        let last_backup = if settings.knowledge.last_backup.is_empty() {
-            "尚未备份".to_owned()
-        } else {
-            settings.knowledge.last_backup.clone()
-        };
-        knowledge_card = knowledge_card
-            .child(setting_row("目录", knowledge_root, p))
-            .child(setting_row("上次备份", last_backup, p))
-            .child(
+        if category == 1 {
+            // 编辑器卡片
+            let mut editor = section_card("编辑器", p);
+            editor = editor
+                .child(setting_row(
+                    "字号（px）",
+                    format!("{}", settings.editor.font_size),
+                    p,
+                ))
+                .child(setting_row(
+                    "缩进宽度",
+                    format!("{}", settings.editor.tab_size),
+                    p,
+                ))
+                .child(setting_row(
+                    "自动换行",
+                    if settings.editor.word_wrap {
+                        "开启"
+                    } else {
+                        "关闭"
+                    }
+                    .to_owned(),
+                    p,
+                ))
+                .child(setting_row(
+                    "括号自动闭合",
+                    if settings.editor.auto_close_brackets {
+                        "开启"
+                    } else {
+                        "关闭"
+                    }
+                    .to_owned(),
+                    p,
+                ))
+                .child(setting_row(
+                    "智能缩进",
+                    if settings.editor.smart_indent {
+                        "开启"
+                    } else {
+                        "关闭"
+                    }
+                    .to_owned(),
+                    p,
+                ));
+            // 可点击调节的快捷按钮
+            editor = editor.child(
                 h_flex()
                     .gap(px(6.))
                     .pt(px(8.))
                     .child(settings_action_button(
-                        "backup-knowledge",
-                        "备份知识库…",
+                        "font-dec",
+                        "字号 −",
                         p,
                         cx.listener(|this, _, _, cx| {
-                            this.backup_knowledge_dialog(cx);
+                            this.settings.editor.font_size =
+                                (this.settings.editor.font_size - 1.0).clamp(9.0, 28.0);
+                            apply_editor_font(&this.settings, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_action_button(
+                        "font-inc",
+                        "字号 ＋",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.editor.font_size =
+                                (this.settings.editor.font_size + 1.0).clamp(9.0, 28.0);
+                            apply_editor_font(&this.settings, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_action_button(
+                        "tab-dec",
+                        "缩进 −",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.settings.editor.tab_size =
+                                this.settings.editor.tab_size.saturating_sub(1).max(1);
+                            this.apply_editor_settings_to_active(window, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_action_button(
+                        "tab-inc",
+                        "缩进 ＋",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.settings.editor.tab_size =
+                                (this.settings.editor.tab_size + 1).min(8);
+                            this.apply_editor_settings_to_active(window, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_action_button(
+                        "toggle-wrap",
+                        "切换自动换行",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.editor.word_wrap = !this.settings.editor.word_wrap;
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_action_button(
+                        "toggle-auto-close",
+                        "切换括号闭合",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.settings.editor.auto_close_brackets =
+                                !this.settings.editor.auto_close_brackets;
+                            this.apply_editor_settings_to_active(window, cx);
+                            this.persist_settings();
+                            cx.notify();
                         }),
                     )),
             );
-        page = page.child(knowledge_card);
+            cards = cards.child(editor);
+        }
 
-        // 升级检查卡片
-        let mut upgrade_card = section_card("更新", p);
-        let upgrade_text = match &self.upgrade_check {
-            Some(check) if check.available => format!(
-                "发现新版本 {}（当前 {}）{}",
-                check.latest,
-                crate::upgrade::current_version(),
-                if check.url.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", check.url)
-                }
-            ),
-            Some(_) => format!("已是最新版本（{}）", crate::upgrade::current_version()),
-            None if self.upgrade_checking => "正在检查更新…".to_owned(),
-            None => format!("当前版本 {}", crate::upgrade::current_version()),
-        };
-        upgrade_card = upgrade_card
-            .child(setting_row("版本", upgrade_text, p))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .pt(px(8.))
-                    .child(settings_action_button(
-                        "check-upgrade",
-                        "检查更新",
-                        p,
-                        cx.listener(|this, _, _, cx| this.check_upgrade_async(cx)),
-                    )),
-            );
-        page = page.child(upgrade_card);
-
-        // 最近项目卡片
-        let mut recent_card = section_card("最近项目", p);
-        if settings_recent_is_empty(&self.session) {
-            recent_card = recent_card.child(div().text_color(p.fg_muted).child("暂无最近项目"));
-        } else {
-            for (index, project) in self.session.recent_projects.clone().into_iter().enumerate() {
-                let target = PathBuf::from(&project);
-                recent_card = recent_card.child(
+        if category == 2 {
+            // 语言服务器卡片
+            let mut lsp_card = section_card("语言服务器（从本机环境探测，可留空自动探测）", p);
+            for (kind, running) in self.lsp.statuses() {
+                let failure = self
+                    .lsp
+                    .failure(kind)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_default();
+                let path = self.settings.lsp.get(kind).unwrap_or("").to_owned();
+                lsp_card = lsp_card.child(
                     div()
-                        .id(("settings-recent-project", index))
+                        .flex()
+                        .flex_col()
+                        .py(px(6.))
+                        .gap(px(2.))
+                        .child(
+                            h_flex().justify_between().child(kind.display_name()).child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(if running { p.success } else { p.fg_muted })
+                                    .child(if running {
+                                        "运行中"
+                                    } else if failure.is_empty() {
+                                        "未启动"
+                                    } else {
+                                        "未检测到"
+                                    }),
+                            ),
+                        )
+                        .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
+                            if path.is_empty() {
+                                format!("自动探测：{}", kind.executable())
+                            } else {
+                                path
+                            },
+                        )),
+                );
+            }
+            cards = cards.child(lsp_card);
+        }
+
+        if category == 3 {
+            // 终端卡片
+            let mut terminal_card = section_card("终端", p);
+            terminal_card = terminal_card.child(setting_row(
+                "Shell",
+                if settings.terminal.shell.is_empty() {
+                    "自动（Windows 默认 powershell.exe）".into()
+                } else {
+                    settings.terminal.shell.clone()
+                },
+                p,
+            ));
+            cards = cards.child(terminal_card);
+        }
+
+        if category == 4 {
+            // 知识库卡片
+            let mut knowledge_card = section_card("知识库（卸载时安装器会提示备份）", p);
+            let knowledge_root = self.knowledge.root.display().to_string();
+            let last_backup = if settings.knowledge.last_backup.is_empty() {
+                "尚未备份".to_owned()
+            } else {
+                settings.knowledge.last_backup.clone()
+            };
+            knowledge_card = knowledge_card
+                .child(setting_row("目录", knowledge_root, p))
+                .child(setting_row("上次备份", last_backup, p))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .pt(px(8.))
+                        .child(settings_action_button(
+                            "backup-knowledge",
+                            "备份知识库…",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.backup_knowledge_dialog(cx);
+                            }),
+                        )),
+                );
+            cards = cards.child(knowledge_card);
+        }
+
+        if category == 5 {
+            // 升级检查卡片
+            let mut upgrade_card = section_card("更新", p);
+            let upgrade_text = match &self.upgrade_check {
+                Some(check) if check.available => format!(
+                    "发现新版本 {}（当前 {}）{}",
+                    check.latest,
+                    crate::upgrade::current_version(),
+                    if check.url.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", check.url)
+                    }
+                ),
+                Some(_) => format!("已是最新版本（{}）", crate::upgrade::current_version()),
+                None if self.upgrade_checking => "正在检查更新…".to_owned(),
+                None => format!("当前版本 {}", crate::upgrade::current_version()),
+            };
+            upgrade_card = upgrade_card
+                .child(setting_row("版本", upgrade_text, p))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .pt(px(8.))
+                        .child(settings_action_button(
+                            "check-upgrade",
+                            "检查更新",
+                            p,
+                            cx.listener(|this, _, _, cx| this.check_upgrade_async(cx)),
+                        )),
+                );
+            cards = cards.child(upgrade_card);
+
+            // 最近项目卡片
+            let mut recent_card = section_card("最近项目", p);
+            if settings_recent_is_empty(&self.session) {
+                recent_card = recent_card.child(div().text_color(p.fg_muted).child("暂无最近项目"));
+            } else {
+                for (index, project) in self.session.recent_projects.clone().into_iter().enumerate()
+                {
+                    let target = PathBuf::from(&project);
+                    recent_card = recent_card.child(
+                        div()
+                            .id(("settings-recent-project", index))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .py(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .hover(move |style| style.bg(p.surface2))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_folder(target.clone(), cx);
+                            }))
+                            .child(Icon::new(IconName::Folder).with_size(px(13.)))
+                            .child(project.clone()),
+                    );
+                }
+            }
+            cards = cards.child(recent_card);
+        }
+
+        if category == 6 {
+            // 快捷键卡片：点击后输入新的按键串
+            let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
+            for action in crate::settings::ShortcutAction::ALL {
+                let value = settings.shortcuts.get(action).to_owned();
+                shortcut_card = shortcut_card.child(
+                    div()
+                        .id(SharedString::from(format!("shortcut-{}", action.label())))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .py(px(4.))
+                        .justify_between()
+                        .py(px(5.))
+                        .px(px(6.))
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .text_size(px(12.))
                         .hover(move |style| style.bg(p.surface2))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_folder(target.clone(), cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let current = this.settings.shortcuts.get(action).to_owned();
+                            this.prompt_state = Some(InputPrompt {
+                                title: "修改快捷键",
+                                action: PromptAction::Shortcut(action),
+                            });
+                            let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
+                            this.prompt_input.update(cx, |state, cx| {
+                                state.set_placeholder(placeholder, window, cx);
+                                state.set_value(current, window, cx);
+                                state.focus(window, cx);
+                            });
+                            cx.notify();
                         }))
-                        .child(Icon::new(IconName::Folder).with_size(px(13.)))
-                        .child(project.clone()),
+                        .child(action.label())
+                        .child(div().text_color(p.accent_text).child(value)),
                 );
             }
+            cards = cards.child(shortcut_card);
         }
-        page = page.child(recent_card);
 
-        // 快捷键卡片：点击后输入新的按键串
-        let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
-        for action in crate::settings::ShortcutAction::ALL {
-            let value = settings.shortcuts.get(action).to_owned();
-            shortcut_card = shortcut_card.child(
-                div()
-                    .id(SharedString::from(format!("shortcut-{}", action.label())))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py(px(5.))
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .hover(move |style| style.bg(p.surface2))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let current = this.settings.shortcuts.get(action).to_owned();
-                        this.prompt_state = Some(InputPrompt {
-                            title: "修改快捷键",
-                            action: PromptAction::Shortcut(action),
-                        });
-                        let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
-                        this.prompt_input.update(cx, |state, cx| {
-                            state.set_placeholder(placeholder, window, cx);
-                            state.set_value(current, window, cx);
-                            state.focus(window, cx);
-                        });
-                        cx.notify();
-                    }))
-                    .child(action.label())
-                    .child(div().text_color(p.accent_text).child(value)),
-            );
-        }
-        page = page.child(shortcut_card);
-        page
+        page.child(h_flex().items_start().gap(px(20.)).child(nav).child(cards))
     }
 
     fn render_git_commit(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6382,46 +6987,128 @@ impl AppShell {
                     .child(div().text_size(px(12.)).child(file)),
             );
         }
+        let amend = self.git.amend;
+        left = left.child(changes_list).child(
+            div()
+                .h(px(104.))
+                .w_full()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .overflow_hidden()
+                .child(Textarea::new(&self.git_message).size_full()),
+        );
+        if !self.commit_suggestions.is_empty() {
+            let mut suggestions = div()
+                .id("git-window-suggestions")
+                .flex()
+                .flex_col()
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface);
+            for (index, candidate) in self.commit_suggestions.clone().into_iter().enumerate() {
+                let candidate_click = candidate.clone();
+                suggestions = suggestions.child(
+                    div()
+                        .id(("git-window-suggestion", index))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_commit_suggestion(candidate_click.clone(), window, cx);
+                        }))
+                        .child(candidate),
+                );
+            }
+            left = left.child(suggestions);
+        }
         left = left
-            .child(changes_list)
             .child(
                 div()
-                    .h(px(104.))
-                    .w_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(p.border)
-                    .overflow_hidden()
-                    .child(Textarea::new(&self.git_message).size_full()),
+                    .id("git-amend-toggle")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(if amend { p.accent_text } else { p.fg2 })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git.amend = !this.git.amend;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if amend { p.accent } else { p.border })
+                            .when(amend, |this| this.bg(p.accent).text_color(gpui::white()))
+                            .when(amend, |this| this.child("✓")),
+                    )
+                    .child("修改上次提交"),
             )
             .child(
-                div()
-                    .id("git-commit-window-submit")
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .bg(if checked_count > 0 {
-                        p.accent
-                    } else {
-                        p.surface3
-                    })
-                    .text_color(if checked_count > 0 {
-                        gpui::white()
-                    } else {
-                        p.fg_muted
-                    })
-                    .text_size(px(12.))
-                    .when(checked_count > 0, |this| this.cursor_pointer())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if !this.git.checked.is_empty() {
-                            this.git_commit_action(window, cx);
-                        }
-                    }))
-                    .child(if checked_count > 0 {
-                        format!("提交（{checked_count}）")
-                    } else {
-                        "提交（未勾选）".to_owned()
-                    }),
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id("git-commit-window-submit")
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(if checked_count > 0 {
+                                p.accent
+                            } else {
+                                p.surface3
+                            })
+                            .text_color(if checked_count > 0 {
+                                gpui::white()
+                            } else {
+                                p.fg_muted
+                            })
+                            .text_size(px(12.))
+                            .when(checked_count > 0, |this| this.cursor_pointer())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.git.checked.is_empty() {
+                                    this.git_commit_action(window, cx);
+                                }
+                            }))
+                            .child(if checked_count > 0 {
+                                format!("提交（{checked_count}）")
+                            } else {
+                                "提交（未勾选）".to_owned()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("git-commit-window-push")
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(if checked_count > 0 {
+                                p.surface2
+                            } else {
+                                p.surface3
+                            })
+                            .text_color(if checked_count > 0 { p.fg } else { p.fg_muted })
+                            .text_size(px(12.))
+                            .when(checked_count > 0, |this| this.cursor_pointer())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.git.checked.is_empty() {
+                                    this.git_commit_and_push(window, cx);
+                                }
+                            }))
+                            .child("提交并推送"),
+                    ),
             );
         if let Some(feedback) = &self.git.feedback {
             left = left.child(
@@ -6502,6 +7189,35 @@ impl AppShell {
                                     cx.notify();
                                 }))
                                 .child("并排"),
+                        )
+                        .child(
+                            div()
+                                .id("diff-ignore-whitespace")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .bg(if self.git.ignore_whitespace {
+                                    p.tint
+                                } else {
+                                    p.surface2
+                                })
+                                .text_color(if self.git.ignore_whitespace {
+                                    p.accent_text
+                                } else {
+                                    p.fg2
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git.ignore_whitespace = !this.git.ignore_whitespace;
+                                    if this.remote.session.is_some() {
+                                        this.refresh_remote_diff(cx);
+                                    } else if let Some(root) = this.git.root.clone() {
+                                        this.refresh_selected_diff(&root);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("忽略空白"),
                         ),
                 );
             right = right.child(header);
@@ -6925,7 +7641,7 @@ impl AppShell {
 
         let query = self.overlay_query.read(cx).value().to_string();
         match self.overlay {
-            OverlayMode::QuickOpen => {
+            OverlayMode::QuickOpen | OverlayMode::SplitOpen => {
                 if self.quick_items.is_empty() {
                     list = list.child(
                         div()
@@ -6947,13 +7663,15 @@ impl AppShell {
                             .cursor_pointer()
                             .text_size(px(13.))
                             .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
-                            .on_click(cx.listener({
-                                let path = path.clone();
-                                move |this, _, _, cx| {
-                                    this.overlay = OverlayMode::None;
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let split = this.overlay == OverlayMode::SplitOpen;
+                                this.overlay = OverlayMode::None;
+                                if split {
+                                    this.pending_split_right = Some(path.clone());
+                                } else {
                                     this.pending_open = Some(path.clone());
-                                    cx.notify();
                                 }
+                                cx.notify();
                             }))
                             .child(relative),
                     );
@@ -7024,6 +7742,356 @@ impl AppShell {
                     .child(panel),
             )
     }
+}
+
+/// Git 侧栏文件夹节点。
+#[derive(Default)]
+struct GitFolder {
+    name: String,
+    path: String,
+    files: Vec<usize>,
+    children: std::collections::BTreeMap<String, GitFolder>,
+}
+
+impl GitFolder {
+    fn insert(&mut self, parts: &[&str], index: usize) {
+        let Some((head, rest)) = parts.split_first() else {
+            self.files.push(index);
+            return;
+        };
+        let path = if self.path.is_empty() {
+            (*head).to_owned()
+        } else {
+            format!("{}/{}", self.path, head)
+        };
+        let child = self
+            .children
+            .entry((*head).to_owned())
+            .or_insert_with(|| GitFolder {
+                name: (*head).to_owned(),
+                path,
+                files: Vec::new(),
+                children: std::collections::BTreeMap::new(),
+            });
+        child.insert(rest, index);
+    }
+
+    fn file_count(&self) -> usize {
+        self.files.len()
+            + self
+                .children
+                .values()
+                .map(GitFolder::file_count)
+                .sum::<usize>()
+    }
+}
+
+/// 按文件夹树形展开 Git 侧栏变更行（文件夹可折叠，文件行带类型图标、状态色与操作按钮）。
+fn git_change_tree_elements(
+    git: &GitCommitState,
+    changes: &[openstark_git::Change],
+    p: Palette,
+    cx: &mut Context<AppShell>,
+) -> Vec<gpui::AnyElement> {
+    let mut root = GitFolder::default();
+    for (index, change) in changes.iter().enumerate() {
+        let relative = change.path.to_string_lossy().replace('\\', "/");
+        let parts: Vec<&str> = relative.split('/').collect();
+        if parts.len() > 1 {
+            root.insert(&parts[..parts.len() - 1], index);
+        } else {
+            root.files.push(index);
+        }
+    }
+    let mut out = Vec::new();
+    for &index in &root.files {
+        if let Some(change) = changes.get(index) {
+            out.push(git_change_row(index, change, git, p, cx));
+        }
+    }
+    for folder in root.children.values() {
+        git_folder_elements(folder, changes, git, p, cx, &mut out);
+    }
+    out
+}
+
+fn git_folder_elements(
+    folder: &GitFolder,
+    changes: &[openstark_git::Change],
+    git: &GitCommitState,
+    p: Palette,
+    cx: &mut Context<AppShell>,
+    out: &mut Vec<gpui::AnyElement>,
+) {
+    let collapsed = git.collapsed_folders.contains(&folder.path);
+    let path_toggle = folder.path.clone();
+    let count = folder.file_count();
+    out.push(
+        div()
+            .id(SharedString::from(format!("git-folder-{}", folder.path)))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(p.fg2)
+            .hover(move |style| style.bg(p.surface2))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.git.collapsed_folders.remove(&path_toggle) {
+                    this.git.collapsed_folders.insert(path_toggle.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .with_size(px(12.)),
+            )
+            .child(
+                Icon::new(if collapsed {
+                    IconName::Folder
+                } else {
+                    IconName::FolderOpen
+                })
+                .with_size(px(13.))
+                .text_color(p.accent_text),
+            )
+            .child(div().flex_1().child(folder.name.clone()))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(p.fg_muted)
+                    .child(count.to_string()),
+            )
+            .into_any_element(),
+    );
+    if collapsed {
+        return;
+    }
+    for child in folder.children.values() {
+        git_folder_elements(child, changes, git, p, cx, out);
+    }
+    for &index in &folder.files {
+        if let Some(change) = changes.get(index) {
+            out.push(git_change_row(index, change, git, p, cx));
+        }
+    }
+}
+
+/// 渲染 Git 侧栏中的单个变更文件行。
+fn git_change_row(
+    index: usize,
+    change: &openstark_git::Change,
+    git: &GitCommitState,
+    p: Palette,
+    cx: &mut Context<AppShell>,
+) -> gpui::AnyElement {
+    let file = change.path.to_string_lossy().replace('\\', "/");
+    let name = file.rsplit('/').next().unwrap_or(&file).to_owned();
+    let letter = change.letter();
+    let is_selected = git.selected_file.as_deref() == Some(file.as_str());
+    let color = match letter {
+        'A' => p.success,
+        'M' => p.accent_text,
+        'D' => p.danger,
+        'C' => p.danger,
+        _ => p.warn,
+    };
+    let is_checked = git.checked.contains(&file);
+    let file_for_click = file.clone();
+    let file_for_stage = file.clone();
+    let file_for_rollback = file.clone();
+    let file_for_check = file.clone();
+    div()
+        .id(("git-change", index))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(18.))
+        .pr(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(is_selected, |this| this.bg(p.surface2))
+        .hover(move |style| style.bg(p.surface2))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.select_git_file(file_for_click.clone(), cx);
+            if !matches!(
+                this.tabs.get(this.active_tab).map(|tab| &tab.content),
+                Some(TabContent::GitCommit)
+            ) {
+                this.open_git_commit(cx);
+            }
+        }))
+        .child(
+            div()
+                .id(("git-check", index))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(14.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(if is_checked { p.accent } else { p.border })
+                .when(is_checked, |this| this.bg(p.accent))
+                .cursor_pointer()
+                .text_size(px(10.))
+                .text_color(gpui::white())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.git.checked.remove(&file_for_check) {
+                        this.git.checked.insert(file_for_check.clone());
+                    }
+                    cx.notify();
+                }))
+                .when(is_checked, |this| this.child("✓")),
+        )
+        .child(file_type_icon(&name, p).text_color(color))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.))
+                .text_color(color)
+                .child(name),
+        )
+        .child(
+            div()
+                .w(px(10.))
+                .text_color(color)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(letter.to_string()),
+        )
+        .child(tool_button(
+            SharedString::from(format!("git-stage-{index}")),
+            if change.staged() {
+                IconName::Minus
+            } else {
+                IconName::Plus
+            },
+            p,
+            cx.listener(move |this, _, _, cx| {
+                this.git_toggle_stage(file_for_stage.clone(), cx);
+            }),
+        ))
+        .child(tool_button(
+            SharedString::from(format!("git-rollback-{index}")),
+            IconName::RotateCcw,
+            p,
+            cx.listener(move |this, _, window, cx| {
+                let _ = &this;
+                let file = file_for_rollback.clone();
+                let rx = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "回滚文件变更？",
+                    Some(&format!("将丢弃 {file} 的工作区修改（未跟踪文件会被删除）")),
+                    &[
+                        gpui::PromptButton::ok("回滚"),
+                        gpui::PromptButton::cancel("取消"),
+                    ],
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    if let Ok(0) = rx.await {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.git_rollback_file(file, cx);
+                        });
+                    }
+                })
+                .detach();
+            }),
+        ))
+        .into_any_element()
+}
+
+/// 括号匹配：返回光标处括号及匹配括号的 UTF-8 字节范围（无匹配时为空）。
+fn bracket_match_ranges(
+    text: &gpui_component::input::Rope,
+    cursor: usize,
+) -> Vec<std::ops::Range<usize>> {
+    fn is_open(byte: u8) -> bool {
+        matches!(byte, b'(' | b'[' | b'{')
+    }
+    fn is_close(byte: u8) -> bool {
+        matches!(byte, b')' | b']' | b'}')
+    }
+    fn partner(byte: u8) -> u8 {
+        match byte {
+            b'(' => b')',
+            b'[' => b']',
+            b'{' => b'}',
+            b')' => b'(',
+            b']' => b'[',
+            b'}' => b'{',
+            other => other,
+        }
+    }
+    let len = text.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    // 光标可能位于括号前（开括号）或括号后（闭括号），两种都尝试
+    let mut candidates: Vec<(usize, u8)> = Vec::new();
+    if cursor < len
+        && let Some(byte) = text.get_byte(cursor)
+        && (is_open(byte) || is_close(byte))
+    {
+        candidates.push((cursor, byte));
+    }
+    if cursor > 0
+        && let Some(byte) = text.get_byte(cursor - 1)
+        && (is_open(byte) || is_close(byte))
+    {
+        candidates.push((cursor - 1, byte));
+    }
+    for (pos, byte) in candidates {
+        let mut depth = 0i32;
+        if is_open(byte) {
+            let mut index = pos;
+            while index < len {
+                if let Some(current) = text.get_byte(index) {
+                    if current == byte {
+                        depth += 1;
+                    } else if current == partner(byte) {
+                        depth -= 1;
+                        if depth == 0 {
+                            return vec![pos..pos + 1, index..index + 1];
+                        }
+                    }
+                }
+                index += 1;
+            }
+        } else {
+            let mut index = pos;
+            loop {
+                if let Some(current) = text.get_byte(index) {
+                    if current == byte {
+                        depth += 1;
+                    } else if current == partner(byte) {
+                        depth -= 1;
+                        if depth == 0 {
+                            return vec![index..index + 1, pos..pos + 1];
+                        }
+                    }
+                }
+                if index == 0 {
+                    break;
+                }
+                index -= 1;
+            }
+        }
+    }
+    Vec::new()
 }
 
 fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
@@ -7283,7 +8351,7 @@ impl AppShell {
                 match kb.create_note(&value) {
                     Ok(relative) => {
                         self.knowledge.reload();
-                        self.pending_preview = Some(dir.join(&relative));
+                        self.pending_open = Some(dir.join(&relative));
                         self.knowledge.selected = Some(relative);
                     }
                     Err(err) => self.show_toast(format!("新建笔记失败：{err}")),
@@ -7699,12 +8767,20 @@ impl AppShell {
             self.outline_symbols.clear();
             return;
         };
-        let TabContent::Editor { state, language } = &tab.content else {
-            self.outline_symbols.clear();
-            return;
+        let (state, language) = match &tab.content {
+            TabContent::Editor { state, language } => (state, *language),
+            TabContent::SplitEditor {
+                left,
+                left_language,
+                ..
+            } => (left, *left_language),
+            _ => {
+                self.outline_symbols.clear();
+                return;
+            }
         };
         let text = state.read(cx).text().to_string();
-        self.outline_symbols = outline::extract(*language, &text);
+        self.outline_symbols = outline::extract(language, &text);
         self.outline_path = tab.path.clone();
     }
 
@@ -7793,10 +8869,12 @@ impl AppShell {
     }
 
     fn goto_outline_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(TabContent::Editor { state, .. }) =
-            self.tabs.get(self.active_tab).map(|tab| &tab.content)
-        {
-            let state = state.clone();
+        let state = match self.tabs.get(self.active_tab).map(|tab| &tab.content) {
+            Some(TabContent::Editor { state, .. }) => Some(state.clone()),
+            Some(TabContent::SplitEditor { left, .. }) => Some(left.clone()),
+            _ => None,
+        };
+        if let Some(state) = state {
             state.update(cx, |state, cx| {
                 state.set_cursor_position(
                     gpui_component::input::Position::new(line as u32, 0),
@@ -7818,6 +8896,158 @@ impl AppShell {
         } else {
             self.tasks.clear();
         }
+    }
+
+    /// 汇总本地与远端诊断（用于「问题」面板）。
+    fn collect_problems(&self, cx: &App) -> Vec<ProblemItem> {
+        let mut items = Vec::new();
+        for (uri, diagnostics) in self.lsp.all_diagnostics() {
+            let Some(path) = lsp_bridge::uri_to_path(uri) else {
+                continue;
+            };
+            let display = self
+                .workspace
+                .root()
+                .map(|root| crate::workspace::relative_path(root, &path))
+                .unwrap_or_else(|| path.display().to_string());
+            for diagnostic in diagnostics {
+                items.push(ProblemItem {
+                    path: path.clone(),
+                    relative: display.clone(),
+                    line: diagnostic.range.start.line as usize,
+                    column: diagnostic.range.start.character as usize,
+                    severity: severity_code(diagnostic.severity),
+                    message: diagnostic.message.clone(),
+                    remote: false,
+                });
+            }
+        }
+        if let Some(session) = &self.remote.session {
+            let root = session.connection.path.trim_end_matches('/').to_owned();
+            for (uri, diagnostics) in &self.remote_diagnostics {
+                let relative = lsp_bridge::uri_to_path(uri)
+                    .map(|path| path.to_string_lossy().replace('\\', "/"))
+                    .map(|text| {
+                        text.trim_start_matches('/')
+                            .strip_prefix(root.trim_start_matches('/'))
+                            .map(|rest| rest.trim_start_matches('/').to_owned())
+                            .unwrap_or(text)
+                    })
+                    .unwrap_or_else(|| uri.clone());
+                for diagnostic in diagnostics {
+                    items.push(ProblemItem {
+                        path: PathBuf::from(&relative),
+                        relative: relative.clone(),
+                        line: diagnostic.range.start.line as usize,
+                        column: diagnostic.range.start.character as usize,
+                        severity: severity_code(diagnostic.severity),
+                        message: diagnostic.message.clone(),
+                        remote: true,
+                    });
+                }
+            }
+        }
+        let _ = cx;
+        items.sort_by(|a, b| a.relative.cmp(&b.relative).then(a.line.cmp(&b.line)));
+        items
+    }
+
+    fn render_problems_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let problems = self.collect_problems(cx);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(4.))
+            .text_size(px(12.));
+        let errors = problems
+            .iter()
+            .filter(|problem| problem.severity == 1)
+            .count();
+        let warnings = problems
+            .iter()
+            .filter(|problem| problem.severity == 2)
+            .count();
+        body = body.child(
+            div()
+                .px(px(6.))
+                .text_size(px(11.))
+                .text_color(p.fg_muted)
+                .child(format!("错误 {errors} · 警告 {warnings}")),
+        );
+        if problems.is_empty() {
+            return body.child(
+                div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .text_color(p.fg_muted)
+                    .child("当前没有诊断问题"),
+            );
+        }
+        let mut list = div()
+            .id("problems-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap(px(2.));
+        for (index, problem) in problems.into_iter().enumerate() {
+            let (color, icon) = match problem.severity {
+                1 => (p.danger, IconName::CircleAlert),
+                2 => (p.warn, IconName::TriangleAlert),
+                _ => (p.fg_muted, IconName::TriangleAlert),
+            };
+            let path = problem.path.clone();
+            let relative = problem.relative.clone();
+            let line = problem.line;
+            let remote = problem.remote;
+            list =
+                list.child(
+                    div()
+                        .id(("problem-item", index))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if remote {
+                                this.open_remote_file_at(relative.clone(), line, cx);
+                            } else {
+                                this.jump_to_location(path.clone(), line, window, cx);
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(Icon::new(icon).with_size(px(12.)).text_color(color))
+                                .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
+                                    format!(
+                                        "{}:{}:{}",
+                                        problem.relative,
+                                        problem.line + 1,
+                                        problem.column + 1
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .pl(px(18.))
+                                .text_size(px(12.))
+                                .text_color(p.fg2)
+                                .child(problem.message),
+                        ),
+                );
+        }
+        body.child(list)
     }
 
     fn render_tasks_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7944,6 +9174,53 @@ impl AppShell {
     /// 在渲染阶段应用分屏切换（需要 Window 创建右栏 EditorState）。
     fn apply_pending_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_split = false;
+        // 分屏右栏切换到另一文件
+        if let Some(path) = self.pending_split_right.take() {
+            let is_split = matches!(
+                self.tabs.get(self.active_tab).map(|tab| &tab.content),
+                Some(TabContent::SplitEditor { .. })
+            );
+            if !is_split {
+                self.pending_open = Some(path);
+                cx.notify();
+                return;
+            }
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let language = LanguageKind::from_path(&path);
+                let editor_settings = self.settings.editor.clone();
+                let new_state = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language(language.highlighter_name())
+                        .tab_size(TabSize {
+                            tab_size: editor_settings.tab_size.max(1),
+                            hard_tabs: false,
+                        })
+                        .soft_wrap(editor_settings.word_wrap)
+                        .folding(true)
+                        .line_number(true)
+                        .searchable(true)
+                        .auto_close(editor_settings.auto_close_brackets)
+                        .smart_indent(editor_settings.smart_indent)
+                        .default_value(text)
+                });
+                if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                    && let TabContent::SplitEditor {
+                        right,
+                        right_language,
+                        right_path,
+                        ..
+                    } = &mut tab.content
+                {
+                    *right = new_state;
+                    *right_language = language;
+                    *right_path = Some(path);
+                }
+            } else {
+                self.show_toast("无法读取右栏文件");
+            }
+            cx.notify();
+            return;
+        }
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
@@ -7989,6 +9266,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
+                .searchable(true)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text)
@@ -8359,7 +9637,7 @@ fn upgrade_api_url() -> String {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.pending_split {
+        if self.pending_split || self.pending_split_right.is_some() {
             self.apply_pending_split(window, cx);
         }
         // 处理快速打开选中的文件（渲染阶段才能拿到 window）
@@ -8497,6 +9775,42 @@ impl Render for AppShell {
                                 )
                                 .when_some(blame, |this, blame| this.child(blame)),
                         );
+                        let (errors, warnings, message) = self.active_diagnostics.clone();
+                        if errors > 0 || warnings > 0 {
+                            page = page.child(
+                                h_flex()
+                                    .id("diagnostics-bar")
+                                    .flex_shrink_0()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .px(px(16.))
+                                    .py(px(4.))
+                                    .border_t_1()
+                                    .border_color(p.border)
+                                    .bg(p.side_bg)
+                                    .text_size(px(11.))
+                                    .cursor_pointer()
+                                    .text_color(if errors > 0 { p.danger } else { p.warn })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.panel = Panel::Problems;
+                                        this.side_open = true;
+                                        cx.notify();
+                                    }))
+                                    .child(format!("⊗ {errors}  ⚠ {warnings}"))
+                                    .when(!message.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_color(p.fg2)
+                                                .child(message),
+                                        )
+                                    }),
+                            );
+                        }
                         page.into_any_element()
                     }
                     None => div().into_any_element(),
@@ -8509,17 +9823,19 @@ impl Render for AppShell {
                         right,
                         left_path,
                         right_language,
+                        right_path,
                         ..
                     } => Some((
                         left.clone(),
                         right.clone(),
                         left_path.clone(),
                         *right_language,
+                        right_path.clone(),
                     )),
                     _ => None,
                 });
                 match split {
-                    Some((left, right, left_path, right_language)) => {
+                    Some((left, right, left_path, right_language, right_path)) => {
                         let left_title = left_path
                             .as_ref()
                             .and_then(|path| path.file_name())
@@ -8599,8 +9915,31 @@ impl Render for AppShell {
                                                     .text_color(p.fg_muted)
                                                     .child(format!(
                                                         "右栏 · {}",
-                                                        right_language.display_name()
-                                                    )),
+                                                        right_path
+                                                            .as_ref()
+                                                            .and_then(|path| path.file_name())
+                                                            .map(|name| name.to_string_lossy().into_owned())
+                                                            .unwrap_or_else(|| right_language.display_name().to_owned())
+                                                    ))
+                                                    .child(div().flex_1())
+                                                    .child(
+                                                        div()
+                                                            .id("split-open-right")
+                                                            .px(px(6.))
+                                                            .py(px(2.))
+                                                            .rounded(px(6.))
+                                                            .bg(p.surface2)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                if this.remote.session.is_some() {
+                                                                    this.show_toast("分屏右栏仅支持本地文件");
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                this.open_overlay(OverlayMode::SplitOpen, window, cx);
+                                                            }))
+                                                            .child("打开文件…"),
+                                                    ),
                                             )
                                             .child(
                                                 div()
@@ -8616,6 +9955,18 @@ impl Render for AppShell {
                 }
             }
             TabVisual::Preview(kind, zoom) => {
+                let preview_locked = self.tabs.get(active).is_some_and(|tab| {
+                    matches!(&tab.content, TabContent::Preview { locked: true, .. })
+                });
+                let show_source = self.tabs.get(active).is_some_and(|tab| {
+                    matches!(
+                        &tab.content,
+                        TabContent::Preview {
+                            show_source: true,
+                            ..
+                        }
+                    )
+                });
                 if kind == PreviewKind::Image {
                     let image = tab_path
                         .as_deref()
@@ -8623,11 +9974,88 @@ impl Render for AppShell {
                     match image {
                         Some(data) => {
                             let src = gpui::ImageSource::from(std::sync::Arc::new(data));
+                            let zoom_label = format!("{}%", (zoom * 100.).round() as i32);
+                            let meta_label = tab_path
+                                .as_deref()
+                                .and_then(crate::preview_image::image_meta)
+                                .map(|meta| {
+                                    if meta.width > 0 && meta.height > 0 {
+                                        format!(
+                                            "{} × {} · {}",
+                                            meta.width, meta.height, meta.format
+                                        )
+                                    } else {
+                                        meta.format.to_owned()
+                                    }
+                                })
+                                .unwrap_or_default();
                             div()
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_h(px(0.))
+                                .child(
+                                    h_flex()
+                                        .h(px(34.))
+                                        .px(px(16.))
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .border_b_1()
+                                        .border_color(p.border)
+                                        .text_color(p.fg_muted)
+                                        .text_size(px(12.))
+                                        .child("图片预览")
+                                        .when(!meta_label.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(p.fg_muted)
+                                                    .child(meta_label),
+                                            )
+                                        })
+                                        .child(div().flex_1())
+                                        .child(tool_button(
+                                            "image-zoom-out",
+                                            IconName::ZoomOut,
+                                            p,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.adjust_preview_zoom(-0.25, cx);
+                                            }),
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(p.fg)
+                                                .child(zoom_label),
+                                        )
+                                        .child(tool_button(
+                                            "image-zoom-in",
+                                            IconName::ZoomIn,
+                                            p,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.adjust_preview_zoom(0.25, cx);
+                                            }),
+                                        ))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .text_size(px(11.))
+                                                .child(
+                                                    div()
+                                                        .id("image-zoom-reset")
+                                                        .px(px(6.))
+                                                        .py(px(2.))
+                                                        .rounded(px(6.))
+                                                        .bg(p.surface2)
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.set_preview_zoom(1.0, cx);
+                                                        }))
+                                                        .child("100%"),
+                                                ),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
@@ -8654,13 +10082,68 @@ impl Render for AppShell {
                             .child("图片加载失败")
                             .into_any_element(),
                     }
+                } else if kind == PreviewKind::Html && show_source {
+                    let source = tab_path
+                        .as_deref()
+                        .and_then(|path| std::fs::read_to_string(path).ok())
+                        .unwrap_or_default();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(
+                            h_flex()
+                                .h(px(34.))
+                                .px(px(16.))
+                                .gap(px(8.))
+                                .items_center()
+                                .border_b_1()
+                                .border_color(p.border)
+                                .text_color(p.fg_muted)
+                                .text_size(px(12.))
+                                .child("HTML 源码")
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .id("preview-source-toggle")
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .bg(p.surface2)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_preview_show_source(false, cx);
+                                        }))
+                                        .child("返回预览"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("html-source-view")
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .bg(p.surface)
+                                .p(px(14.))
+                                .child(div().text_size(px(12.)).text_color(p.fg2).child(source)),
+                        )
+                        .into_any_element()
                 } else {
                     let view = self.tabs.get(active).and_then(|tab| match &tab.content {
                         TabContent::Preview { view, .. } => Some(view.clone()),
                         _ => None,
                     });
                     let inner: gpui::AnyElement = match view {
-                        Some(view) => div().flex_1().min_h(px(0.)).child(view).into_any_element(),
+                        Some(view) => {
+                            let opacity = if show_source { 0.0 } else { 1.0 };
+                            div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .opacity(opacity)
+                                .child(view)
+                                .into_any_element()
+                        }
                         None => div().into_any_element(),
                     };
                     div()
@@ -8696,7 +10179,55 @@ impl Render for AppShell {
                                             this.sync_editor_to_preview(window, cx);
                                         }))
                                         .child("同步滚动"),
-                                ),
+                                )
+                                .child(
+                                    div()
+                                        .id("preview-lock-toggle")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .bg(if preview_locked { p.tint } else { p.surface2 })
+                                        .text_color(if preview_locked {
+                                            p.accent_text
+                                        } else {
+                                            p.fg2
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_preview_lock(cx);
+                                        }))
+                                        .child(
+                                            Icon::new(if preview_locked {
+                                                IconName::Lock
+                                            } else {
+                                                IconName::LockOpen
+                                            })
+                                            .with_size(px(11.)),
+                                        )
+                                        .child(if preview_locked {
+                                            "已锁定"
+                                        } else {
+                                            "锁定"
+                                        }),
+                                )
+                                .when(kind == PreviewKind::Html, |this| {
+                                    this.child(
+                                        div()
+                                            .id("preview-source-toggle")
+                                            .px(px(8.))
+                                            .py(px(2.))
+                                            .rounded(px(6.))
+                                            .bg(p.surface2)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_preview_show_source(true, cx);
+                                            }))
+                                            .child("查看源码"),
+                                    )
+                                }),
                         )
                         .child(inner)
                         .into_any_element()
@@ -8909,10 +10440,21 @@ impl Render for AppShell {
             .border_color(p.border)
             .text_color(p.fg2)
             .text_size(px(12.))
-            .child(format!(
-                "⊗ {}  ⚠ {}",
-                diagnostic_counts.0, diagnostic_counts.1
-            ))
+            .child(
+                div()
+                    .id("status-diagnostics")
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.fg))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = Panel::Problems;
+                        this.side_open = true;
+                        cx.notify();
+                    }))
+                    .child(format!(
+                        "⊗ {}  ⚠ {}",
+                        diagnostic_counts.0, diagnostic_counts.1
+                    )),
+            )
             .child(div().flex_1())
             .child(if tab_dirty {
                 "未保存".to_owned()
@@ -9265,13 +10807,65 @@ enum TabVisual {
 }
 
 impl AppShell {
+    /// 调整当前图片预览的缩放倍数。
+    fn adjust_preview_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && let TabContent::Preview { zoom, .. } = &mut tab.content
+        {
+            *zoom = (*zoom + delta).clamp(0.25, 4.0);
+            cx.notify();
+        }
+    }
+
+    /// 设置当前图片预览的缩放倍数。
+    fn set_preview_zoom(&mut self, value: f32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && let TabContent::Preview { zoom, .. } = &mut tab.content
+        {
+            *zoom = value.clamp(0.25, 4.0);
+            cx.notify();
+        }
+    }
+
+    /// 切换当前预览的滚动锁定。
+    fn toggle_preview_lock(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && let TabContent::Preview { locked, .. } = &mut tab.content
+        {
+            *locked = !*locked;
+            let state = if *locked { "已锁定" } else { "已解锁" };
+            self.show_toast(format!("预览滚动{state}"));
+            cx.notify();
+        }
+    }
+
+    /// 设置 HTML 预览是否显示源码（显示源码时隐藏 WebView 子窗口）。
+    fn set_preview_show_source(&mut self, value: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && let TabContent::Preview {
+                show_source, view, ..
+            } = &mut tab.content
+        {
+            *show_source = value;
+            let view = view.clone();
+            view.update(cx, |view, _| view.set_active(!value));
+            cx.notify();
+        }
+    }
+}
+
+impl AppShell {
     /// 同步编辑器滚动位置到当前预览（编辑器首行可见行对应的近似滚动位置）。
     fn sync_editor_to_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
         let (view, preview_path) = match &tab.content {
-            TabContent::Preview { view, .. } => (view.clone(), tab.path.clone()),
+            TabContent::Preview {
+                view,
+                locked: false,
+                ..
+            } => (view.clone(), tab.path.clone()),
             _ => return,
         };
         // 找到同一源文件的编辑器标签；没有时退回第一个编辑器
@@ -9314,5 +10908,32 @@ fn git_status_color(letter: char, p: Palette) -> gpui::Hsla {
         'D' => p.danger,
         'C' => p.danger,
         _ => p.warn,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bracket_match_ranges;
+    use gpui_component::input::Rope;
+
+    #[test]
+    fn bracket_match_finds_pair_for_open_and_close() {
+        let rope = Rope::from("fn main() { let x = (1 + 2); }");
+        // 光标在 `{` 后（紧邻开括号）
+        let open_pos = "fn main() ".len();
+        let ranges = bracket_match_ranges(&rope, open_pos);
+        assert_eq!(ranges.len(), 2, "ranges={ranges:?}");
+        assert_eq!(ranges[0], open_pos..open_pos + 1);
+        let close_pos = "fn main() { let x = (1 + 2); ".len();
+        assert_eq!(ranges[1], close_pos..close_pos + 1);
+        // 光标在 `}` 后（紧邻闭括号）
+        let after_close = close_pos + 1;
+        let ranges = bracket_match_ranges(&rope, after_close);
+        assert_eq!(ranges.len(), 2, "ranges={ranges:?}");
+        // 非括号位置无匹配
+        assert!(bracket_match_ranges(&rope, 0).is_empty());
+        // 未匹配的括号
+        let broken = Rope::from("fn main( {");
+        assert!(bracket_match_ranges(&broken, "fn main".len() + 1).is_empty());
     }
 }

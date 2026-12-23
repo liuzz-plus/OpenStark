@@ -70,9 +70,20 @@ impl RemoteAgent {
             }
             RemoteKind::Ssh => {
                 let mut cmd = Command::new("ssh.exe");
-                cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+                cmd.args([
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                ]);
                 if connection.port > 0 {
                     cmd.args(["-p", &connection.port.to_string()]);
+                }
+                if !connection.identity.trim().is_empty() {
+                    cmd.args(["-i", connection.identity.trim(), "-o", "IdentitiesOnly=yes"]);
                 }
                 cmd.args([connection.host.trim(), remote_command]);
                 cmd
@@ -230,6 +241,34 @@ impl RemoteHandle {
     /// 发送阻塞式请求（在调用线程等待响应；应在后台线程调用）。
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = async_channel::bounded(1);
+        self.pending
+            .lock()
+            .map_err(|_| anyhow!("远端状态锁失败"))?
+            .insert(id, tx);
+        let line = protocol::request_line(id, method, params);
+        {
+            let mut stdin = self
+                .stdin
+                .lock()
+                .map_err(|_| anyhow!("远端 stdin 锁失败"))?;
+            stdin.write_all(line.as_bytes())?;
+            stdin.flush()?;
+        }
+        let response = rx.recv_blocking().map_err(|_| anyhow!("远端连接已关闭"))?;
+        if response.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(response.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            let message = response
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("未知远端错误");
+            anyhow::bail!("{message}")
+        }
+    }
+
+    /// 用指定 id 发送请求并等待响应（供需要提前知道任务 id 的异步搜索使用）。
+    pub fn call_with_id(&self, id: u64, method: &str, params: Value) -> Result<Value> {
         let (tx, rx) = async_channel::bounded(1);
         self.pending
             .lock()
@@ -513,6 +552,55 @@ impl RemoteWorkspace {
             json!({ "root": self.connection.path, "path": relative }),
         )?;
         Ok(serde_json::from_value(value).unwrap_or_default())
+    }
+
+    /// 异步搜索：发起请求后立即返回任务 id，调用方通过 `search_cancel` 取消，
+    /// 结果仍从 `handle.call` 的响应中读取（需要在单独的线程里调用 `search_async`）。
+    pub fn search_request_id(&self) -> u64 {
+        self.handle.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 向 agent 发送取消搜索请求（`task` 为 0 时取消全部）。
+    pub fn search_cancel(&self, task: u64) -> Result<()> {
+        self.handle.post("search_cancel", json!({ "task": task }))
+    }
+
+    /// 批量替换（远端执行），返回 (文件数, 替换总数)。
+    ///
+    /// `options` 为搜索选项 JSON（字段：case_sensitive / regex / whole_word / include / exclude / directories）。
+    pub fn replace_all(
+        &self,
+        pattern: &str,
+        replacement: &str,
+        options: Value,
+    ) -> Result<(usize, usize)> {
+        let mut params = json!({
+            "root": self.connection.path,
+            "pattern": pattern,
+            "replacement": replacement,
+        });
+        if let (Some(target), Some(extra)) = (params.as_object_mut(), options.as_object()) {
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        let value = self.handle.call("search_replace", params)?;
+        let files = value.get("files").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let total = value.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+        Ok((files, total))
+    }
+
+    /// 启动远端文件监听（监听根目录变化，变化通过 `fs_changed` 事件通知）。
+    pub fn watch(&self) -> Result<()> {
+        self.handle
+            .call("fs_watch", json!({ "root": self.connection.path }))?;
+        Ok(())
+    }
+
+    /// 停止远端文件监听。
+    pub fn unwatch(&self) -> Result<()> {
+        self.handle.post("fs_unwatch", json!({}))?;
+        Ok(())
     }
 
     /// 列出全部文件（相对路径）。

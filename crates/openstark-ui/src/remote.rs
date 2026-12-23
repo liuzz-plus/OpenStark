@@ -25,6 +25,8 @@ pub struct ConnectForm {
     pub port: String,
     /// 远端工作区路径。
     pub path: String,
+    /// SSH 私钥文件路径（空表示使用默认密钥/agent）。
+    pub identity: String,
 }
 
 impl Default for ConnectForm {
@@ -36,6 +38,7 @@ impl Default for ConnectForm {
             host: String::new(),
             port: String::new(),
             path: String::new(),
+            identity: String::new(),
         }
     }
 }
@@ -54,6 +57,7 @@ impl ConnectForm {
                 connection.port.to_string()
             },
             path: connection.path.clone(),
+            identity: connection.identity.clone(),
         }
     }
 
@@ -106,6 +110,7 @@ impl ConnectForm {
             host: host.to_owned(),
             path,
             port,
+            identity: self.identity.trim().to_owned(),
         })
     }
 }
@@ -381,6 +386,7 @@ pub fn to_branches(branches: &[RemoteBranch]) -> Vec<openstark_git::BranchInfo> 
             name: branch.name.clone(),
             remote: branch.remote,
             is_head: branch.is_head,
+            tag: branch.tag,
         })
         .collect()
 }
