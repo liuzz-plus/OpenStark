@@ -16,6 +16,12 @@ pub struct UpgradeState {
     pub url: String,
     /// 版本说明。
     pub notes: String,
+    /// 发布产物（MSI）下载地址。
+    #[serde(default)]
+    pub download_url: String,
+    /// 发布时间（ISO 8601）。
+    #[serde(default)]
+    pub published_at: String,
 }
 
 impl UpgradeState {
@@ -60,6 +66,25 @@ pub struct UpgradeCheck {
     pub url: String,
     /// 版本说明。
     pub notes: String,
+    /// 发布产物（MSI）下载地址。
+    pub download_url: String,
+    /// 发布时间（ISO 8601）。
+    pub published_at: String,
+}
+
+/// GitHub Release 解析结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    /// 标签名（如 `v1.2.1`）。
+    pub tag: String,
+    /// 发布页面地址。
+    pub url: String,
+    /// 版本说明（Release 正文）。
+    pub notes: String,
+    /// MSI 产物下载地址。
+    pub asset_url: String,
+    /// 发布时间（ISO 8601）。
+    pub published_at: String,
 }
 
 /// 解析 `v0.2.0` 这类版本号并比较：返回 `None` 表示格式无效。
@@ -85,18 +110,17 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// 请求 GitHub Releases API 并解析最新版本。
-///
-/// `api_url` 为 JSON 地址，例如 `https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest`。
-/// 返回 `(tag_name, html_url, body)`。
-pub fn fetch_latest_release(api_url: &str) -> anyhow::Result<(String, String, String)> {
-    let body = http_get(api_url)?;
-    let value: serde_json::Value = serde_json::from_str(&body)?;
+/// 解析 GitHub Releases API 响应。
+pub fn parse_release(body: &str) -> anyhow::Result<ReleaseInfo> {
+    let value: serde_json::Value = serde_json::from_str(body)?;
     let tag = value
         .get("tag_name")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_owned();
+    if tag.is_empty() {
+        anyhow::bail!("响应缺少 tag_name");
+    }
     let url = value
         .get("html_url")
         .and_then(|v| v.as_str())
@@ -107,23 +131,76 @@ pub fn fetch_latest_release(api_url: &str) -> anyhow::Result<(String, String, St
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_owned();
-    if tag.is_empty() {
-        anyhow::bail!("响应缺少 tag_name");
+    let published_at = value
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    // 发布产物：优先选择 x64 MSI，其次任意 MSI
+    let mut asset_url = String::new();
+    if let Some(assets) = value.get("assets").and_then(|v| v.as_array()) {
+        let pick = |prefer_x64: bool| {
+            assets.iter().find_map(|asset| {
+                let name = asset
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let lower = name.to_lowercase();
+                if !lower.ends_with(".msi") || (prefer_x64 && !lower.contains("x64")) {
+                    return None;
+                }
+                asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned)
+            })
+        };
+        asset_url = pick(true).or_else(|| pick(false)).unwrap_or_default();
     }
-    Ok((tag, url, notes))
+    Ok(ReleaseInfo {
+        tag,
+        url,
+        notes,
+        asset_url,
+        published_at,
+    })
+}
+
+/// 请求 GitHub Releases API 并解析最新版本。
+///
+/// `api_url` 为 JSON 地址，例如 `https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest`。
+pub fn fetch_latest_release(api_url: &str) -> anyhow::Result<ReleaseInfo> {
+    let body = http_get(api_url)?;
+    parse_release(&body)
 }
 
 /// 对比最新版本与当前版本，生成检查结果。
 pub fn evaluate(current: &str, tag: &str, url: &str, notes: &str) -> UpgradeCheck {
-    let latest = tag.trim().trim_start_matches(['v', 'V']).to_owned();
+    evaluate_release(
+        current,
+        &ReleaseInfo {
+            tag: tag.to_owned(),
+            url: url.to_owned(),
+            notes: notes.to_owned(),
+            asset_url: String::new(),
+            published_at: String::new(),
+        },
+    )
+}
+
+/// 用完整的 Release 信息生成检查结果。
+pub fn evaluate_release(current: &str, release: &ReleaseInfo) -> UpgradeCheck {
+    let latest = release.tag.trim().trim_start_matches(['v', 'V']).to_owned();
     let available = compare_versions(&latest, current)
         .map(|ordering| ordering == std::cmp::Ordering::Greater)
         .unwrap_or(false);
     UpgradeCheck {
         available,
         latest,
-        url: url.to_owned(),
-        notes: notes.to_owned(),
+        url: release.url.clone(),
+        notes: release.notes.clone(),
+        download_url: release.asset_url.clone(),
+        published_at: release.published_at.clone(),
     }
 }
 
@@ -134,13 +211,15 @@ pub fn maybe_refresh_cache(data_dir: &std::path::Path, api_url: &str) {
     if state.is_fresh(now, 24 * 3600) {
         return;
     }
-    if let Ok((tag, url, notes)) = fetch_latest_release(api_url) {
-        let latest = tag.trim().trim_start_matches(['v', 'V']).to_owned();
+    if let Ok(release) = fetch_latest_release(api_url) {
+        let latest = release.tag.trim().trim_start_matches(['v', 'V']).to_owned();
         let next = UpgradeState {
             checked_at: now,
             latest_version: latest,
-            url,
-            notes,
+            url: release.url,
+            notes: release.notes,
+            download_url: release.asset_url,
+            published_at: release.published_at,
         };
         next.save(data_dir);
     }
@@ -315,25 +394,15 @@ pub fn check_with(
     fetcher: &(dyn Fn(&str) -> anyhow::Result<String> + Send + Sync),
 ) -> anyhow::Result<UpgradeCheck> {
     let body = fetcher(api_url)?;
-    let value: serde_json::Value = serde_json::from_str(&body)?;
-    let tag = value
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let url = value
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let notes = value
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let check = evaluate(current_version(), tag, url, notes);
+    let release = parse_release(&body)?;
+    let check = evaluate_release(current_version(), &release);
     let state = UpgradeState {
         checked_at: now_secs(),
         latest_version: check.latest.clone(),
         url: check.url.clone(),
         notes: check.notes.clone(),
+        download_url: check.download_url.clone(),
+        published_at: check.published_at.clone(),
     };
     state.save(data_dir);
     Ok(check)
@@ -361,6 +430,22 @@ mod tests {
         assert!(!same.available);
         let older = evaluate("0.3.0", "v0.2.0", "", "");
         assert!(!older.available);
+    }
+
+    #[test]
+    fn parses_release_assets_and_notes() {
+        let body = r###"{"tag_name":"v1.3.0","html_url":"https://github.com/x/y/releases/tag/v1.3.0","body":"## 新增\n- A","published_at":"2026-12-20T08:00:00Z","assets":[{"name":"OpenStark-1.3.0-x64.msi","browser_download_url":"https://github.com/x/y/releases/download/v1.3.0/OpenStark-1.3.0-x64.msi"},{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/x/y/releases/download/v1.3.0/SHA256SUMS.txt"}]}"###;
+        let release = super::parse_release(body).unwrap();
+        assert_eq!(release.tag, "v1.3.0");
+        assert_eq!(
+            release.asset_url,
+            "https://github.com/x/y/releases/download/v1.3.0/OpenStark-1.3.0-x64.msi"
+        );
+        assert_eq!(release.published_at, "2026-12-20T08:00:00Z");
+        assert_eq!(release.notes, "## 新增\n- A");
+        let check = super::evaluate_release("1.2.1", &release);
+        assert!(check.available);
+        assert_eq!(check.download_url, release.asset_url);
     }
 
     #[test]

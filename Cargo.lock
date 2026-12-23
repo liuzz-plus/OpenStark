@@ -4588,6 +4588,7 @@ name = "openstark-app"
 version = "1.2.1"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",

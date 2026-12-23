@@ -4,11 +4,11 @@ name: OpenStark
 
 # OpenStark 设计系统
 
-设计语言基准：iOS 风格的极简深色编辑器——纯黑底、iOS 系统材质分组表面、半透明玻璃工具栏与侧栏、克制的系统蓝强调色、iOS 系统色语法高亮、圆角连续曲率观感（近似 squircle 的大圆角）。同时提供亮色主题（`data-theme="light"`），两套主题共用同一组语义 token，只替换取值。形态是编辑器而非 IDE：界面密集但有呼吸。
+设计语言基准：iOS 风格的极简编辑器——以亮色为默认主题（白底、iOS 系统材质分组表面、半透明玻璃工具栏与侧栏、克制的系统蓝强调色、iOS 系统色语法高亮、圆角连续曲率观感（近似 squircle 的大圆角）），同时提供深色主题（`data-theme="dark"`）；两套主题共用同一组语义 token，只替换取值。形态是编辑器而非 IDE：界面密集但有呼吸。
 
 ## Colors
 
-黑夜主题（默认）：
+深色主题（`data-theme="dark"`）：
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ name: OpenStark
 | `--syn-tag` | `#ff9f0a` | 语法：标签、HTML 元素（橙） |
 | `--syn-punct` | `#aeaeb2` | 语法：标点、运算符（灰） |
 
-白天主题（`[data-theme="light"]` 覆盖同名 token）：
+亮色主题（默认，`:root` 取值）：
 
 | Token | Value | Use |
 | --- | --- | --- |

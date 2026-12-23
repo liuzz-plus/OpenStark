@@ -84,7 +84,7 @@ fn run() -> anyhow::Result<()> {
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             register_extra_languages();
-            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::change(ThemeMode::Light, None, cx);
             bind_with(cx, &startup_settings.shortcuts);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);

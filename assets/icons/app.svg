@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#26303c"/>
+      <stop offset="0.45" stop-color="#11161c"/>
+      <stop offset="1" stop-color="#04060a"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.42" stop-color="#ffffff" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#f7fafd"/>
+      <stop offset="0.3" stop-color="#a7b6c9"/>
+      <stop offset="0.62" stop-color="#4b5869"/>
+      <stop offset="1" stop-color="#8d9db2"/>
+    </linearGradient>
+    <linearGradient id="steelDim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7e8da1"/>
+      <stop offset="0.5" stop-color="#3a4553"/>
+      <stop offset="1" stop-color="#66758a"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.4" stop-color="#a8ecff"/>
+      <stop offset="1" stop-color="#0a84ff"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="50%" cy="42%" r="58%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.3" stop-color="#e3fbff"/>
+      <stop offset="0.62" stop-color="#5ccbff"/>
+      <stop offset="0.86" stop-color="#0a7cf0"/>
+      <stop offset="1" stop-color="#0648a8"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#4fc3ff" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#0a84ff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#0a84ff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="bloom" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="10" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="2.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="clip"><rect x="6" y="6" width="244" height="244" rx="58"/></clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect x="6" y="6" width="244" height="244" fill="url(#bg)"/>
+    <rect x="6" y="6" width="244" height="132" fill="url(#sheen)"/>
+  </g>
+  <rect x="6" y="6" width="244" height="244" rx="58" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+  <circle cx="128" cy="128" r="90" fill="none" stroke="#2c3745" stroke-width="2"/>
+  <circle cx="128" cy="128" r="74" fill="url(#halo)" opacity="0.5"/>
+  <g filter="url(#bloom)">
+    <path d="M128 22c6 62 30 88 106 106-76 18-100 44-106 106-6-62-30-88-106-106 76-18 100-44 106-106z" fill="url(#cyan)"/>
+  </g>
+  <path d="M128 22c6 62 30 88 106 106-76 18-100 44-106 106z" fill="#ffffff" opacity="0.28"/>
+  <path d="M128 62c4 34 18 49 60 66-42 17-56 32-60 66-4-34-18-49-60-66 42-17 56-32 60-66z" fill="#ffffff" opacity="0.97"/>
+  <circle cx="128" cy="128" r="9" fill="#ffffff"/>
+</svg>
