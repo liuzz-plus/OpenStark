@@ -100,6 +100,9 @@ name: OpenStark
 | `--preview-border` | `#dedbd2` | HTML 预览页边框 |
 | `--preview-accent` | `#2f5f9e` | HTML 预览页示例按钮 |
 | `--preview-accent-fg` | `#ffffff` | HTML 预览页示例按钮文字 |
+| `--tree-indent` | `12px` | 资源管理器层级缩进（可在设置中调整 8–28px） |
+| `--tree-row-h` | `24px` | 资源管理器行高（可在设置中调整 20–36px） |
+| `--sidebar-w` | `248px` | 侧栏宽度（可拖动右边缘在 180–460px 间调整） |
 
 ## Fonts
 

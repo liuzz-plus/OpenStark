@@ -12,6 +12,7 @@ markdown = "1.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com.workspace = true
+windows-core = "0.62"
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

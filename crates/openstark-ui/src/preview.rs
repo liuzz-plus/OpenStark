@@ -54,6 +54,15 @@ pub struct PreviewView {
     /// 页面点击的 wikilink 目标累计。
     #[cfg(target_os = "windows")]
     wikilinks: Rc<RefCell<Vec<String>>>,
+    /// 页面点击的外部链接累计。
+    #[cfg(target_os = "windows")]
+    external_urls: Rc<RefCell<Vec<String>>>,
+    /// 是否为外部浏览器标签（页面直接导航，不写预览页）。
+    #[cfg(target_os = "windows")]
+    browser_url: Rc<RefCell<Option<String>>>,
+    /// 是否拦截 http/https 导航（预览页外链新标签打开）。
+    #[cfg(target_os = "windows")]
+    intercept_external: bool,
     /// 当前是否处于激活（显示）状态。
     #[cfg(target_os = "windows")]
     active: Rc<Cell<bool>>,
@@ -100,6 +109,12 @@ impl PreviewView {
             #[cfg(target_os = "windows")]
             wikilinks: Rc::new(RefCell::new(Vec::new())),
             #[cfg(target_os = "windows")]
+            external_urls: Rc::new(RefCell::new(Vec::new())),
+            #[cfg(target_os = "windows")]
+            browser_url: Rc::new(RefCell::new(None)),
+            #[cfg(target_os = "windows")]
+            intercept_external: true,
+            #[cfg(target_os = "windows")]
             active: Rc::new(Cell::new(true)),
             #[cfg(target_os = "windows")]
             error: Rc::new(RefCell::new(None)),
@@ -110,9 +125,92 @@ impl PreviewView {
         }
     }
 
+    /// 创建外部浏览器视图：直接导航到 `url`，不映射预览资源。
+    pub fn new_browser(
+        url: impl Into<String>,
+        user_data_dir: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        let mut view = Self::new(String::new(), user_data_dir);
+        let url = url.into();
+        #[cfg(target_os = "windows")]
+        {
+            *view.browser_url.borrow_mut() = Some(url);
+            view.intercept_external = false;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            view.html = url;
+        }
+        view
+    }
+
+    /// 导航到新地址（外部浏览器视图使用）。
+    pub fn navigate_url(&mut self, url: &str) {
+        #[cfg(target_os = "windows")]
+        {
+            *self.browser_url.borrow_mut() = Some(url.to_owned());
+            if let Some(host) = self.host.borrow().as_ref() {
+                let _ = host.navigate(url);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.html = url.to_owned();
+        }
+    }
+
+    /// 后退。
+    pub fn go_back(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.host.borrow().as_ref() {
+            let _ = host.go_back();
+        }
+    }
+
+    /// 前进。
+    pub fn go_forward(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.host.borrow().as_ref() {
+            let _ = host.go_forward();
+        }
+    }
+
+    /// 刷新。
+    pub fn reload(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.host.borrow().as_ref() {
+            let _ = host.reload();
+        }
+    }
+
+    /// 打开开发人员工具。
+    pub fn open_devtools(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some(host) = self.host.borrow().as_ref() {
+            let _ = host.open_devtools();
+        }
+    }
+
+    /// 当前导航地址（浏览器视图）。
+    pub fn current_url(&self) -> String {
+        #[cfg(target_os = "windows")]
+        {
+            self.browser_url.borrow().clone().unwrap_or_default()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.html.clone()
+        }
+    }
+
     /// 替换加载的 HTML。
     pub fn set_html(&mut self, html: impl Into<String>, cx: &mut Context<Self>) {
         self.html = html.into();
+        #[cfg(target_os = "windows")]
+        if self.browser_url.borrow().is_some() {
+            cx.notify();
+            return;
+        }
         #[cfg(target_os = "windows")]
         if let Some(host) = self.host.borrow().as_ref() {
             if let Err(err) = openstark_preview::markdown::write_page(&self.asset_dir, &self.html) {
@@ -220,7 +318,14 @@ impl PreviewView {
                 .map(|host| host.take_messages())
                 .unwrap_or_default();
             for message in &messages {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+                let parsed = serde_json::from_str::<serde_json::Value>(message).ok();
+                let value = match parsed {
+                    Some(serde_json::Value::String(inner)) => {
+                        serde_json::from_str::<serde_json::Value>(&inner).ok()
+                    }
+                    other => other,
+                };
+                if let Some(value) = value
                     && let Some(kind) = value.get("type").and_then(|t| t.as_str())
                 {
                     if kind == "wikilink" {
@@ -228,6 +333,14 @@ impl PreviewView {
                             && !target.trim().is_empty()
                         {
                             self.wikilinks.borrow_mut().push(target.to_owned());
+                        }
+                        continue;
+                    }
+                    if kind == "openUrl" {
+                        if let Some(url) = value.get("url").and_then(|t| t.as_str())
+                            && !url.trim().is_empty()
+                        {
+                            self.external_urls.borrow_mut().push(url.to_owned());
                         }
                         continue;
                     }
@@ -278,6 +391,23 @@ impl PreviewView {
             self.take_page_messages();
             let targets: Vec<String> = self.wikilinks.borrow_mut().drain(..).collect();
             targets
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// 取走页面点击的外部链接列表。
+    pub fn take_external_urls(&self) -> Vec<String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.take_page_messages();
+            let mut urls: Vec<String> = self.external_urls.borrow_mut().drain(..).collect();
+            if let Some(host) = self.host.borrow().as_ref() {
+                urls.extend(host.take_blocked_navigations());
+            }
+            urls
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -339,14 +469,24 @@ impl Render for PreviewView {
                     let pending_scroll = self.pending_scroll.clone();
                     let pending_dark = self.pending_dark.clone();
                     let browser_child_slot = self.browser_child.clone();
+                    let browser_url_slot = self.browser_url.clone();
+                    let intercept_external = self.intercept_external;
                     // 在前台任务中创建 WebView2：初始化内部会泵 Windows 消息，
                     // 不能在 gpui 的借用周期或绘制过程中执行。
                     cx.spawn(async move |this, cx| {
-                        let created =
-                            WebView2Host::new(HWND(hwnd as *mut core::ffi::c_void), &user_data_dir);
+                        let created = WebView2Host::new_with_interception(
+                            HWND(hwnd as *mut core::ffi::c_void),
+                            &user_data_dir,
+                            intercept_external,
+                        );
                         match created {
                             Ok(host) => {
-                                if let Err(err) =
+                                let browser_url = browser_url_slot.borrow().clone();
+                                if let Some(url) = browser_url {
+                                    if let Err(err) = host.navigate(&url) {
+                                        *error_slot.borrow_mut() = Some(err.to_string());
+                                    }
+                                } else if let Err(err) =
                                     openstark_preview::markdown::ensure_assets(&asset_dir)
                                 {
                                     *error_slot.borrow_mut() =

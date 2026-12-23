@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
     PathPromptOptions, Render, SharedString, Stateful, Subscription, Window, WindowAppearance,
     WindowControlArea, div, px,
 };
@@ -14,6 +14,7 @@ use gpui_component::input::{
     Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState,
 };
 use gpui_component::switch::Switch;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable, h_flex};
 use gpui_kit_assets::IconName;
 use openstark_editor_core::LanguageKind;
@@ -112,6 +113,18 @@ impl Panel {
     }
 }
 
+/// Markdown 显示模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MdMode {
+    /// 渲染预览。
+    #[default]
+    Preview,
+    /// 源码模式。
+    Source,
+    /// 左源码右预览。
+    Split,
+}
+
 /// 标签页内容类型。
 pub enum TabContent {
     /// 可编辑的文件源码。
@@ -133,6 +146,15 @@ pub enum TabContent {
         locked: bool,
         /// HTML 预览是否显示源码。
         show_source: bool,
+        /// Markdown 显示模式（源码 / 预览 / 分屏）。
+        md_mode: MdMode,
+    },
+    /// 外部链接浏览器标签（地址栏 + 开发人员工具）。
+    Browser {
+        /// WebView2 浏览器视图。
+        view: Entity<PreviewView>,
+        /// 当前地址。
+        url: String,
     },
     /// 内置终端（左侧会话列表 + 右侧终端内容区，可拖拽调整列表宽度）。
     Terminal {
@@ -194,6 +216,12 @@ pub struct Tab {
     pub remote: Option<RemoteTarget>,
     /// 文件是否未保存。
     pub dirty: bool,
+    /// 是否为临时预览标签（单击打开；双击固定）。
+    pub transient: bool,
+    /// Markdown 编辑器内嵌预览视图（按需创建）。
+    pub md_preview: Option<Entity<PreviewView>>,
+    /// Markdown 编辑器显示模式（源码 / 预览 / 编辑分屏）。
+    pub md_mode: MdMode,
     /// 内容。
     pub content: TabContent,
 }
@@ -337,8 +365,8 @@ pub struct GitCommitState {
 /// 输入弹层（新建文件/文件夹、重命名、新建分支）。
 #[derive(Debug, Clone)]
 enum PromptAction {
-    NewFile,
-    NewFolder,
+    NewFile(String),
+    NewFolder(String),
     Rename(PathBuf),
     NewBranch,
     LspRename,
@@ -350,6 +378,7 @@ enum PromptAction {
     RemoteRename(String),
     RemoteNewBranch,
     GitLogSearch,
+    BrowserNavigate(usize),
 }
 
 /// 轻量输入弹层的状态。
@@ -528,6 +557,14 @@ pub struct AppShell {
     >,
     /// 设置页左侧分类下标。
     settings_category: usize,
+    /// 侧栏当前宽度（px）。
+    sidebar_width: f32,
+    /// 侧栏拖动起点：(起始鼠标 x, 起始宽度)。
+    sidebar_drag_origin: Option<(f32, f32)>,
+    /// 资源管理器当前选中的路径。
+    explorer_selected: Option<PathBuf>,
+    /// 当前打开的右键菜单。
+    context_menu: Option<ContextMenu>,
     /// 当前悬停的标签下标（悬停时显示关闭按钮）。
     tab_hover: Option<usize>,
     /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
@@ -647,6 +684,7 @@ impl AppShell {
         let shelves = list_shelves(&knowledge_root);
         let remote = RemotePanelState::load(data_dir.as_deref());
 
+        let sidebar_width = settings.appearance.sidebar_width.clamp(180., 460.);
         let mut shell = Self {
             dark,
             settings,
@@ -714,6 +752,10 @@ impl AppShell {
             remote_fs_last_reload: None,
             bracket_marks: std::collections::HashMap::new(),
             settings_category: 0,
+            sidebar_width,
+            sidebar_drag_origin: None,
+            explorer_selected: None,
+            context_menu: None,
             tab_hover: None,
             settings_lsp_inputs,
             settings_shell_input,
@@ -732,14 +774,6 @@ impl AppShell {
             rename_remote: None,
             pending_edits: None,
         };
-        shell.tabs.push(Tab {
-            id: 0,
-            title: "欢迎".into(),
-            path: None,
-            remote: None,
-            dirty: false,
-            content: TabContent::Welcome,
-        });
         shell.active_tab = 0;
         shell.subscribe_inputs(window, cx);
         shell.settings_lsp_statuses = shell
@@ -812,10 +846,33 @@ impl AppShell {
         let active = self.active_tab;
         for (i, tab) in self.tabs.iter().enumerate() {
             if let TabContent::Preview {
-                view, show_source, ..
+                view,
+                show_source,
+                md_mode,
+                ..
             } = &tab.content
             {
-                let visible = i == active && !*show_source;
+                let visible = i == active
+                    && !*show_source
+                    && *md_mode != MdMode::Source
+                    && !self.notifications_open
+                    && !self.menu_open
+                    && self.overlay == OverlayMode::None;
+                view.update(cx, |view, _| view.set_active(visible));
+            }
+            if let TabContent::Browser { view, .. } = &tab.content {
+                let visible = i == active
+                    && !self.notifications_open
+                    && !self.menu_open
+                    && self.overlay == OverlayMode::None;
+                view.update(cx, |view, _| view.set_active(visible));
+            }
+            if let Some(view) = &tab.md_preview {
+                let visible = i == active
+                    && tab.md_mode != MdMode::Source
+                    && !self.notifications_open
+                    && !self.menu_open
+                    && self.overlay == OverlayMode::None;
                 view.update(cx, |view, _| view.set_active(visible));
             }
         }
@@ -946,6 +1003,9 @@ impl AppShell {
                         cx.notify();
                     }
                     if shell.sync_preview_wikilinks(cx) {
+                        cx.notify();
+                    }
+                    if shell.sync_preview_external_links(cx) {
                         cx.notify();
                     }
                     if shell.expire_toast() {
@@ -1248,6 +1308,7 @@ impl AppShell {
 
     fn open_overlay(&mut self, mode: OverlayMode, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = mode;
+        self.sync_preview_visibility(cx);
         self.overlay_selected = 0;
         self.overlay_query.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -1261,6 +1322,7 @@ impl AppShell {
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = OverlayMode::None;
+        self.sync_preview_visibility(cx);
         self.overlay_query.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
@@ -1303,6 +1365,7 @@ impl AppShell {
             OverlayMode::QuickOpen => {
                 if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
                     self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
                     if self.remote.session.is_some() {
                         let relative = item.relative;
                         self.open_remote_file(relative, cx);
@@ -1314,6 +1377,7 @@ impl AppShell {
             OverlayMode::SplitOpen => {
                 if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
                     self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
                     self.pending_split_right = Some(item.path);
                 }
             }
@@ -1323,6 +1387,7 @@ impl AppShell {
                 if let Some(entry) = commands.get(self.overlay_selected) {
                     let action = entry.action;
                     self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
                     self.run_command(action, cx);
                 }
             }
@@ -1377,16 +1442,12 @@ impl AppShell {
             CommandAction::ToggleBlame => self.toggle_blame(cx),
             CommandAction::CheckUpgrade => self.check_upgrade_async(cx),
             CommandAction::OpenRecent => {
-                if let Some(index) = self
-                    .tabs
-                    .iter()
-                    .position(|tab| matches!(tab.content, TabContent::Welcome))
-                {
-                    self.active_tab = index;
-                    self.sync_preview_visibility(cx);
-                } else {
-                    self.show_toast("最近项目显示在欢迎页");
+                let mut index = self.tabs.len();
+                while index > 0 {
+                    index -= 1;
+                    self.force_close_tab(index, cx);
                 }
+                cx.notify();
             }
             CommandAction::About => {
                 self.show_toast(concat!(
@@ -1417,6 +1478,9 @@ impl AppShell {
         self.persist_settings();
         for tab in &self.tabs {
             if let TabContent::Preview { view, .. } = &tab.content {
+                view.update(cx, |view, _| view.set_dark(self.dark));
+            }
+            if let Some(view) = &tab.md_preview {
                 view.update(cx, |view, _| view.set_dark(self.dark));
             }
         }
@@ -2034,11 +2098,16 @@ impl AppShell {
         let targets: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(|tab| match &tab.content {
-                TabContent::Preview { view, .. } => Some(view.read(cx).take_wikilink_targets()),
-                _ => None,
+            .flat_map(|tab| {
+                let mut targets = Vec::new();
+                if let TabContent::Preview { view, .. } = &tab.content {
+                    targets.extend(view.read(cx).take_wikilink_targets());
+                }
+                if let Some(view) = &tab.md_preview {
+                    targets.extend(view.read(cx).take_wikilink_targets());
+                }
+                targets
             })
-            .flatten()
             .collect();
         if targets.is_empty() {
             return false;
@@ -2087,6 +2156,77 @@ impl AppShell {
         }
         cx.notify();
         true
+    }
+
+    /// 收集预览页点击的外部链接，在新标签页的浏览器视图中打开。
+    fn sync_preview_external_links(&mut self, cx: &mut Context<Self>) -> bool {
+        let urls: Vec<String> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                let mut urls = Vec::new();
+                if let TabContent::Preview { view, .. } = &tab.content {
+                    urls.extend(view.read(cx).take_external_urls());
+                }
+                if let Some(view) = &tab.md_preview {
+                    urls.extend(view.read(cx).take_external_urls());
+                }
+                urls
+            })
+            .collect();
+        if urls.is_empty() {
+            return false;
+        }
+        for url in urls {
+            self.open_browser_tab(url, cx);
+        }
+        true
+    }
+
+    /// 在浏览器标签中打开外部链接（已存在同地址标签时切换）。
+    fn open_browser_tab(&mut self, url: String, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            matches!(&tab.content, TabContent::Browser { url: existing, .. } if *existing == url)
+        }) {
+            self.active_tab = index;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        let user_data_dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("data"))
+            .join("cache")
+            .join("webview2");
+        let dark = self.dark;
+        let url_for_view = url.clone();
+        let view = cx.new(|_| {
+            let view = PreviewView::new_browser(url_for_view, user_data_dir);
+            view.set_dark(dark);
+            view.set_active(true);
+            view
+        });
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let title = url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_owned();
+        self.tabs.push(Tab {
+            id,
+            title,
+            path: None,
+            remote: None,
+            dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
+            content: TabContent::Browser { view, url },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.sync_preview_visibility(cx);
+        cx.notify();
     }
 
     // ---- 远端连接 ----
@@ -2544,6 +2684,13 @@ impl AppShell {
                     TabContent::Editor { state, .. } => state.read(cx).text().to_string(),
                     _ => String::new(),
                 };
+                if language == LanguageKind::Markdown
+                    && tab.md_mode != MdMode::Source
+                    && let Some(view) = tab.md_preview.clone()
+                {
+                    let html = markdown::markdown_to_html(&text);
+                    view.update(cx, |view, cx| view.set_html(html, cx));
+                }
                 if let Some(target) = remote {
                     if let Some(kind) = lsp_bridge::language_to_server(language)
                         && let Some(client) = this.remote_lsp.get(&kind)
@@ -2614,6 +2761,9 @@ impl AppShell {
             path: Some(path),
             remote: Some(remote_target),
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::Editor { state, language },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2684,6 +2834,9 @@ impl AppShell {
             path: None,
             remote: None,
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -3604,11 +3757,26 @@ impl AppShell {
     }
 
     /// 打开文件到编辑器标签（已打开则切换）。
+    ///
+    /// `transient` 为 true 时作为临时标签打开（单击文件树）；已有临时标签时复用。
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_with(path, false, window, cx);
+    }
+
+    fn open_file_with(
+        &mut self,
+        path: PathBuf,
+        transient: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.tabs.iter().position(|tab| {
             tab.path.as_deref() == Some(path.as_path())
                 && matches!(tab.content, TabContent::Editor { .. })
         }) {
+            if !transient {
+                self.tabs[index].transient = false;
+            }
             self.active_tab = index;
             self.sync_preview_visibility(cx);
             self.focus_editor(window, cx);
@@ -3691,15 +3859,35 @@ impl AppShell {
 
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tabs.push(Tab {
+        // 临时标签只保留一个：打开新文件时替换已有临时标签（不重复占用标签栏）。
+        let replaced = if transient {
+            self.tabs
+                .iter()
+                .position(|tab| tab.transient && matches!(tab.content, TabContent::Editor { .. }))
+        } else {
+            None
+        };
+        let tab = Tab {
             id,
             title,
             path: Some(path),
             remote: None,
             dirty: false,
+            transient,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::Editor { state, language },
-        });
-        self.active_tab = self.tabs.len() - 1;
+        };
+        match replaced {
+            Some(index) => {
+                self.tabs[index] = tab;
+                self.active_tab = index;
+            }
+            None => {
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+            }
+        }
         self.sync_preview_visibility(cx);
         self.persist_session();
         cx.notify();
@@ -3710,7 +3898,7 @@ impl AppShell {
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() || self.tabs.len() <= 1 {
+        if index >= self.tabs.len() {
             return;
         }
         if self.tabs[index].dirty {
@@ -3745,7 +3933,7 @@ impl AppShell {
     }
 
     fn force_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() || self.tabs.len() <= 1 {
+        if index >= self.tabs.len() {
             return;
         }
         let tab = self.tabs.remove(index);
@@ -3764,7 +3952,9 @@ impl AppShell {
                 self.lsp.did_close(kind, &path);
             }
         }
-        if self.active_tab >= self.tabs.len() {
+        if self.tabs.is_empty() {
+            self.active_tab = 0;
+        } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
         } else if self.active_tab > index {
             self.active_tab -= 1;
@@ -3848,6 +4038,35 @@ impl AppShell {
         cx.notify();
     }
 
+    /// 关闭除指定下标外的全部标签。
+    fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = self.tabs.len();
+        while index > 0 {
+            index -= 1;
+            if index != keep {
+                self.close_tab(index, window, cx);
+            }
+        }
+    }
+
+    /// 关闭指定下标右侧的全部标签。
+    fn close_tabs_right(&mut self, from: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = self.tabs.len();
+        while index > from + 1 {
+            index -= 1;
+            self.close_tab(index, window, cx);
+        }
+    }
+
+    /// 关闭全部标签。
+    fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = self.tabs.len();
+        while index > 0 {
+            index -= 1;
+            self.close_tab(index, window, cx);
+        }
+    }
+
     // ---- 预览标签 ----
 
     fn open_preview_for_path(
@@ -3917,12 +4136,16 @@ impl AppShell {
             path: Some(path),
             remote: None,
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Preview,
             content: TabContent::Preview {
                 view,
                 kind,
                 zoom: 1.0,
                 locked: false,
                 show_source: false,
+                md_mode: MdMode::Preview,
             },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -3990,6 +4213,9 @@ impl AppShell {
             path: None,
             remote: None,
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -4038,6 +4264,9 @@ impl AppShell {
             path: None,
             remote: None,
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::Settings,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -4066,6 +4295,9 @@ impl AppShell {
             path: None,
             remote: None,
             dirty: false,
+            transient: false,
+            md_preview: None,
+            md_mode: MdMode::Source,
             content: TabContent::GitCommit,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -4906,11 +5138,18 @@ impl AppShell {
         }
         if self.notifications_open {
             self.notifications_open = false;
+            self.sync_preview_visibility(cx);
             cx.notify();
             return;
         }
         if self.menu_open {
             self.menu_open = false;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
             cx.notify();
             return;
         }
@@ -4951,7 +5190,6 @@ impl AppShell {
 // ---- 渲染 ----
 
 const ACTIVITY_WIDTH: f32 = 52.;
-const SIDEBAR_WIDTH: f32 = 248.;
 const TABBAR_HEIGHT: f32 = 44.;
 const STATUS_HEIGHT: f32 = 30.;
 
@@ -5104,6 +5342,7 @@ impl AppShell {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notifications_open = !this.notifications_open;
                     this.menu_open = false;
+                    this.sync_preview_visibility(cx);
                     cx.notify();
                 }))
                 .child(Icon::new(IconName::Bell).with_size(px(24.)))
@@ -5167,6 +5406,7 @@ impl AppShell {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.menu_open = !this.menu_open;
+                    this.sync_preview_visibility(cx);
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }))
@@ -5293,6 +5533,185 @@ impl AppShell {
             .child(list)
     }
 
+    fn render_context_menu(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(menu) = self.context_menu.clone() else {
+            return div().into_any_element();
+        };
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
+        match &menu.kind {
+            ContextMenuKind::Tree { path, is_dir } => {
+                let base = if *is_dir {
+                    path.strip_prefix(self.workspace.root().unwrap_or(path))
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                } else {
+                    path.parent()
+                        .and_then(|parent| {
+                            parent
+                                .strip_prefix(self.workspace.root().unwrap_or(path))
+                                .ok()
+                        })
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                };
+                let base_file = base.clone();
+                items.push(self.context_menu_item(
+                    "ctx-new-file",
+                    "新建文件",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_new_file_in(base_file.clone(), window, cx);
+                    }),
+                ));
+                let base_folder = base.clone();
+                items.push(self.context_menu_item(
+                    "ctx-new-folder",
+                    "新建文件夹",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_new_folder_in(base_folder.clone(), window, cx);
+                    }),
+                ));
+                if !*is_dir && let Some(kind) = openstark_preview::markdown::preview_kind(path) {
+                    let preview_path = path.clone();
+                    items.push(self.context_menu_item(
+                        "ctx-open-preview",
+                        "打开预览",
+                        p,
+                        cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_preview_for_path(preview_path.clone(), kind, window, cx);
+                        }),
+                    ));
+                }
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                let rename_path = path.clone();
+                let rename_relative = base.clone();
+                items.push(self.context_menu_item(
+                    "ctx-rename",
+                    "重命名",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_rename(
+                            rename_path.clone(),
+                            rename_relative.clone(),
+                            window,
+                            cx,
+                        );
+                    }),
+                ));
+                let delete_path = path.clone();
+                items.push(self.context_menu_item(
+                    "ctx-delete",
+                    "删除",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_delete(delete_path.clone(), window, cx);
+                    }),
+                ));
+            }
+            ContextMenuKind::Tab { index } => {
+                let target = *index;
+                let can_close = self.tabs.get(target).is_some();
+                items.push(self.context_menu_item(
+                    "ctx-tab-close",
+                    "关闭",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.close_tab(target, window, cx);
+                    }),
+                ));
+                items.push(self.context_menu_item(
+                    "ctx-tab-close-others",
+                    "关闭其他",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.close_other_tabs(target, window, cx);
+                    }),
+                ));
+                items.push(self.context_menu_item(
+                    "ctx-tab-close-right",
+                    "关闭右侧",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.close_tabs_right(target, window, cx);
+                    }),
+                ));
+                items.push(self.context_menu_item(
+                    "ctx-tab-close-all",
+                    "全部关闭",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.close_all_tabs(window, cx);
+                    }),
+                ));
+                if can_close {
+                    let pin_index = target;
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                    items.push(self.context_menu_item(
+                        "ctx-tab-pin",
+                        "固定标签页",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(tab) = this.tabs.get_mut(pin_index) {
+                                tab.transient = false;
+                            }
+                            this.context_menu = None;
+                            cx.notify();
+                        }),
+                    ));
+                }
+            }
+        }
+        div()
+            .id("context-menu")
+            .absolute()
+            .left(px(menu.x))
+            .top(px(menu.y))
+            .w(px(190.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(items)
+            .into_any_element()
+    }
+
+    fn context_menu_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        p: Palette,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(p.fg)
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.surface2))
+            .on_click(on_click)
+            .child(label)
+            .into_any_element()
+    }
+
     fn render_menu_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let items: Vec<(&'static str, CommandAction)> = vec![
             ("打开文件夹…", CommandAction::OpenFolder),
@@ -5387,7 +5806,7 @@ impl AppShell {
         div()
             .flex()
             .flex_col()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .h_full()
             .flex_shrink_0()
             .bg(p.side_bg)
@@ -5397,6 +5816,49 @@ impl AppShell {
             .child(body)
     }
 
+    /// 侧栏右侧拖动分隔条：拖动时实时调整宽度并持久化。
+    fn render_sidebar_resizer(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sidebar-resizer")
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .left(px(ACTIVITY_WIDTH + self.sidebar_width - 3.))
+            .w(px(6.))
+            .cursor_col_resize()
+            .occlude()
+            .hover(move |style| style.bg(p.accent.opacity(0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.sidebar_drag_origin =
+                        Some((f32::from(event.position.x), this.sidebar_width));
+                    cx.notify();
+                }),
+            )
+            .on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| SidebarDragPreview))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.sidebar_drag_origin.take().is_some() {
+                        this.settings.appearance.sidebar_width = this.sidebar_width;
+                        this.persist_settings();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.sidebar_drag_origin.take().is_some() {
+                        this.settings.appearance.sidebar_width = this.sidebar_width;
+                        this.persist_settings();
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
     fn render_files_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.remote.session.is_some() {
             return self.render_remote_files_panel(p, cx).into_any_element();
@@ -5404,6 +5866,17 @@ impl AppShell {
         let root_name = self.workspace.name();
         let version = self.workspace.version();
         let rows = self.workspace.tree_rows();
+        let indent = self.settings.appearance.explorer_indent.clamp(8.0, 28.0);
+        let row_height = self
+            .settings
+            .appearance
+            .explorer_row_height
+            .clamp(20.0, 36.0);
+        let selected_path = self.explorer_selected.clone();
+        let active_path = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| tab.path.clone());
 
         let mut body = div()
             .flex()
@@ -5453,7 +5926,33 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.notifications_open {
+                        this.notifications_open = false;
+                        this.sync_preview_visibility(cx);
+                        cx.notify();
+                    }
+                    if this.context_menu.is_some() {
+                        this.context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag_move::<SidebarDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<SidebarDrag>, _, cx| {
+                    if let Some((origin_x, origin_width)) = this.sidebar_drag_origin {
+                        let next = (origin_width + f32::from(event.event.position.x) - origin_x)
+                            .clamp(180., 460.);
+                        if (next - this.sidebar_width).abs() > 0.5 {
+                            this.sidebar_width = next;
+                            cx.notify();
+                        }
+                    }
+                },
+            ));
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -5482,7 +5981,6 @@ impl AppShell {
             let depth = row.depth;
             let path = row.path.clone();
             let relative = row.relative.clone();
-            let path_click = path.clone();
             let status_letter = if is_dir {
                 None
             } else {
@@ -5492,28 +5990,69 @@ impl AppShell {
                     .map(|(_, letter)| *letter)
             };
             let name_color = status_letter.map(|letter| git_status_color(letter, p));
+            let selected = selected_path.as_deref() == Some(path.as_path());
+            let opened = active_path.as_deref() == Some(path.as_path());
+            let full_name = row.name.clone();
+            let show_tooltip = self.context_menu.is_none();
             let mut row_el = h_flex()
                 .id(("tree-row", index))
-                .pl(px(12. + depth as f32 * 14.))
-                .pr(px(8.))
-                .py(px(4.))
-                .gap(px(6.))
+                .pl(px(8. + depth as f32 * indent))
+                .pr(px(6.))
+                .h(px(row_height))
+                .gap(px(4.))
                 .items_center()
                 .rounded(px(6.))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(p.fg2)
+                .when(selected, |this| this.bg(p.tint))
+                .when(opened && !selected, |this| this.bg(p.surface2))
                 .hover(move |style| style.bg(p.surface2))
+                .when(show_tooltip, |this| {
+                    this.tooltip(move |window, cx| {
+                        Tooltip::new(full_name.clone()).build(window, cx)
+                    })
+                })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                        if event.click_count >= 2 {
-                            if is_dir {
-                                this.workspace.toggle_dir(&path_click);
-                                cx.notify();
-                            } else {
-                                this.open_file(path_click.clone(), window, cx);
+                    cx.listener({
+                        let path = path.clone();
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            if this.notifications_open {
+                                this.notifications_open = false;
+                                this.sync_preview_visibility(cx);
                             }
+                            this.context_menu = None;
+                            this.explorer_selected = Some(path.clone());
+                            if is_dir {
+                                // 单击文件夹：展开/收起（VS Code 行为）
+                                this.workspace.toggle_dir(&path);
+                            } else if event.click_count >= 2 {
+                                // 双击文件：固定为正式标签
+                                this.open_file_with(path.clone(), false, window, cx);
+                            } else {
+                                // 单击文件：临时预览标签
+                                this.open_file_with(path.clone(), true, window, cx);
+                            }
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener({
+                        let path = path.clone();
+                        move |this, event: &MouseDownEvent, _, cx| {
+                            this.explorer_selected = Some(path.clone());
+                            this.context_menu = Some(ContextMenu {
+                                kind: ContextMenuKind::Tree {
+                                    path: path.clone(),
+                                    is_dir,
+                                },
+                                x: f32::from(event.position.x) + 2.,
+                                y: f32::from(event.position.y) + 16.,
+                            });
+                            cx.notify();
                         }
                     }),
                 );
@@ -5560,48 +6099,25 @@ impl AppShell {
                         .child(letter.to_string()),
                 );
             }
-            let preview_kind = row
-                .path
-                .to_str()
-                .and_then(|_| openstark_preview::markdown::preview_kind(&row.path));
-            let preview_path = row.path.clone();
-            let preview_can = preview_kind.is_some() && !row.is_dir;
-            row_el = row_el
-                .when(preview_can, |this| {
-                    this.child(tool_button(
-                        SharedString::from(format!("preview-{index}")),
-                        IconName::Eye,
-                        p,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(kind) = preview_kind {
-                                this.open_preview_for_path(preview_path.clone(), kind, window, cx);
-                            }
-                        }),
-                    ))
-                })
-                .child(tool_button(
-                    SharedString::from(format!("rename-{index}")),
-                    IconName::Pencil,
-                    p,
-                    cx.listener({
-                        let path = path.clone();
-                        let relative = relative.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.prompt_rename(path.clone(), relative.clone(), window, cx);
-                        }
-                    }),
-                ))
-                .child(tool_button(
-                    SharedString::from(format!("delete-{index}")),
-                    IconName::Trash,
+            // Markdown 的预览入口在编辑器内右上角模式选择器；HTML/图片保留行内预览按钮。
+            let preview_kind = if is_dir {
+                None
+            } else {
+                openstark_preview::markdown::preview_kind(&path)
+                    .filter(|kind| *kind != PreviewKind::Markdown)
+            };
+            if let Some(kind) = preview_kind {
+                let preview_path = path.clone();
+                row_el = row_el.child(tool_button(
+                    SharedString::from(format!("preview-{index}")),
+                    IconName::Eye,
                     p,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.prompt_delete(path.clone(), window, cx);
+                        this.open_preview_for_path(preview_path.clone(), kind, window, cx);
                     }),
                 ));
+            }
             list = list.child(row_el);
         }
         body.child(list).into_any_element()
@@ -6379,12 +6895,13 @@ impl AppShell {
         for index in 0..self.tabs.len() {
             let active = self.active_tab == index;
             let hovered = self.tab_hover == Some(index);
+            let transient = self.tabs[index].transient;
             let title = if self.tabs[index].dirty {
                 format!("● {}", self.tabs[index].title)
             } else {
                 self.tabs[index].title.clone()
             };
-            let can_close = self.tabs.len() > 1;
+            let can_close = true;
             strip = strip.child(
                 div()
                     .id(("tab", index))
@@ -6399,6 +6916,18 @@ impl AppShell {
                     .text_color(if active { p.fg } else { p.fg2 })
                     .when(active, |this| this.bg(p.surface3))
                     .hover(move |style| style.text_color(p.fg))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.tab_hover = None;
+                            this.context_menu = Some(ContextMenu {
+                                kind: ContextMenuKind::Tab { index },
+                                x: f32::from(event.position.x) + 2.,
+                                y: f32::from(event.position.y) + 16.,
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
                             if this.tab_hover != Some(index) {
@@ -6429,6 +6958,7 @@ impl AppShell {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(px(12.))
+                            .when(transient, |this| this.italic())
                             .child(title),
                     )
                     .when(can_close, |this| {
@@ -6701,6 +7231,84 @@ impl AppShell {
                     p,
                 ));
                 panel = panel.child(group);
+
+                let mut explorer = settings_group("资源管理器", p);
+                let mut indent_stepper = h_flex().items_center().gap(px(8.));
+                indent_stepper =
+                    indent_stepper
+                        .child(settings_icon_button(
+                            "explorer-indent-dec",
+                            "−",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings.appearance.explorer_indent =
+                                    (this.settings.appearance.explorer_indent - 2.0)
+                                        .clamp(8.0, 28.0);
+                                this.persist_settings();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().min_w(px(44.)).text_center().text_size(px(13.)).child(
+                            format!("{}px", settings.appearance.explorer_indent.round() as i32),
+                        ))
+                        .child(settings_icon_button(
+                            "explorer-indent-inc",
+                            "＋",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings.appearance.explorer_indent =
+                                    (this.settings.appearance.explorer_indent + 2.0)
+                                        .clamp(8.0, 28.0);
+                                this.persist_settings();
+                                cx.notify();
+                            }),
+                        ));
+                explorer = explorer.child(settings_row(
+                    "层级缩进",
+                    "子级相对父级的水平缩进，范围 8–28px",
+                    indent_stepper.into_any_element(),
+                    p,
+                ));
+                let mut row_stepper = h_flex().items_center().gap(px(8.));
+                row_stepper =
+                    row_stepper
+                        .child(settings_icon_button(
+                            "explorer-row-dec",
+                            "−",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings.appearance.explorer_row_height =
+                                    (this.settings.appearance.explorer_row_height - 2.0)
+                                        .clamp(20.0, 36.0);
+                                this.persist_settings();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().min_w(px(44.)).text_center().text_size(px(13.)).child(
+                            format!(
+                                "{}px",
+                                settings.appearance.explorer_row_height.round() as i32
+                            ),
+                        ))
+                        .child(settings_icon_button(
+                            "explorer-row-inc",
+                            "＋",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings.appearance.explorer_row_height =
+                                    (this.settings.appearance.explorer_row_height + 2.0)
+                                        .clamp(20.0, 36.0);
+                                this.persist_settings();
+                                cx.notify();
+                            }),
+                        ));
+                explorer = explorer.child(settings_row(
+                    "行高",
+                    "文件树每行最小高度，范围 20–36px",
+                    row_stepper.into_any_element(),
+                    p,
+                ));
+                panel = panel.child(explorer);
             }
             1 => {
                 let mut group = settings_group("字体与排版", p);
@@ -8599,6 +9207,27 @@ fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
         .child(Icon::new(icon).with_size(px(14.)))
 }
 
+fn md_mode_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .bg(if active { p.surface3 } else { p.surface2 })
+        .text_color(if active { p.fg } else { p.fg2 })
+        .hover(move |style| style.text_color(p.fg))
+        .on_click(on_click)
+        .child(label)
+}
+
 fn settings_group(title: &str, p: Palette) -> gpui::Div {
     div()
         .flex()
@@ -8703,16 +9332,39 @@ fn settings_action_button(
 impl AppShell {
     // ---- 文件树操作提示（使用平台 Input 弹窗不可行，使用轻量输入弹窗状态） ----
 
+    /// 当前选中的文件夹相对路径（选中文件时取所在目录）。
+    fn selected_dir_relative(&self) -> String {
+        let Some(root) = self.workspace.root() else {
+            return String::new();
+        };
+        let Some(path) = self.explorer_selected.as_deref() else {
+            return String::new();
+        };
+        if path.is_dir() {
+            crate::workspace::relative_path(root, path)
+        } else {
+            path.parent()
+                .map(|parent| crate::workspace::relative_path(root, parent))
+                .unwrap_or_default()
+        }
+    }
+
     fn prompt_new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.root().is_none() {
             self.prompt_open_folder(cx);
             return;
         }
+        let base = self.selected_dir_relative();
+        let title: &'static str = if base.is_empty() {
+            "新建文件（相对工作区的路径）"
+        } else {
+            "新建文件（相对于当前选中文件夹）"
+        };
         self.open_prompt(
-            "新建文件（相对工作区的路径）",
-            "如 src/NewFile.java",
+            title,
+            "如 NewFile.java",
             "",
-            PromptAction::NewFile,
+            PromptAction::NewFile(base),
             window,
             cx,
         );
@@ -8723,11 +9375,17 @@ impl AppShell {
             self.prompt_open_folder(cx);
             return;
         }
+        let base = self.selected_dir_relative();
+        let title: &'static str = if base.is_empty() {
+            "新建文件夹（相对工作区的路径）"
+        } else {
+            "新建文件夹（相对于当前选中文件夹）"
+        };
         self.open_prompt(
-            "新建文件夹（相对工作区的路径）",
-            "如 src/new-folder",
+            title,
+            "如 new-folder",
             "",
-            PromptAction::NewFolder,
+            PromptAction::NewFolder(base),
             window,
             cx,
         );
@@ -8745,6 +9403,36 @@ impl AppShell {
             "新路径",
             &relative,
             PromptAction::Rename(path),
+            window,
+            cx,
+        );
+    }
+
+    fn prompt_new_file_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.root().is_none() {
+            self.prompt_open_folder(cx);
+            return;
+        }
+        self.open_prompt(
+            "新建文件（相对于所选文件夹）",
+            "如 NewFile.java",
+            "",
+            PromptAction::NewFile(base),
+            window,
+            cx,
+        );
+    }
+
+    fn prompt_new_folder_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.root().is_none() {
+            self.prompt_open_folder(cx);
+            return;
+        }
+        self.open_prompt(
+            "新建文件夹（相对于所选文件夹）",
+            "如 new-folder",
+            "",
+            PromptAction::NewFolder(base),
             window,
             cx,
         );
@@ -8814,17 +9502,39 @@ impl AppShell {
             return;
         }
         match prompt.action {
-            PromptAction::NewFile => match self.workspace.create_file(&value) {
-                Ok(path) => {
-                    self.workspace.refresh_file_index();
-                    self.pending_open = Some(path);
+            PromptAction::NewFile(base) => {
+                let relative = if base.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{}/{}", base.trim_end_matches('/'), value)
+                };
+                match self.workspace.create_file(&relative) {
+                    Ok(path) => {
+                        self.workspace.refresh_file_index();
+                        self.pending_open = Some(path);
+                    }
+                    Err(err) => self.show_toast(format!("新建文件失败：{err}")),
                 }
-                Err(err) => self.show_toast(format!("新建文件失败：{err}")),
-            },
-            PromptAction::NewFolder => match self.workspace.create_dir(&value) {
-                Ok(_) => self.workspace.refresh_file_index(),
-                Err(err) => self.show_toast(format!("新建文件夹失败：{err}")),
-            },
+            }
+            PromptAction::NewFolder(base) => {
+                let relative = if base.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{}/{}", base.trim_end_matches('/'), value)
+                };
+                match self.workspace.create_dir(&relative) {
+                    Ok(_) => self.workspace.refresh_file_index(),
+                    Err(err) => self.show_toast(format!("新建文件夹失败：{err}")),
+                }
+            }
+            PromptAction::BrowserNavigate(index) => {
+                if let Some(TabContent::Browser { view, url }) =
+                    self.tabs.get_mut(index).map(|tab| &mut tab.content)
+                {
+                    *url = value.clone();
+                    view.update(cx, |view, _| view.navigate_url(&value));
+                }
+            }
             PromptAction::Rename(path) => match self.workspace.rename(&path, &value) {
                 Ok(_) => {
                     self.workspace.refresh_file_index();
@@ -10238,6 +10948,7 @@ impl Render for AppShell {
                     }
                     TabContent::SplitEditor { .. } => TabVisual::Split,
                     TabContent::Preview { kind, zoom, .. } => TabVisual::Preview(*kind, *zoom),
+                    TabContent::Browser { .. } => TabVisual::Browser,
                     TabContent::Terminal { .. } => TabVisual::Terminal,
                     TabContent::Settings => TabVisual::Settings,
                     TabContent::GitCommit => TabVisual::GitCommit,
@@ -10247,8 +10958,11 @@ impl Render for AppShell {
         });
         let (tab_title, tab_path, tab_dirty, tab_remote, tab_visual) =
             tab_info.unwrap_or((String::new(), None, false, None, TabVisual::Welcome));
+        let no_tabs = self.tabs.is_empty();
 
-        let breadcrumb: gpui::AnyElement = if let Some(target) = &tab_remote {
+        let breadcrumb: gpui::AnyElement = if no_tabs {
+            div().into_any_element()
+        } else if let Some(target) = &tab_remote {
             let mut crumbs: Vec<String> =
                 target.relative.split('/').map(ToOwned::to_owned).collect();
             let mut bar = h_flex()
@@ -10286,29 +11000,109 @@ impl Render for AppShell {
                     TabContent::Editor { state, .. } => Some(state.clone()),
                     _ => None,
                 });
+                let md_mode = self
+                    .tabs
+                    .get(active)
+                    .map(|tab| tab.md_mode)
+                    .unwrap_or(MdMode::Source);
+                let md_preview = self.tabs.get(active).and_then(|tab| tab.md_preview.clone());
+                let is_markdown = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Editor { language, .. } => {
+                            Some(*language == LanguageKind::Markdown)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
                 match state {
                     Some(state) => {
+                        let mut header_row = h_flex().items_center().flex_shrink_0();
+                        header_row =
+                            header_row.child(div().flex_1().min_w(px(0.)).child(breadcrumb));
+                        if is_markdown {
+                            header_row = header_row.child(
+                                h_flex()
+                                    .id("md-mode-switch")
+                                    .gap(px(2.))
+                                    .p(px(2.))
+                                    .mr(px(16.))
+                                    .rounded(px(10.))
+                                    .bg(p.surface2)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .child(md_mode_button(
+                                        "md-mode-source",
+                                        "源码",
+                                        md_mode == MdMode::Source,
+                                        p,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.set_md_mode(MdMode::Source, window, cx);
+                                        }),
+                                    ))
+                                    .child(md_mode_button(
+                                        "md-mode-preview",
+                                        "预览",
+                                        md_mode == MdMode::Preview,
+                                        p,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.set_md_mode(MdMode::Preview, window, cx);
+                                        }),
+                                    ))
+                                    .child(md_mode_button(
+                                        "md-mode-split",
+                                        "分屏",
+                                        md_mode == MdMode::Split,
+                                        p,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.set_md_mode(MdMode::Split, window, cx);
+                                        }),
+                                    )),
+                            );
+                        }
                         let mut page = div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(breadcrumb);
+                            .child(header_row);
                         let blame = self.render_blame_column(p, cx);
-                        page = page.child(
-                            h_flex()
+                        let editor_pane = div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(0.))
+                            .child(Editor::new(&state).size_full());
+                        let preview_pane: gpui::AnyElement = match (&md_preview, md_mode) {
+                            (Some(view), MdMode::Preview) => div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(view.clone())
+                                .into_any_element(),
+                            (Some(view), MdMode::Split) => h_flex()
                                 .flex_1()
                                 .min_h(px(0.))
                                 .items_stretch()
+                                .child(editor_pane)
+                                .child(div().w(px(1.)).h_full().bg(p.border).flex_shrink_0())
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.))
                                         .min_h(px(0.))
-                                        .child(Editor::new(&state).size_full()),
+                                        .child(view.clone()),
                                 )
-                                .when_some(blame, |this, blame| this.child(blame)),
-                        );
+                                .into_any_element(),
+                            _ => h_flex()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .items_stretch()
+                                .child(editor_pane)
+                                .when_some(blame, |this, blame| this.child(blame))
+                                .into_any_element(),
+                        };
+                        page = page.child(preview_pane);
                         let (errors, warnings, message) = self.active_diagnostics.clone();
                         if errors > 0 || warnings > 0 {
                             page = page.child(
@@ -10501,6 +11295,14 @@ impl Render for AppShell {
                         }
                     )
                 });
+                let md_mode = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Preview { md_mode, .. } => Some(*md_mode),
+                        _ => None,
+                    })
+                    .unwrap_or(MdMode::Preview);
                 if kind == PreviewKind::Image {
                     let image = tab_path
                         .as_deref()
@@ -10668,19 +11470,74 @@ impl Render for AppShell {
                         TabContent::Preview { view, .. } => Some(view.clone()),
                         _ => None,
                     });
+                    let source_text = tab_path
+                        .as_deref()
+                        .and_then(|path| std::fs::read_to_string(path).ok())
+                        .unwrap_or_default();
                     let inner: gpui::AnyElement = match view {
                         Some(view) => {
                             let opacity = if show_source { 0.0 } else { 1.0 };
-                            div()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .opacity(opacity)
-                                .child(view)
-                                .into_any_element()
+                            if kind == PreviewKind::Markdown && md_mode == MdMode::Source {
+                                div()
+                                    .id("md-source-view")
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .overflow_y_scroll()
+                                    .bg(p.bg)
+                                    .px(px(20.))
+                                    .pb(px(16.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(p.fg2)
+                                            .child(source_text.clone()),
+                                    )
+                                    .into_any_element()
+                            } else if kind == PreviewKind::Markdown && md_mode == MdMode::Split {
+                                h_flex()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .items_stretch()
+                                    .child(
+                                        div()
+                                            .id("md-split-source")
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .min_h(px(0.))
+                                            .overflow_y_scroll()
+                                            .bg(p.bg)
+                                            .border_r_1()
+                                            .border_color(p.border)
+                                            .px(px(14.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(p.fg2)
+                                                    .child(source_text.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .min_h(px(0.))
+                                            .opacity(opacity)
+                                            .child(view),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .opacity(opacity)
+                                    .child(view)
+                                    .into_any_element()
+                            }
                         }
                         None => div().into_any_element(),
                     };
-                    div()
+                    let page = div()
+                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -10701,6 +11558,43 @@ impl Render for AppShell {
                                     PreviewKind::Image => "图片预览",
                                 })
                                 .child(div().flex_1())
+                                .when(kind == PreviewKind::Markdown, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .id("md-mode-switch")
+                                            .gap(px(2.))
+                                            .p(px(2.))
+                                            .rounded(px(10.))
+                                            .bg(p.surface2)
+                                            .child(md_mode_button(
+                                                "md-mode-source",
+                                                "源码",
+                                                md_mode == MdMode::Source,
+                                                p,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.set_md_mode(MdMode::Source, window, cx);
+                                                }),
+                                            ))
+                                            .child(md_mode_button(
+                                                "md-mode-preview",
+                                                "预览",
+                                                md_mode == MdMode::Preview,
+                                                p,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.set_md_mode(MdMode::Preview, window, cx);
+                                                }),
+                                            ))
+                                            .child(md_mode_button(
+                                                "md-mode-split",
+                                                "分屏",
+                                                md_mode == MdMode::Split,
+                                                p,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.set_md_mode(MdMode::Split, window, cx);
+                                                }),
+                                            )),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("preview-scroll-sync")
@@ -10763,9 +11657,135 @@ impl Render for AppShell {
                                     )
                                 }),
                         )
-                        .child(inner)
-                        .into_any_element()
+                        .child(inner);
+                    page.into_any_element()
                 }
+            }
+            TabVisual::Browser => {
+                let (view, url) = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Browser { view, url } => Some((view.clone(), url.clone())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            cx.new(|_| PreviewView::new_browser("about:blank", "data")),
+                            String::new(),
+                        )
+                    });
+                let tab_index = active;
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        h_flex()
+                            .h(px(38.))
+                            .px(px(10.))
+                            .gap(px(6.))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(p.border)
+                            .bg(p.surface2)
+                            .child(tool_button(
+                                "browser-back",
+                                IconName::ArrowLeft,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(TabContent::Browser { view, .. }) =
+                                        this.tabs.get(tab_index).map(|tab| &tab.content)
+                                    {
+                                        view.read(cx).go_back();
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(tool_button(
+                                "browser-forward",
+                                IconName::ArrowRight,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(TabContent::Browser { view, .. }) =
+                                        this.tabs.get(tab_index).map(|tab| &tab.content)
+                                    {
+                                        view.read(cx).go_forward();
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(tool_button(
+                                "browser-reload",
+                                IconName::RotateCw,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(TabContent::Browser { view, .. }) =
+                                        this.tabs.get(tab_index).map(|tab| &tab.content)
+                                    {
+                                        view.read(cx).reload();
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .id("browser-url")
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(8.))
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(12.))
+                                    .text_color(p.fg)
+                                    .cursor_pointer()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .hover(move |style| style.bg(p.surface3))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let current = this
+                                            .tabs
+                                            .get(tab_index)
+                                            .and_then(|tab| match &tab.content {
+                                                TabContent::Browser { url, .. } => {
+                                                    Some(url.clone())
+                                                }
+                                                _ => None,
+                                            })
+                                            .unwrap_or_default();
+                                        this.open_prompt(
+                                            "输入网址",
+                                            "https://example.com",
+                                            &current,
+                                            PromptAction::BrowserNavigate(tab_index),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(url.clone()),
+                            )
+                            .child(tool_button(
+                                "browser-devtools",
+                                IconName::Bug,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(TabContent::Browser { view, .. }) =
+                                        this.tabs.get(tab_index).map(|tab| &tab.content)
+                                    {
+                                        view.read(cx).open_devtools();
+                                    }
+                                    this.show_toast("已打开开发人员工具");
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(div().flex_1().min_h(px(0.)).child(view))
+                    .into_any_element()
             }
             TabVisual::Terminal => {
                 let sessions: Vec<Entity<TerminalView>> = self
@@ -10924,6 +11944,7 @@ impl Render for AppShell {
             TabVisual::Preview(PreviewKind::Markdown, _) => "Markdown 预览",
             TabVisual::Preview(PreviewKind::Html, _) => "HTML 预览",
             TabVisual::Preview(PreviewKind::Image, _) => "图片预览",
+            TabVisual::Browser => "浏览器",
             TabVisual::Terminal => "终端",
             TabVisual::Settings => "设置",
             TabVisual::GitCommit => "Git",
@@ -11075,7 +12096,21 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| {
                 this.toggle_blame(cx);
-            }));
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.notifications_open {
+                        this.notifications_open = false;
+                        this.sync_preview_visibility(cx);
+                        cx.notify();
+                    }
+                    if this.context_menu.is_some() {
+                        this.context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            );
 
         if !self.focus_mode {
             root = root.child(self.render_activity(p, cx));
@@ -11086,6 +12121,13 @@ impl Render for AppShell {
 
         root = root.child(main);
 
+        if !self.focus_mode && self.side_open {
+            root = root.child(self.render_sidebar_resizer(p, cx));
+        }
+
+        if self.context_menu.is_some() {
+            root = root.child(self.render_context_menu(p, cx));
+        }
         if self.menu_open {
             root = root.child(self.render_menu_popover(p, cx));
         }
@@ -11387,8 +12429,38 @@ fn open_external(url: &str) {
     }
 }
 
+/// 右键菜单目标。
+#[derive(Clone)]
+enum ContextMenuKind {
+    /// 资源管理器文件/文件夹。
+    Tree { path: PathBuf, is_dir: bool },
+    /// 标签页。
+    Tab { index: usize },
+}
+
+/// 右键菜单状态（窗口坐标）。
+#[derive(Clone)]
+struct ContextMenu {
+    kind: ContextMenuKind,
+    x: f32,
+    y: f32,
+}
+
+/// 侧栏拖动调宽载荷。
 #[derive(Clone, Copy)]
+struct SidebarDrag;
+
+/// 侧栏拖动时的空预览（无跟随元素）。
+struct SidebarDragPreview;
+
+impl Render for SidebarDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 /// 标签拖拽载荷。
+#[derive(Clone, Copy)]
 struct TabDrag {
     /// 起始下标。
     from: usize,
@@ -11421,6 +12493,7 @@ enum TabVisual {
     Editor(&'static str),
     Split,
     Preview(PreviewKind, f32),
+    Browser,
     Terminal,
     Settings,
     GitCommit,
@@ -11428,6 +12501,69 @@ enum TabVisual {
 }
 
 impl AppShell {
+    /// 设置当前 Markdown 标签的显示模式（源码 / 预览 / 分屏）。
+    fn set_md_mode(&mut self, mode: MdMode, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active_tab;
+        if let Some(TabContent::Preview { md_mode, view, .. }) =
+            self.tabs.get_mut(index).map(|tab| &mut tab.content)
+        {
+            *md_mode = mode;
+            view.update(cx, |view, _| view.set_active(mode != MdMode::Source));
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.md_mode = mode;
+        if mode == MdMode::Source {
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(view) = tab.md_preview.clone() {
+            if let Some(TabContent::Editor { state, .. }) = self.tabs.get(index).map(|t| &t.content)
+            {
+                let source = state.read(cx).text().to_string();
+                let html = markdown::markdown_to_html(&source);
+                view.update(cx, |view, cx| view.set_html(html, cx));
+            }
+            self.sync_preview_visibility(cx);
+            cx.notify();
+            return;
+        }
+        let (html, fallback) = match self.tabs.get(index).map(|t| &t.content) {
+            Some(TabContent::Editor { state, .. }) => {
+                let source = state.read(cx).text().to_string();
+                (
+                    markdown::markdown_to_html(&source),
+                    markdown::markdown_plain_text(&source),
+                )
+            }
+            _ => return,
+        };
+        let user_data_dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("data"))
+            .join("cache")
+            .join("webview2");
+        let dark = self.dark;
+        let view = cx.new(|_| {
+            let mut view = PreviewView::new(html, user_data_dir);
+            view.set_fallback(fallback);
+            view.set_dark(dark);
+            view
+        });
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.md_preview = Some(view);
+        }
+        self.sync_preview_visibility(cx);
+        let _ = window;
+        cx.notify();
+    }
+
     /// 调整当前图片预览的缩放倍数。
     fn adjust_preview_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
