@@ -282,6 +282,7 @@ impl TerminalView {
             "pagedown" => b"\x1b[6~".to_vec(),
             "delete" => b"\x1b[3~".to_vec(),
             "insert" => b"\x1b[2~".to_vec(),
+            "space" => vec![b' '],
             _ => {
                 let Some(key_char) = key_char(key) else {
                     return false;

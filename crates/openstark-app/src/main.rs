@@ -2,6 +2,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod rollback;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -83,6 +85,13 @@ fn run() -> anyhow::Result<()> {
     prepare_data_dir(&data)?;
     init_logging(&data);
     tracing::info!(data_dir = %data.display(), "OpenStark 启动");
+    // 升级回滚快照：保留当前版本与上一版 bin/ 备份到 data/rollback/
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+        && let Err(err) = rollback::prepare_rollback(&data, exe_dir)
+    {
+        tracing::warn!(error = %err, "准备回滚快照失败");
+    }
 
     let startup_settings = Settings::load(&data);
     gpui_platform::application()

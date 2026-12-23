@@ -184,6 +184,14 @@ impl LspManager {
             .unwrap_or_default()
     }
 
+    /// 全部诊断（URI -> 诊断列表），用于「问题」面板汇总。
+    pub fn all_diagnostics(&self) -> Vec<(&str, &[lsp_types::Diagnostic])> {
+        self.diagnostics
+            .iter()
+            .map(|(uri, diagnostics)| (uri.as_str(), diagnostics.as_slice()))
+            .collect()
+    }
+
     /// 运行中的服务器列表。
     pub fn statuses(&self) -> Vec<(ServerKind, bool)> {
         ServerKind::ALL
@@ -726,8 +734,9 @@ impl RemoteLspClient {
         self.inner
             .server
             .store(started, std::sync::atomic::Ordering::Relaxed);
+        // 远端语言服务器无法看到本机进程，processId 传 null，避免服务器检测父进程不存在后自行退出
         let params = serde_json::json!({
-            "processId": std::process::id(),
+            "processId": serde_json::Value::Null,
             "rootUri": root_uri,
             "capabilities": default_capabilities(),
             "workspaceFolders": root_uri.map(|uri| vec![serde_json::json!({"uri": uri, "name": "workspace"})]),
@@ -740,9 +749,6 @@ impl RemoteLspClient {
             && !error.is_null()
         {
             self.stop();
-            self.inner
-                .ready
-                .store(true, std::sync::atomic::Ordering::Relaxed);
             anyhow::bail!("远端 LSP 初始化失败: {error}");
         }
         self.notify("initialized", serde_json::json!({}))?;

@@ -107,11 +107,28 @@ pub fn run_wsl(distro: &str, command: &str, stdin: Option<&[u8]>) -> Result<Stri
 }
 
 /// 在 SSH 主机上执行命令（BatchMode，不交互）。
-pub fn run_ssh(host: &str, port: u16, command: &str, stdin: Option<&[u8]>) -> Result<String> {
+pub fn run_ssh(
+    host: &str,
+    port: u16,
+    identity: &str,
+    command: &str,
+    stdin: Option<&[u8]>,
+) -> Result<String> {
     let mut cmd = Command::new("ssh.exe");
-    cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+    cmd.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+    ]);
     if port > 0 {
         cmd.args(["-p", &port.to_string()]);
+    }
+    if !identity.trim().is_empty() {
+        cmd.args(["-i", identity.trim(), "-o", "IdentitiesOnly=yes"]);
     }
     cmd.arg(host).arg(command);
     cmd.stdin(if stdin.is_some() {

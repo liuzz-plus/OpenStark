@@ -41,7 +41,13 @@ fn run_remote_command(
 ) -> Result<String> {
     match connection.kind {
         RemoteKind::Wsl => run_wsl(&connection.host, script, stdin),
-        RemoteKind::Ssh => run_ssh(&connection.host, connection.port, script, stdin),
+        RemoteKind::Ssh => run_ssh(
+            &connection.host,
+            connection.port,
+            &connection.identity,
+            script,
+            stdin,
+        ),
     }
 }
 

@@ -101,12 +101,14 @@ pub fn branches(root: &str) -> Result<Vec<RemoteBranch>, String> {
         Path::new(root),
         &["branch", "-r", "--format=%(refname:short)"],
     )?;
+    let tags = git(Path::new(root), &["tag", "--list"]).unwrap_or_default();
     let mut out = Vec::new();
     for name in local.lines().map(str::trim).filter(|n| !n.is_empty()) {
         out.push(RemoteBranch {
             name: name.to_owned(),
             remote: false,
             is_head: name == current,
+            tag: false,
         });
     }
     for name in remote
@@ -118,6 +120,15 @@ pub fn branches(root: &str) -> Result<Vec<RemoteBranch>, String> {
             name: name.to_owned(),
             remote: true,
             is_head: false,
+            tag: false,
+        });
+    }
+    for name in tags.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        out.push(RemoteBranch {
+            name: name.to_owned(),
+            remote: false,
+            is_head: false,
+            tag: true,
         });
     }
     Ok(out)
@@ -161,13 +172,19 @@ pub fn log(root: &str, limit: usize) -> Result<Vec<RemoteCommit>, String> {
     Ok(commits)
 }
 
-/// 单文件 Diff（相对 HEAD）。
-pub fn file_diff(root: &str, file: &str) -> Result<RemoteFileDiff, String> {
+/// 单文件 Diff（相对 HEAD）；`ignore_whitespace` 为真时忽略空白差异。
+pub fn file_diff(
+    root: &str,
+    file: &str,
+    ignore_whitespace: bool,
+) -> Result<RemoteFileDiff, String> {
     let root_path = Path::new(root);
-    let output = git(
-        root_path,
-        &["diff", "--no-color", "-U3", "HEAD", "--", file],
-    );
+    let mut args = vec!["diff", "--no-color", "-U3"];
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.extend(["HEAD", "--", file]);
+    let output = git(root_path, &args);
     let (text, tracked) = match output {
         Ok(text) => (text, true),
         Err(_) => (String::new(), false),
@@ -182,6 +199,9 @@ pub fn file_diff(root: &str, file: &str) -> Result<RemoteFileDiff, String> {
         let full = root_path.join(file);
         if let Ok(content) = std::fs::read_to_string(&full) {
             for (index, line) in content.lines().enumerate() {
+                if index >= 5_000 {
+                    break;
+                }
                 diff.additions += 1;
                 diff.lines.push(RemoteDiffLine {
                     kind: "added".into(),
@@ -227,6 +247,7 @@ pub fn file_diff(root: &str, file: &str) -> Result<RemoteFileDiff, String> {
             content: line.chars().skip(1).collect(),
         });
     }
+    diff.lines.truncate(5_000);
     Ok(diff)
 }
 
@@ -273,7 +294,12 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, String> {
                 .get("file")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "缺少 file 参数".to_owned())?;
-            serde_json::to_value(file_diff(root, file)?).map_err(|e| e.to_string())
+            let ignore_whitespace = params
+                .get("ignore_whitespace")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            serde_json::to_value(file_diff(root, file, ignore_whitespace)?)
+                .map_err(|e| e.to_string())
         }
         "git_cli" => {
             let args: Vec<String> = params
@@ -335,7 +361,15 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, String> {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            git(Path::new(root), &["commit", "-m", message])?;
+            let amend = params
+                .get("amend")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if amend {
+                git(Path::new(root), &["commit", "--amend", "-m", message])?;
+            } else {
+                git(Path::new(root), &["commit", "-m", message])?;
+            }
             Ok(json!(null))
         }
         "git_checkout" => {

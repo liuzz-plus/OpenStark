@@ -176,6 +176,9 @@ pub fn search(
     search_cancellable(root, pattern, options, &CancelFlag::default())
 }
 
+/// 单次搜索最多返回的命中条数，避免超大文件或宽泛模式耗尽内存。
+pub const MAX_HITS: usize = 10_000;
+
 /// 可取消的全文搜索。
 pub fn search_cancellable(
     root: impl AsRef<Path>,
@@ -192,12 +195,12 @@ pub fn search_cancellable(
     let mut hits = Vec::new();
     let mut searcher = Searcher::new();
     for dir in search_roots(root, options) {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || hits.len() >= MAX_HITS {
             break;
         }
         let walker = build_walker(&dir, options)?;
         for entry in walker {
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled() || hits.len() >= MAX_HITS {
                 break;
             }
             let entry = entry?;
@@ -206,10 +209,15 @@ pub fn search_cancellable(
             }
             let path = entry.into_path();
             let mut file_hits = Vec::new();
+            let existing = hits.len();
             let result = searcher.search_path(
                 &matcher,
                 &path,
                 UTF8(|line_number, line| {
+                    // 命中回调内检查取消与上限，大文件不会等到整文件扫完才停止
+                    if cancel.is_cancelled() || existing + file_hits.len() >= MAX_HITS {
+                        return Ok(false);
+                    }
                     file_hits.push(SearchHit {
                         path: path.clone(),
                         line_number,
@@ -493,6 +501,38 @@ mod tests {
         flag.cancel();
         let hits = search_cancellable(&dir, "needle", &SearchOptions::default(), &flag).unwrap();
         assert!(hits.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_inside_large_file_stops_early() {
+        let dir = temp_dir("cancel-large");
+        let mut content = String::new();
+        for _ in 0..50_000 {
+            content.push_str("needle line\n");
+        }
+        std::fs::write(dir.join("big.txt"), content).unwrap();
+        let flag = CancelFlag::new();
+        let flag_bg = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            flag_bg.cancel();
+        });
+        let hits = search_cancellable(&dir, "needle", &SearchOptions::default(), &flag).unwrap();
+        assert!(hits.len() < 50_000, "取消后应提前结束，实际 {}", hits.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hits_are_capped() {
+        let dir = temp_dir("cap");
+        let mut content = String::new();
+        for _ in 0..(super::MAX_HITS + 100) {
+            content.push_str("needle line\n");
+        }
+        std::fs::write(dir.join("big.txt"), content).unwrap();
+        let hits = search(&dir, "needle", &SearchOptions::default()).unwrap();
+        assert_eq!(hits.len(), super::MAX_HITS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
