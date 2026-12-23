@@ -275,14 +275,24 @@ const BOOTSTRAP_JS: &str = r#"
   document.addEventListener('click', function (event) {
     var node = event.target;
     if (!node || !node.closest) return;
-    var link = node.closest('.wikilink');
-    if (!link) return;
+    var wikilink = node.closest('.wikilink');
+    if (wikilink) {
+      event.preventDefault();
+      try {
+        window.chrome.webview.postMessage(JSON.stringify({
+          type: 'wikilink',
+          target: wikilink.getAttribute('data-wikilink') || wikilink.textContent || ''
+        }));
+      } catch (e) {}
+      return;
+    }
+    var anchor = node.closest('a[href]');
+    if (!anchor) return;
+    var href = anchor.getAttribute('href') || '';
+    if (!/^https?:/i.test(href)) return;
     event.preventDefault();
     try {
-      window.chrome.webview.postMessage(JSON.stringify({
-        type: 'wikilink',
-        target: link.getAttribute('data-wikilink') || link.textContent || ''
-      }));
+      window.chrome.webview.postMessage(JSON.stringify({ type: 'openUrl', url: href }));
     } catch (e) {}
   });
 

@@ -18,12 +18,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler, wait_with_pump,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler,
+    WebMessageReceivedEventHandler, wait_with_pump,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::PWSTR;
 use windows::core::{HSTRING, Interface as _, PCWSTR};
+use windows_core::BOOL;
 
 /// WebView2 宿主：控制器、页面对象与显式用户数据目录。
 pub struct WebView2Host {
@@ -31,6 +33,7 @@ pub struct WebView2Host {
     webview: Rc<ICoreWebView2>,
     user_data_dir: PathBuf,
     messages: Rc<std::cell::RefCell<Vec<String>>>,
+    blocked_navigations: Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 impl WebView2Host {
@@ -38,6 +41,15 @@ impl WebView2Host {
     ///
     /// 必须在 UI 线程调用（COM 已由 gpui 的 OLE 初始化满足）。
     pub fn new(parent_hwnd: HWND, user_data_dir: impl AsRef<Path>) -> Result<Self> {
+        Self::new_with_interception(parent_hwnd, user_data_dir, false)
+    }
+
+    /// 创建 WebView2 并可选拦截 http/https 导航（预览页外链改由应用新标签打开）。
+    pub fn new_with_interception(
+        parent_hwnd: HWND,
+        user_data_dir: impl AsRef<Path>,
+        intercept_http_navigation: bool,
+    ) -> Result<Self> {
         let user_data_dir = user_data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&user_data_dir).with_context(|| {
             format!(
@@ -142,12 +154,49 @@ impl WebView2Host {
             );
         }
 
+        let blocked_navigations: Rc<std::cell::RefCell<Vec<String>>> =
+            Rc::new(std::cell::RefCell::new(Vec::new()));
+        if intercept_http_navigation {
+            let blocked = blocked_navigations.clone();
+            // SAFETY: 事件处理器在 UI 线程回调；外部链接先记录再取消导航。
+            unsafe {
+                let mut token = 0;
+                let _ = webview.add_NavigationStarting(
+                    &NavigationStartingEventHandler::create(Box::new(move |_webview, args| {
+                        if let Some(args) = args {
+                            let mut raw = PWSTR::null();
+                            if args.Uri(&mut raw).is_ok() && !raw.is_null() {
+                                let uri = raw.to_string().unwrap_or_default();
+                                let is_preview_host =
+                                    uri.contains(&format!("://{}/", crate::markdown::ASSET_HOST));
+                                if !is_preview_host
+                                    && (uri.starts_with("http://") || uri.starts_with("https://"))
+                                {
+                                    blocked.borrow_mut().push(uri);
+                                    let _ = args.SetCancel(true);
+                                }
+                                CoTaskMemFree(Some(raw.as_ptr().cast()));
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+        }
+
         Ok(Self {
             controller,
             webview,
             user_data_dir,
             messages,
+            blocked_navigations,
         })
+    }
+
+    /// 取走被拦截的外部导航地址。
+    pub fn take_blocked_navigations(&self) -> Vec<String> {
+        self.blocked_navigations.borrow_mut().drain(..).collect()
     }
 
     /// 执行页面脚本（`ExecuteScript`），忽略完成回调。
@@ -242,6 +291,60 @@ impl WebView2Host {
         unsafe {
             let _ = self.controller.SetIsVisible(visible);
         }
+    }
+
+    /// 后退到上一页。
+    pub fn go_back(&self) -> Result<()> {
+        // SAFETY: UI 线程调用。
+        unsafe {
+            self.webview
+                .GoBack()
+                .map_err(|err| anyhow!("后退失败: {err}"))
+        }
+    }
+
+    /// 前进到下一页。
+    pub fn go_forward(&self) -> Result<()> {
+        // SAFETY: UI 线程调用。
+        unsafe {
+            self.webview
+                .GoForward()
+                .map_err(|err| anyhow!("前进失败: {err}"))
+        }
+    }
+
+    /// 重新加载当前页面。
+    pub fn reload(&self) -> Result<()> {
+        // SAFETY: UI 线程调用。
+        unsafe {
+            self.webview
+                .Reload()
+                .map_err(|err| anyhow!("刷新失败: {err}"))
+        }
+    }
+
+    /// 打开 WebView2 开发人员工具窗口。
+    pub fn open_devtools(&self) -> Result<()> {
+        // SAFETY: UI 线程调用。
+        unsafe {
+            self.webview
+                .OpenDevToolsWindow()
+                .map_err(|err| anyhow!("打开开发人员工具失败: {err}"))
+        }
+    }
+
+    /// 是否可以后退。
+    pub fn can_go_back(&self) -> bool {
+        let mut value = BOOL::from(false);
+        // SAFETY: UI 线程调用。
+        unsafe { self.webview.CanGoBack(&mut value).is_ok() && value.as_bool() }
+    }
+
+    /// 是否可以前进。
+    pub fn can_go_forward(&self) -> bool {
+        let mut value = BOOL::from(false);
+        // SAFETY: UI 线程调用。
+        unsafe { self.webview.CanGoForward(&mut value).is_ok() && value.as_bool() }
     }
 
     /// 把键盘焦点交给 WebView2。

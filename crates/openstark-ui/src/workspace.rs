@@ -160,12 +160,23 @@ impl Workspace {
                     )
             })
         });
-        for (path, is_dir) in entries {
-            let expanded = self.expanded.contains(&path);
-            let name = path
+        for (mut path, is_dir) in entries {
+            let mut name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // 空目录链（唯一子项也是目录且没有文件）合并为 a/b/c 一行显示。
+            if is_dir {
+                while let Some(child) = single_child_dir(&path) {
+                    let child_name = child
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    name = format!("{name}/{child_name}");
+                    path = child;
+                }
+            }
+            let expanded = self.expanded.contains(&path);
             rows.push(TreeRow {
                 relative: relative_path(root, &path),
                 path: path.clone(),
@@ -373,6 +384,27 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) 
     let _ = root;
 }
 
+/// 目录只有一个非忽略子项且该子项也是目录时返回它，用于合并空目录链。
+fn single_child_dir(dir: &Path) -> Option<PathBuf> {
+    let read_dir = std::fs::read_dir(dir).ok()?;
+    let mut found: Option<PathBuf> = None;
+    for entry in read_dir.filter_map(|entry| entry.ok()) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_ignored_name(&name) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            return None;
+        }
+        found = Some(entry.path());
+    }
+    found
+}
+
 fn is_ignored_name(name: &str) -> bool {
     matches!(
         name,
@@ -466,16 +498,27 @@ mod tests {
         let mut workspace = Workspace::open(&dir);
         assert_eq!(workspace.name(), dir.file_name().unwrap().to_string_lossy());
         let rows = workspace.tree_rows();
-        assert!(rows.iter().any(|row| row.name == "src" && row.is_dir));
+        assert!(
+            rows.iter()
+                .any(|row| row.name.starts_with("src") && row.is_dir)
+        );
         assert!(rows.iter().any(|row| row.name == "pom.xml"));
         assert!(!rows.iter().any(|row| row.name == "target"));
 
-        let src = rows.iter().find(|row| row.name == "src").unwrap().clone();
+        // src/main/java 为单子目录链，合并为一行显示
+        let src = rows
+            .iter()
+            .find(|row| row.name == "src/main/java")
+            .expect("compacted src/main/java")
+            .clone();
         assert_eq!(src.depth, 0);
         workspace.toggle_dir(&src.path);
         let rows = workspace.tree_rows();
-        let main = rows.iter().find(|row| row.name == "main").unwrap();
-        assert_eq!(main.depth, 1);
+        let file = rows
+            .iter()
+            .find(|row| row.name == "OrderService.java")
+            .unwrap();
+        assert_eq!(file.depth, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -510,6 +553,24 @@ mod tests {
         assert!(folder.is_dir());
         workspace.delete(&folder).unwrap();
         assert!(!folder.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compacts_single_child_directory_chains() {
+        let dir = temp_project("compact");
+        std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        std::fs::write(dir.join("a/b/c/Note.md"), "# note").unwrap();
+        let workspace = Workspace::open(&dir);
+        let rows = workspace.tree_rows();
+        let row = rows
+            .iter()
+            .find(|row| row.name == "a/b/c")
+            .expect("compacted row");
+        assert!(row.is_dir);
+        assert_eq!(row.relative, "a/b/c");
+        // 合并链只占一行，不再出现 a 或 a/b 单独行
+        assert!(!rows.iter().any(|row| row.name == "a" || row.name == "a/b"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

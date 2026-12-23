@@ -346,12 +346,21 @@ pub struct Settings {
 pub struct AppearanceSettings {
     /// 主题偏好。
     pub theme: ThemePreference,
+    /// 资源管理器树每级缩进（px）。
+    pub explorer_indent: f32,
+    /// 资源管理器树行最小高度（px）。
+    pub explorer_row_height: f32,
+    /// 侧栏宽度（px）。
+    pub sidebar_width: f32,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::Light,
+            explorer_indent: 12.0,
+            explorer_row_height: 24.0,
+            sidebar_width: 248.0,
         }
     }
 }
