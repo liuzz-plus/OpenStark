@@ -14,7 +14,7 @@ use gpui::{
     TextStyle, Window, div, px,
 };
 use gpui_component::ActiveTheme;
-use openstark_terminal::{PtySession, TerminalSession, spawn_shell};
+use openstark_terminal::{PtySession, TerminalSession, spawn_command, spawn_shell};
 
 /// 等宽字体尺寸。
 const FONT_SIZE: f32 = 13.;
@@ -100,6 +100,25 @@ impl TerminalView {
                 Err(err) => view.error = Some(format!("读取 PTY 输出失败: {err}")),
             },
             Err(err) => view.error = Some(format!("启动 shell 失败: {err}")),
+        }
+        view
+    }
+
+    /// 创建终端并在 PTY 中运行指定命令（任务运行器用）。
+    pub fn new_command(program: &str, args: &[&str], cwd: Option<&std::path::Path>) -> Self {
+        let columns = 110usize;
+        let rows = 30usize;
+        let mut view = Self::from_session(TerminalSession::new(columns, rows), columns, rows);
+        let stop = view.stop.clone();
+        match spawn_command(program, args, cwd, columns as u16, rows as u16) {
+            Ok(mut pty) => match pty.start_reader(stop) {
+                Ok(rx) => {
+                    view.shell = Some(format!("{program} {}", args.join(" ")));
+                    view.backend = Some(TerminalBackend::Local { pty, rx });
+                }
+                Err(err) => view.error = Some(format!("读取 PTY 输出失败: {err}")),
+            },
+            Err(err) => view.error = Some(format!("启动命令失败: {err}")),
         }
         view
     }

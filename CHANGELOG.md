@@ -33,3 +33,7 @@
 - 远端转发：文件树与读写（新建/重命名/删除）、搜索、LSP（initialize 握手、补全/悬停/定义/代码操作/诊断）、PTY 终端、Git（状态/分支/日志/Diff/暂存/提交/回退/Stash/合并/cli）
 - 远端面板：连接按分组展示、折叠、新建/编辑连接对话框、状态栏远端标识（`SSH host · 项目` / `WSL distro · 项目`）、快速打开远端文件、远端终端
 - 知识库：`data/knowledge/` 多知识库笔记浏览、新建/重命名/删除、双链 `[[页面]]` 与反向链接、`#标签` 筛选、全文搜索、Markdown 预览与双链点击跳转/一键创建、备份知识库入口与设置页备份记录
+- 编辑增强：左右分屏（Ctrl+Alt+S / 命令面板）、大纲符号面板（Java/TypeScript/Markdown/JSON/YAML/TOML/CSS/HTML/XML）、标签拖拽重排
+- 任务运行器：按 pom.xml / build.gradle / package.json 发现 Maven / Gradle / npm 任务，支持工作区 `tasks.toml` 自定义任务，任务在 PTY 终端中执行
+- Git 增强：分支浮层变基与交互式 rebase 待办编辑（pick/reword/drop/squash/fixup）、提交日志 cherry-pick、逐行 Blame 侧栏（Ctrl+Alt+B）、提交历史搜索
+- 外壳增强：最近项目列表（欢迎页 / 设置页）、会话恢复（工作区与打开文件写入 `data/state/session.toml`）、内置升级检查（GitHub Releases API + 24 小时缓存 + 设置页与命令面板入口）

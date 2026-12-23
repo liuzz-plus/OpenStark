@@ -7,14 +7,18 @@ pub mod actions;
 pub mod editor;
 pub mod knowledge;
 pub mod lsp_bridge;
+pub mod outline;
 pub mod preview;
 pub mod preview_image;
 pub mod remote;
+pub mod session;
 pub mod settings;
 pub mod shell;
 pub mod syntax;
+pub mod tasks;
 pub mod terminal;
 pub mod theme;
+pub mod upgrade;
 pub mod workspace;
 
 pub use shell::AppShell;

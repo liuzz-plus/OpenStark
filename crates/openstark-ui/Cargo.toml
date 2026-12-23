@@ -30,7 +30,7 @@ tree-sitter.workspace = true
 tree-sitter-xml.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -23,11 +23,15 @@ use openstark_search::{CancelFlag, SearchHit, SearchOptions};
 use crate::actions::{
     CloseTab, CommandPalette, FindReferences, FormatDocument, GitCommitWindow, NewFile,
     NewTerminal, NextTab, OpenFolder, OpenSettings, PrevTab, QuickOpen, RenameSymbol, SaveFile,
-    ToggleFocusMode, ToggleSidebar,
+    ToggleBlame, ToggleFocusMode, ToggleSidebar, ToggleSplitEditor,
 };
 use crate::knowledge::{KnowledgeBase, Shelf, list_shelves};
 use crate::lsp_bridge::{self, LspManager};
+use crate::outline::{self, Symbol, SymbolKind};
 use crate::preview::PreviewView;
+use crate::session::SessionState;
+use crate::tasks::{self, Task};
+use crate::upgrade::{self, UpgradeCheck, UpgradeState};
 use openstark_remote::RemoteConnection;
 
 use crate::remote::{ConnectForm, RemotePanelState, RemoteStatus};
@@ -49,15 +53,21 @@ pub enum Panel {
     Knowledge,
     /// 远程资源管理器。
     Remote,
+    /// 大纲。
+    Outline,
+    /// 任务。
+    Tasks,
 }
 
 impl Panel {
-    const ALL: [Panel; 5] = [
+    const ALL: [Panel; 7] = [
         Panel::Files,
         Panel::Search,
         Panel::Git,
         Panel::Knowledge,
         Panel::Remote,
+        Panel::Outline,
+        Panel::Tasks,
     ];
 
     fn title(self) -> &'static str {
@@ -67,6 +77,8 @@ impl Panel {
             Panel::Git => "源代码管理",
             Panel::Knowledge => "知识库",
             Panel::Remote => "远程资源管理器",
+            Panel::Outline => "大纲",
+            Panel::Tasks => "任务",
         }
     }
 
@@ -77,6 +89,8 @@ impl Panel {
             Panel::Git => IconName::GitBranch,
             Panel::Knowledge => IconName::BookOpen,
             Panel::Remote => IconName::Server,
+            Panel::Outline => IconName::ListTree,
+            Panel::Tasks => IconName::Play,
         }
     }
 }
@@ -110,6 +124,21 @@ pub enum TabContent {
     Settings,
     /// Git 提交窗口。
     GitCommit,
+    /// 左右分屏：两个可编辑文件（右栏可切换）。
+    SplitEditor {
+        /// 左栏编辑器。
+        left: Entity<EditorState>,
+        /// 左栏语言。
+        left_language: LanguageKind,
+        /// 左栏文件路径。
+        left_path: Option<PathBuf>,
+        /// 右栏编辑器。
+        right: Entity<EditorState>,
+        /// 右栏语言。
+        right_language: LanguageKind,
+        /// 右栏文件路径。
+        right_path: Option<PathBuf>,
+    },
     /// 欢迎页（未打开文件时的空态）。
     Welcome,
 }
@@ -189,6 +218,12 @@ enum CommandAction {
     OpenSettings,
     OpenKnowledge,
     OpenRemote,
+    OpenOutline,
+    OpenTasks,
+    ToggleSplit,
+    ToggleBlame,
+    CheckUpgrade,
+    OpenRecent,
     About,
 }
 
@@ -227,6 +262,20 @@ pub struct GitCommitState {
     feedback: Option<String>,
     root: Option<PathBuf>,
     loaded: bool,
+    /// 提交历史搜索关键字。
+    log_query: String,
+    /// 提交历史搜索结果（空表示显示最近提交）。
+    log_filtered: Vec<openstark_git::CommitInfo>,
+    /// 是否启用逐行 Blame。
+    blame_enabled: bool,
+    /// Blame 结果（行号 -> 提交摘要）。
+    blame_lines: Vec<openstark_git::BlameLine>,
+    /// Blame 对应的文件路径。
+    blame_file: Option<String>,
+    /// 交互式 rebase 待办（`Some` 时显示待办编辑弹层）。
+    rebase_todos: Option<Vec<openstark_git::RebaseTodo>>,
+    /// 交互式 rebase 的基线引用（如 `main` / `HEAD~3`）。
+    rebase_base: Option<String>,
 }
 
 /// 输入弹层（新建文件/文件夹、重命名、新建分支）。
@@ -244,6 +293,7 @@ enum PromptAction {
     RemoteNewFolder,
     RemoteRename(String),
     RemoteNewBranch,
+    GitLogSearch,
 }
 
 /// 轻量输入弹层的状态。
@@ -384,6 +434,22 @@ pub struct AppShell {
     pending_remote_line: Option<(String, usize)>,
     /// 远端提交完成后在渲染阶段清空提交信息框。
     pending_clear_commit_message: bool,
+    /// 大纲符号列表。
+    outline_symbols: Vec<Symbol>,
+    /// 大纲对应文件（用于点击跳转）。
+    outline_path: Option<PathBuf>,
+    /// 会话与最近项目状态。
+    session: SessionState,
+    /// 可选任务列表。
+    tasks: Vec<Task>,
+    /// 最近一次升级检查结果。
+    upgrade_check: Option<UpgradeCheck>,
+    /// 升级检查进行中。
+    upgrade_checking: bool,
+    /// 任务运行记录反馈。
+    task_feedback: Option<String>,
+    /// 待处理的分屏切换（渲染阶段创建右栏 EditorState）。
+    pending_split: bool,
 }
 
 impl AppShell {
@@ -512,6 +578,14 @@ impl AppShell {
             pending_remote_editor: None,
             pending_remote_line: None,
             pending_clear_commit_message: false,
+            outline_symbols: Vec::new(),
+            outline_path: None,
+            session: SessionState::default(),
+            tasks: Vec::new(),
+            upgrade_check: None,
+            upgrade_checking: false,
+            task_feedback: None,
+            pending_split: false,
             lsp: LspManager::new(),
             toast: None,
             subscriptions: Vec::new(),
@@ -532,18 +606,33 @@ impl AppShell {
         shell.active_tab = 0;
         shell.subscribe_inputs(window, cx);
         shell.start_lsp_poll(cx);
+        cx.on_app_quit(|this, _cx| {
+            this.persist_session();
+            async {}
+        })
+        .detach();
+        if let Some(data_dir) = shell.data_dir.clone() {
+            shell.session = SessionState::load(&data_dir);
+        }
         // 命令行参数：`OpenStark <文件夹或文件>`
+        let mut opened_from_args = false;
         if let Some(arg) = std::env::args().nth(1) {
             let path = PathBuf::from(arg);
             if path.is_dir() {
                 shell.open_folder(path, cx);
+                opened_from_args = true;
             } else if path.is_file() {
                 if let Some(parent) = path.parent() {
                     shell.open_folder(parent.to_path_buf(), cx);
                 }
                 shell.pending_open = Some(path);
+                opened_from_args = true;
             }
         }
+        if !opened_from_args {
+            shell.restore_session(window, cx);
+        }
+        shell.spawn_upgrade_prefetch(cx);
         shell
     }
 
@@ -554,12 +643,17 @@ impl AppShell {
         }
         self.workspace = Workspace::open(&root);
         self.lsp.set_root(Some(root.clone()));
-        self.git.root = Some(root);
+        self.git.root = Some(root.clone());
         self.git.loaded = false;
         self.panel = Panel::Files;
         self.side_open = true;
         self.refresh_git(cx);
         self.start_workspace_watch(cx);
+        self.remember_recent(&root);
+        self.refresh_tasks();
+        self.outline_symbols.clear();
+        self.outline_path = None;
+        self.persist_session();
         cx.notify();
     }
 
@@ -652,6 +746,14 @@ impl AppShell {
                     }
                     if shell.sync_preview_wikilinks(cx) {
                         cx.notify();
+                    }
+                    if shell.panel == Panel::Outline && shell.side_open {
+                        let before = shell.outline_symbols.len();
+                        shell.outline_path = None;
+                        shell.refresh_outline(cx);
+                        if shell.outline_symbols.len() != before {
+                            cx.notify();
+                        }
                     }
                 });
                 if updated.is_err() {
@@ -786,6 +888,16 @@ impl AppShell {
             CommandEntry::new("设置：打开设置", "Ctrl+,", CommandAction::OpenSettings),
             CommandEntry::new("知识库：打开知识库", "", CommandAction::OpenKnowledge),
             CommandEntry::new("远程：连接到 WSL / SSH…", "", CommandAction::OpenRemote),
+            CommandEntry::new("查看：大纲", "", CommandAction::OpenOutline),
+            CommandEntry::new("查看：任务", "", CommandAction::OpenTasks),
+            CommandEntry::new("查看：切换分屏", "Ctrl+Alt+S", CommandAction::ToggleSplit),
+            CommandEntry::new(
+                "Git：切换行 Blame",
+                "Ctrl+Alt+B",
+                CommandAction::ToggleBlame,
+            ),
+            CommandEntry::new("帮助：检查更新", "", CommandAction::CheckUpgrade),
+            CommandEntry::new("文件：最近项目", "", CommandAction::OpenRecent),
             CommandEntry::new("帮助：关于 OpenStark", "", CommandAction::About),
         ]
     }
@@ -862,13 +974,16 @@ impl AppShell {
     }
 
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(TabContent::Editor { state, .. }) =
-            self.tabs.get(self.active_tab).map(|tab| &tab.content)
-        {
-            let state = state.clone();
-            state.update(cx, |state, cx| state.focus(window, cx));
-        } else {
-            self.focus_handle.focus(window, cx);
+        match self.tabs.get(self.active_tab).map(|tab| &tab.content) {
+            Some(TabContent::Editor { state, .. }) => {
+                let state = state.clone();
+                state.update(cx, |state, cx| state.focus(window, cx));
+            }
+            Some(TabContent::SplitEditor { left, .. }) => {
+                let state = left.clone();
+                state.update(cx, |state, cx| state.focus(window, cx));
+            }
+            _ => self.focus_handle.focus(window, cx),
         }
     }
 
@@ -946,6 +1061,31 @@ impl AppShell {
             CommandAction::OpenRemote => {
                 self.panel = Panel::Remote;
                 self.side_open = true;
+            }
+            CommandAction::OpenOutline => {
+                self.panel = Panel::Outline;
+                self.side_open = true;
+                self.refresh_outline(cx);
+            }
+            CommandAction::OpenTasks => {
+                self.panel = Panel::Tasks;
+                self.side_open = true;
+                self.refresh_tasks();
+            }
+            CommandAction::ToggleSplit => self.toggle_split_editor(cx),
+            CommandAction::ToggleBlame => self.toggle_blame(cx),
+            CommandAction::CheckUpgrade => self.check_upgrade_async(cx),
+            CommandAction::OpenRecent => {
+                if let Some(index) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| matches!(tab.content, TabContent::Welcome))
+                {
+                    self.active_tab = index;
+                    self.sync_preview_visibility(cx);
+                } else {
+                    self.show_toast("最近项目显示在欢迎页");
+                }
             }
             CommandAction::About => {
                 self.show_toast("OpenStark 0.1.0 — 个人自用 Windows 代码编辑器");
@@ -1968,6 +2108,9 @@ impl AppShell {
             if let InputEvent::Change = event
                 && let Some(tab) = this.tabs.iter_mut().find(|tab| match &tab.content {
                     TabContent::Editor { state, .. } => state.entity_id() == state_id,
+                    TabContent::SplitEditor { left, right, .. } => {
+                        left.entity_id() == state_id || right.entity_id() == state_id
+                    }
                     _ => false,
                 })
             {
@@ -3122,6 +3265,7 @@ impl AppShell {
         });
         self.active_tab = self.tabs.len() - 1;
         self.sync_preview_visibility(cx);
+        self.persist_session();
         cx.notify();
     }
 
@@ -3190,6 +3334,7 @@ impl AppShell {
             self.active_tab -= 1;
         }
         self.sync_preview_visibility(cx);
+        self.persist_session();
         cx.notify();
     }
 
@@ -3200,10 +3345,11 @@ impl AppShell {
         let Some(path) = tab.path.clone() else {
             return;
         };
-        let TabContent::Editor { state, .. } = &tab.content else {
-            return;
+        let text = match &tab.content {
+            TabContent::Editor { state, .. } => state.read(cx).text().to_string(),
+            TabContent::SplitEditor { left, .. } => left.read(cx).text().to_string(),
+            _ => return,
         };
-        let text = state.read(cx).text().to_string();
         if let Some(target) = tab.remote.clone() {
             let Some(session) = self
                 .remote
@@ -3258,6 +3404,10 @@ impl AppShell {
         }
         self.active_tab = index;
         self.sync_preview_visibility(cx);
+        if self.panel == Panel::Outline {
+            self.outline_path = None;
+            self.refresh_outline(cx);
+        }
         self.focus_editor(window, cx);
         cx.notify();
     }
@@ -3510,6 +3660,12 @@ impl AppShell {
                         .map(|change| change.path.to_string_lossy().replace('\\', "/"));
                 }
                 self.refresh_selected_diff(&root);
+                if self.git.blame_enabled
+                    && let Some(file) = self.git.blame_file.clone()
+                    && let Ok(lines) = openstark_git::blame(&root, &file)
+                {
+                    self.git.blame_lines = lines;
+                }
             }
             Err(_) => {
                 self.git.changes.clear();
@@ -3882,12 +4038,18 @@ impl AppShell {
     /// 当前活动编辑器标签的（状态、语言、路径、光标字节偏移、远端来源）。
     fn active_editor(&self, cx: &Context<Self>) -> Option<ActiveEditor> {
         let tab = self.tabs.get(self.active_tab)?;
-        let TabContent::Editor { state, language } = &tab.content else {
-            return None;
+        let (state, language) = match &tab.content {
+            TabContent::Editor { state, language } => (state, *language),
+            TabContent::SplitEditor {
+                left,
+                left_language,
+                ..
+            } => (left, *left_language),
+            _ => return None,
         };
         let path = tab.path.clone()?;
         let offset = state.read(cx).cursor();
-        Some((state.clone(), *language, path, offset, tab.remote.clone()))
+        Some((state.clone(), language, path, offset, tab.remote.clone()))
     }
 
     /// 活动编辑器的 LSP 端点（本地或远端）与文档 URI。
@@ -4124,6 +4286,8 @@ impl AppShell {
         match panel {
             Panel::Git => self.refresh_git(cx),
             Panel::Knowledge => self.knowledge.reload(),
+            Panel::Outline => self.refresh_outline(cx),
+            Panel::Tasks => self.refresh_tasks(),
             _ => {}
         }
         cx.notify();
@@ -4165,7 +4329,15 @@ impl AppShell {
     fn apply_editor_settings_to_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.clone();
         for tab in &self.tabs {
-            if let TabContent::Editor { state, .. } = &tab.content {
+            let state = match &tab.content {
+                TabContent::Editor { state, .. } => Some(state),
+                TabContent::SplitEditor { left, right, .. } => {
+                    let _ = right;
+                    Some(left)
+                }
+                _ => None,
+            };
+            if let Some(state) = state {
                 state.update(cx, |state, cx| {
                     state.set_tab_size(
                         TabSize {
@@ -4364,7 +4536,12 @@ impl AppShell {
             ("专注模式", CommandAction::ToggleFocusMode),
             ("切换主题", CommandAction::ToggleTheme),
             ("新建终端", CommandAction::NewTerminal),
+            ("任务", CommandAction::OpenTasks),
+            ("大纲", CommandAction::OpenOutline),
+            ("切换分屏", CommandAction::ToggleSplit),
+            ("切换行 Blame", CommandAction::ToggleBlame),
             ("Git 提交窗口", CommandAction::GitCommit),
+            ("检查更新", CommandAction::CheckUpgrade),
             ("设置", CommandAction::OpenSettings),
             ("关于 OpenStark", CommandAction::About),
         ];
@@ -4437,6 +4614,8 @@ impl AppShell {
             Panel::Git => self.render_git_panel(p, cx).into_any_element(),
             Panel::Knowledge => self.render_knowledge_panel(p, cx).into_any_element(),
             Panel::Remote => self.render_remote_panel(p, cx).into_any_element(),
+            Panel::Outline => self.render_outline_panel(p, cx).into_any_element(),
+            Panel::Tasks => self.render_tasks_panel(p, cx).into_any_element(),
         };
 
         div()
@@ -5053,6 +5232,18 @@ impl AppShell {
                                     this.git_merge_branch_action(merge_name.clone(), cx);
                                 }),
                             ))
+                            .child(tool_button(
+                                SharedString::from(format!("git-rebase-{index}")),
+                                IconName::GitBranch,
+                                p,
+                                cx.listener({
+                                    let base = branch.name.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_rebase_dialog(&base, cx);
+                                    }
+                                }),
+                            ))
                         }),
                 );
             }
@@ -5291,6 +5482,22 @@ impl AppShell {
         panel.into_any_element()
     }
 
+    /// 拖拽重排标签（把 `from` 位置的标签移动到 `to` 位置，保持活动标签不变）。
+    fn reorder_tabs(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let active_id = self.tabs.get(self.active_tab).map(|tab| tab.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(active_id) = active_id
+            && let Some(index) = self.tabs.iter().position(|tab| tab.id == active_id)
+        {
+            self.active_tab = index;
+        }
+        cx.notify();
+    }
+
     fn render_tabbar(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut strip = h_flex()
             .items_center()
@@ -5322,6 +5529,15 @@ impl AppShell {
                     .hover(move |style| style.text_color(p.fg))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.switch_tab(index, window, cx);
+                    }))
+                    .on_drag(TabDrag { from: index }, |drag, _, _, cx| {
+                        cx.new(|_| TabDragPreview {
+                            label: format!("标签 {}", drag.from + 1),
+                        })
+                    })
+                    .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
+                        this.reorder_tabs(drag.from, index, cx);
+                        cx.notify();
                     }))
                     .child(
                         div()
@@ -5744,6 +5960,65 @@ impl AppShell {
             );
         page = page.child(knowledge_card);
 
+        // 升级检查卡片
+        let mut upgrade_card = section_card("更新", p);
+        let upgrade_text = match &self.upgrade_check {
+            Some(check) if check.available => format!(
+                "发现新版本 {}（当前 {}）{}",
+                check.latest,
+                crate::upgrade::current_version(),
+                if check.url.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", check.url)
+                }
+            ),
+            Some(_) => format!("已是最新版本（{}）", crate::upgrade::current_version()),
+            None if self.upgrade_checking => "正在检查更新…".to_owned(),
+            None => format!("当前版本 {}", crate::upgrade::current_version()),
+        };
+        upgrade_card = upgrade_card
+            .child(setting_row("版本", upgrade_text, p))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .pt(px(8.))
+                    .child(settings_action_button(
+                        "check-upgrade",
+                        "检查更新",
+                        p,
+                        cx.listener(|this, _, _, cx| this.check_upgrade_async(cx)),
+                    )),
+            );
+        page = page.child(upgrade_card);
+
+        // 最近项目卡片
+        let mut recent_card = section_card("最近项目", p);
+        if settings_recent_is_empty(&self.session) {
+            recent_card = recent_card.child(div().text_color(p.fg_muted).child("暂无最近项目"));
+        } else {
+            for (index, project) in self.session.recent_projects.clone().into_iter().enumerate() {
+                let target = PathBuf::from(&project);
+                recent_card = recent_card.child(
+                    div()
+                        .id(("settings-recent-project", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .py(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_folder(target.clone(), cx);
+                        }))
+                        .child(Icon::new(IconName::Folder).with_size(px(13.)))
+                        .child(project.clone()),
+                );
+            }
+        }
+        page = page.child(recent_card);
+
         // 快捷键卡片：点击后输入新的按键串
         let mut shortcut_card = section_card("快捷键（点击修改，格式如 ctrl-shift-p）", p);
         for action in crate::settings::ShortcutAction::ALL {
@@ -5828,7 +6103,73 @@ impl AppShell {
         page = page.child(toolbar);
 
         if self.git.selected_tab == 1 {
-            // 日志视图
+            // 日志视图（含提交历史搜索与 cherry-pick）
+            let commits =
+                if !self.git.log_query.trim().is_empty() && !self.git.log_filtered.is_empty() {
+                    self.git.log_filtered.clone()
+                } else {
+                    self.git.log.clone()
+                };
+            let query_label = if self.git.log_query.trim().is_empty() {
+                "搜索提交历史…".to_owned()
+            } else {
+                self.git.log_query.clone()
+            };
+            let toolbar = h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .id("git-log-search-open")
+                        .flex_1()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .text_size(px(12.))
+                        .text_color(if self.git.log_query.trim().is_empty() {
+                            p.fg_muted
+                        } else {
+                            p.fg
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let current = this.git.log_query.clone();
+                            this.prompt_state = Some(InputPrompt {
+                                title: "搜索提交历史",
+                                action: PromptAction::GitLogSearch,
+                            });
+                            let placeholder: SharedString = "说明关键词 / 作者 / 哈希前缀".into();
+                            this.prompt_input.update(cx, |state, cx| {
+                                state.set_placeholder(placeholder, window, cx);
+                                state.set_value(current, window, cx);
+                                state.focus(window, cx);
+                            });
+                            cx.notify();
+                        }))
+                        .child(query_label),
+                )
+                .when(!self.git.log_query.trim().is_empty(), |this| {
+                    this.child(
+                        div()
+                            .id("git-log-search-clear")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .bg(p.surface2)
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git.log_query.clear();
+                                this.git.log_filtered.clear();
+                                if !this.is_remote_session() {
+                                    this.refresh_git(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child("清除"),
+                    )
+                });
             let mut log_list = div()
                 .id("git-log")
                 .flex()
@@ -5837,18 +6178,31 @@ impl AppShell {
                 .min_h(px(0.))
                 .overflow_y_scroll()
                 .gap(px(2.));
-            for commit in &self.git.log {
+            if commits.is_empty() {
+                log_list = log_list.child(
+                    div()
+                        .p(px(8.))
+                        .text_color(p.fg_muted)
+                        .text_size(px(12.))
+                        .child("没有匹配的提交"),
+                );
+            }
+            let remote = self.is_remote_session();
+            for (index, commit) in commits.into_iter().enumerate() {
                 let graph = if commit.parents.len() > 1 {
                     "◆"
                 } else {
                     "●"
                 };
+                let id = commit.id.clone();
                 log_list = log_list.child(
                     h_flex()
+                        .id(("git-log-row", index))
                         .gap(px(10.))
                         .px(px(6.))
                         .py(px(4.))
                         .rounded(px(6.))
+                        .items_center()
                         .hover(move |style| style.bg(p.surface2))
                         .child(div().text_color(p.accent_text).child(graph))
                         .child(
@@ -5869,10 +6223,21 @@ impl AppShell {
                                 .text_color(p.fg_muted)
                                 .text_size(px(11.))
                                 .child(commit.author.clone()),
-                        ),
+                        )
+                        .when(!remote, |this| {
+                            this.child(tool_button(
+                                SharedString::from(format!("git-cherry-{index}")),
+                                IconName::GitMerge,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.cherry_pick_commit(id.clone(), cx);
+                                }),
+                            ))
+                        }),
                 );
             }
-            return page.child(log_list);
+            return page.child(toolbar).child(log_list);
         }
 
         // 提交视图：左变更列表 / 右 Diff
@@ -6284,8 +6649,108 @@ impl AppShell {
         )
     }
 
+    /// 逐行 Blame 侧栏（仅当启用且当前文件匹配时显示）。
+    fn render_blame_column(
+        &mut self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.git.blame_enabled {
+            return None;
+        }
+        let tab = self.tabs.get(self.active_tab)?;
+        let path = tab.path.as_ref()?;
+        let root = self.workspace.root()?;
+        let relative = crate::workspace::relative_path(root, path);
+        if self.git.blame_file.as_deref() != Some(relative.as_str()) {
+            return None;
+        }
+        let lines = self.git.blame_lines.clone();
+        let mut column = div()
+            .id("blame-column")
+            .w(px(230.))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .h_full()
+            .min_h(px(0.))
+            .border_l_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .text_size(px(11.))
+            .child(
+                h_flex()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .text_color(p.fg_muted)
+                    .child("Blame")
+                    .child(
+                        div()
+                            .id("blame-close")
+                            .px(px(6.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_blame(cx);
+                            }))
+                            .child("关闭"),
+                    ),
+            );
+        let mut list = div()
+            .id("blame-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll();
+        for line in lines {
+            let line_no = line.line;
+            list = list.child(
+                div()
+                    .id(("blame-line", line_no))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(1.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface2))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.goto_outline_line(line_no.saturating_sub(1), window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(32.))
+                            .text_color(p.fg_muted)
+                            .child(line_no.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .text_color(p.warn)
+                            .child(line.commit.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(p.fg2)
+                            .child(line.author.clone()),
+                    ),
+            );
+        }
+        column = column.child(list);
+        Some(column.into_any_element())
+    }
+
     fn render_welcome(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let mut page = div()
             .size_full()
             .flex()
             .flex_col()
@@ -6349,7 +6814,65 @@ impl AppShell {
                             }))
                             .child("快速打开"),
                     ),
-            )
+            );
+        let recent: Vec<String> = self
+            .session
+            .recent_projects
+            .iter()
+            .filter(|path| Path::new(path).is_dir())
+            .take(8)
+            .cloned()
+            .collect();
+        if !recent.is_empty() {
+            let mut list = div()
+                .id("welcome-recent")
+                .mt(px(10.))
+                .w(px(420.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .px(px(4.))
+                        .text_size(px(11.))
+                        .text_color(p.fg_muted)
+                        .child("最近项目"),
+                );
+            for (index, path) in recent.into_iter().enumerate() {
+                let target = PathBuf::from(&path);
+                let name = target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                list = list.child(
+                    div()
+                        .id(("welcome-recent-item", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(p.surface)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_folder(target.clone(), cx);
+                        }))
+                        .child(Icon::new(IconName::Folder).with_size(px(14.)))
+                        .child(div().flex_1().child(name))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.fg_muted)
+                                .child(path.clone()),
+                        ),
+                );
+            }
+            page = page.child(list);
+        }
+        page
     }
 
     fn render_overlay(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6824,6 +7347,10 @@ impl AppShell {
                     .detach();
                 }
             }
+            PromptAction::GitLogSearch => {
+                self.git.log_query = value.clone();
+                self.search_git_log(cx);
+            }
             PromptAction::RemoteNewBranch => {
                 self.call_remote_git(
                     "git_create_branch",
@@ -6968,8 +7495,849 @@ impl AppShell {
     }
 }
 
+impl AppShell {
+    // ---- 会话恢复 / 最近项目 / 升级检查 ----
+
+    /// 保存当前会话（工作区、打开文件、激活文件、最近项目）到 `data/state/session.toml`。
+    pub fn persist_session(&mut self) {
+        let Some(data_dir) = &self.data_dir else {
+            return;
+        };
+        let mut state = self.session.clone();
+        let files: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                if matches!(tab.content, TabContent::Editor { .. }) && tab.remote.is_none() {
+                    tab.path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let active = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|tab| tab.remote.is_none())
+            .and_then(|tab| tab.path.as_ref())
+            .map(|path| path.to_string_lossy().into_owned());
+        state.update_from_tabs(self.workspace.root(), &files, active.as_deref());
+        let _ = state.save(data_dir);
+    }
+
+    /// 启动时恢复上次会话：工作区、打开的文件（已不存在的跳过）。
+    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self
+            .session
+            .last_workspace
+            .clone()
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+        else {
+            return;
+        };
+        let open_files = self.session.open_files.clone();
+        let active_file = self.session.active_file.clone();
+        self.open_folder(workspace, cx);
+        for file in open_files {
+            let path = PathBuf::from(&file);
+            if path.is_file() {
+                self.open_file(path, window, cx);
+            }
+        }
+        if let Some(active) = active_file {
+            let path = PathBuf::from(&active);
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.path.as_deref() == Some(path.as_path()))
+            {
+                self.active_tab = index;
+                self.sync_preview_visibility(cx);
+                self.focus_editor(window, cx);
+            }
+        }
+    }
+
+    /// 记录最近项目（打开文件夹时调用）。
+    fn remember_recent(&mut self, root: &Path) {
+        self.session.touch_recent(root);
+        if let Some(data_dir) = &self.data_dir {
+            let _ = self.session.save(data_dir);
+        }
+    }
+
+    /// 启动时在后台静默检查升级（每 24 小时至多一次），不阻塞 UI。
+    fn spawn_upgrade_prefetch(&mut self, cx: &mut Context<Self>) {
+        let Some(data_dir) = self.data_dir.clone() else {
+            return;
+        };
+        let cached = UpgradeState::load(&data_dir);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        if cached.is_fresh(now, 24 * 3600) {
+            if !cached.latest_version.is_empty() {
+                self.upgrade_check = Some(upgrade::evaluate(
+                    upgrade::current_version(),
+                    &cached.latest_version,
+                    &cached.url,
+                    &cached.notes,
+                ));
+            }
+            return;
+        }
+        let api_url = upgrade_api_url();
+        let data_dir_bg = data_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            let fetcher = |url: &str| {
+                upgrade::fetch_latest_release(url).map(|(tag, url, notes)| {
+                    serde_json::json!({
+                        "tag_name": tag,
+                        "html_url": url,
+                        "body": notes,
+                    })
+                    .to_string()
+                })
+            };
+            upgrade::check_with(&data_dir_bg, &api_url, &fetcher)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                if let Ok(check) = result {
+                    shell.upgrade_check = Some(check);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 手动检查更新（在后台执行，完成后提示）。
+    fn check_upgrade_async(&mut self, cx: &mut Context<Self>) {
+        if self.upgrade_checking {
+            return;
+        }
+        let Some(data_dir) = self.data_dir.clone() else {
+            return;
+        };
+        self.upgrade_checking = true;
+        let api_url = upgrade_api_url();
+        let data_dir_bg = data_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            let fetcher = |url: &str| {
+                upgrade::fetch_latest_release(url).map(|(tag, url, notes)| {
+                    serde_json::json!({
+                        "tag_name": tag,
+                        "html_url": url,
+                        "body": notes,
+                    })
+                    .to_string()
+                })
+            };
+            upgrade::check_with(&data_dir_bg, &api_url, &fetcher)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.upgrade_checking = false;
+                match result {
+                    Ok(check) => {
+                        if check.available {
+                            shell.show_toast(format!(
+                                "发现新版本 {}（当前 {}）",
+                                check.latest,
+                                upgrade::current_version()
+                            ));
+                        } else {
+                            shell.show_toast("已是最新版本");
+                        }
+                        shell.upgrade_check = Some(check);
+                    }
+                    Err(err) => shell.show_toast(format!("检查更新失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---- 大纲 ----
+
+    /// 重新提取当前活动编辑器的大纲符号。
+    fn refresh_outline(&mut self, cx: &Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            self.outline_symbols.clear();
+            return;
+        };
+        let TabContent::Editor { state, language } = &tab.content else {
+            self.outline_symbols.clear();
+            return;
+        };
+        let text = state.read(cx).text().to_string();
+        self.outline_symbols = outline::extract(*language, &text);
+        self.outline_path = tab.path.clone();
+    }
+
+    fn render_outline_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.outline_path.is_none() {
+            self.refresh_outline(cx);
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(4.))
+            .text_size(px(12.));
+        let symbols = self.outline_symbols.clone();
+        if symbols.is_empty() {
+            body = body.child(
+                div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_color(p.fg_muted)
+                    .text_size(px(11.))
+                    .child("当前文件没有可提取的符号"),
+            );
+            return body;
+        }
+        let mut list = div()
+            .id("outline-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap(px(1.));
+        for (index, symbol) in symbols.into_iter().enumerate() {
+            let line = symbol.line;
+            let color = match symbol.kind {
+                SymbolKind::Class => p.accent_text,
+                SymbolKind::Method => p.success,
+                SymbolKind::Heading => p.fg,
+                SymbolKind::Field | SymbolKind::Key => p.fg2,
+            };
+            list = list.child(
+                div()
+                    .id(("outline-item", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(6. + symbol.depth as f32 * 12.))
+                    .pr(px(6.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface2))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.goto_outline_line(line, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .text_color(color)
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(symbol.kind.marker()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(p.fg2)
+                            .child(symbol.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(p.fg_muted)
+                            .child(format!("{}", symbol.line + 1)),
+                    ),
+            );
+        }
+        body.child(list)
+    }
+
+    fn goto_outline_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(TabContent::Editor { state, .. }) =
+            self.tabs.get(self.active_tab).map(|tab| &tab.content)
+        {
+            let state = state.clone();
+            state.update(cx, |state, cx| {
+                state.set_cursor_position(
+                    gpui_component::input::Position::new(line as u32, 0),
+                    window,
+                    cx,
+                );
+                state.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    // ---- 任务运行器 ----
+
+    /// 根据当前工作区重新发现任务。
+    fn refresh_tasks(&mut self) {
+        if let Some(root) = self.workspace.root().map(Path::to_path_buf) {
+            self.tasks = tasks::discover(&root);
+        } else {
+            self.tasks.clear();
+        }
+    }
+
+    fn render_tasks_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tasks.is_empty() && self.workspace.root().is_some() {
+            self.refresh_tasks();
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(12.))
+            .gap(px(6.))
+            .text_size(px(12.));
+        if self.workspace.root().is_none() {
+            return body.child(
+                div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_color(p.fg_muted)
+                    .text_size(px(11.))
+                    .child("请先打开文件夹"),
+            );
+        }
+        let tasks = self.tasks.clone();
+        if tasks.is_empty() {
+            body = body.child(
+                div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_color(p.fg_muted)
+                    .text_size(px(11.))
+                    .child("未发现 Maven / Gradle / npm 任务；可在工作区根目录添加 tasks.toml 自定义任务"),
+            );
+        }
+        let mut list = div()
+            .id("task-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap(px(2.));
+        for (index, task) in tasks.into_iter().enumerate() {
+            let task_bg = task.clone();
+            list = list.child(
+                div()
+                    .id(("task-item", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .bg(p.surface)
+                    .hover(move |style| style.bg(p.surface2))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_task(task_bg.clone(), cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Play)
+                            .with_size(px(12.))
+                            .text_color(p.accent_text),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(task.label.clone()),
+                    )
+                    .when(task.custom, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.fg_muted)
+                                .child("自定义"),
+                        )
+                    }),
+            );
+        }
+        body = body.child(list);
+        if let Some(feedback) = &self.task_feedback {
+            body = body.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.fg_muted)
+                    .child(feedback.clone()),
+            );
+        }
+        body
+    }
+
+    /// 在 PTY 终端中运行指定任务，并打开/切换到终端标签。
+    fn run_task(&mut self, task: Task, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
+            return;
+        };
+        let cwd = tasks::task_cwd(&task, &root);
+        let (program, args) = tasks::shell_command(&task);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let view = cx.new(|cx| {
+            let view = TerminalView::new_command(&program, &arg_refs, Some(&cwd));
+            view.spawn_refresh(cx);
+            view
+        });
+        let title = format!("任务 · {}", task.label);
+        self.task_feedback = Some(format!("已运行 {}", task.label));
+        self.push_terminal_view(view, &title, cx);
+        cx.notify();
+    }
+
+    // ---- 分屏 ----
+
+    /// 切换当前活动编辑器标签为左右分屏（再次执行合并回单栏）。
+    fn toggle_split_editor(&mut self, cx: &mut Context<Self>) {
+        self.pending_split = true;
+        cx.notify();
+    }
+
+    /// 在渲染阶段应用分屏切换（需要 Window 创建右栏 EditorState）。
+    fn apply_pending_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_split = false;
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let action = match &tab.content {
+            TabContent::Editor { state, language } => {
+                Some((state.clone(), *language, tab.path.clone()))
+            }
+            TabContent::SplitEditor {
+                left,
+                left_language,
+                left_path,
+                ..
+            } => Some((left.clone(), *left_language, left_path.clone())),
+            _ => None,
+        };
+        let Some((left, language, path)) = action else {
+            self.show_toast("当前标签不支持分屏");
+            return;
+        };
+        let is_split = matches!(
+            self.tabs.get(self.active_tab).map(|tab| &tab.content),
+            Some(TabContent::SplitEditor { .. })
+        );
+        if is_split {
+            let tab = &mut self.tabs[self.active_tab];
+            tab.content = TabContent::Editor {
+                state: left,
+                language,
+            };
+            cx.notify();
+            return;
+        }
+        // 右栏新建独立 EditorState（复制当前文本）
+        let text = left.read(cx).text().to_string();
+        let editor_settings = self.settings.editor.clone();
+        let right = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language.highlighter_name())
+                .tab_size(TabSize {
+                    tab_size: editor_settings.tab_size.max(1),
+                    hard_tabs: false,
+                })
+                .soft_wrap(editor_settings.word_wrap)
+                .folding(true)
+                .line_number(true)
+                .auto_close(editor_settings.auto_close_brackets)
+                .smart_indent(editor_settings.smart_indent)
+                .default_value(text)
+        });
+        let tab = &mut self.tabs[self.active_tab];
+        tab.content = TabContent::SplitEditor {
+            left,
+            left_language: language,
+            left_path: path.clone(),
+            right,
+            right_language: language,
+            right_path: None,
+        };
+        cx.notify();
+    }
+
+    // ---- Blame ----
+
+    /// 切换当前编辑器标签的逐行 Blame 显示。
+    fn toggle_blame(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let tab_path = tab.path.clone();
+        let remote = tab.remote.clone();
+        let Some(path) = tab_path else {
+            return;
+        };
+        if self.git.blame_enabled {
+            self.git.blame_enabled = false;
+            self.git.blame_lines.clear();
+            self.git.blame_file = None;
+            cx.notify();
+            return;
+        }
+        if remote.is_some() || self.remote.session.is_some() {
+            self.show_toast("逐行 Blame 仅支持本地仓库");
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
+            return;
+        };
+        let relative = crate::workspace::relative_path(&root, &path);
+        match openstark_git::blame(&root, &relative) {
+            Ok(lines) => {
+                self.git.blame_enabled = true;
+                self.git.blame_lines = lines;
+                self.git.blame_file = Some(relative);
+            }
+            Err(err) => self.show_toast(format!("Blame 失败：{err}")),
+        }
+        cx.notify();
+    }
+
+    // ---- 历史搜索 / rebase / cherry-pick ----
+
+    fn search_git_log(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        let query = self.git.log_query.trim().to_owned();
+        if query.is_empty() {
+            self.git.log_filtered.clear();
+            if !self.is_remote_session() {
+                self.refresh_git(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if self.is_remote_session() {
+            let matches: Vec<openstark_git::CommitInfo> = self
+                .git
+                .log
+                .iter()
+                .filter(|commit| {
+                    commit
+                        .summary
+                        .to_lowercase()
+                        .contains(&query.to_lowercase())
+                        || commit.author.to_lowercase().contains(&query.to_lowercase())
+                        || commit.id.starts_with(&query)
+                })
+                .cloned()
+                .collect();
+            self.git.log_filtered = matches;
+            cx.notify();
+            return;
+        }
+        match openstark_git::search_log(&root, &query, 100) {
+            Ok(commits) => self.git.log_filtered = commits,
+            Err(err) => self.show_toast(format!("搜索提交历史失败：{err}")),
+        }
+        cx.notify();
+    }
+
+    fn open_rebase_dialog(&mut self, upstream: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        if self.is_remote_session() {
+            self.show_toast("交互式 rebase 仅支持本地仓库");
+            cx.notify();
+            return;
+        }
+        match openstark_git::rebase_todo(&root, upstream) {
+            Ok(todos) if todos.is_empty() => {
+                self.show_toast(format!("{upstream} 之后没有可变基的提交"));
+            }
+            Ok(todos) => {
+                self.git.rebase_base = Some(upstream.to_owned());
+                self.git.rebase_todos = Some(todos);
+                self.git.branch_popover = false;
+            }
+            Err(err) => self.show_toast(format!("读取变基列表失败：{err}")),
+        }
+        cx.notify();
+    }
+
+    fn cycle_rebase_action(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(todos) = self.git.rebase_todos.as_mut() else {
+            return;
+        };
+        let Some(todo) = todos.get_mut(index) else {
+            return;
+        };
+        todo.action = match todo.action.as_str() {
+            "pick" => "reword".into(),
+            "reword" => "drop".into(),
+            "drop" => "squash".into(),
+            "squash" => "fixup".into(),
+            _ => "pick".into(),
+        };
+        cx.notify();
+    }
+
+    fn apply_rebase(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        let Some(upstream) = self.git.rebase_base.clone() else {
+            self.git.rebase_todos = None;
+            return;
+        };
+        let Some(todos) = self.git.rebase_todos.take() else {
+            return;
+        };
+        self.git.rebase_base = None;
+        match openstark_git::interactive_rebase(&root, &upstream, &todos) {
+            Ok(conflicts) if conflicts.is_empty() => {
+                self.git.feedback = Some("变基完成".into());
+            }
+            Ok(conflicts) => {
+                self.git.feedback = Some(format!(
+                    "变基有 {} 个冲突（{}）；解决后可使用 git rebase --continue 或中止",
+                    conflicts.len(),
+                    conflicts
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Err(err) => self.git.feedback = Some(format!("变基失败：{err}")),
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    fn rebase_abort_action(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        match openstark_git::rebase_abort(&root) {
+            Ok(()) => self.git.feedback = Some("变基已中止".into()),
+            Err(err) => self.git.feedback = Some(format!("中止变基失败：{err}")),
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    fn cherry_pick_commit(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        if self.is_remote_session() {
+            self.show_toast("cherry-pick 仅支持本地仓库");
+            cx.notify();
+            return;
+        }
+        match openstark_git::cherry_pick(&root, &id) {
+            Ok(conflicts) if conflicts.is_empty() => {
+                self.git.feedback = Some(format!("已 cherry-pick {id}"));
+            }
+            Ok(conflicts) => {
+                self.git.feedback = Some(format!(
+                    "cherry-pick {id} 有 {} 个冲突：{}",
+                    conflicts.len(),
+                    conflicts
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Err(err) => self.git.feedback = Some(format!("cherry-pick 失败：{err}")),
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    fn is_remote_session(&self) -> bool {
+        self.remote.session.is_some()
+    }
+
+    fn render_rebase_dialog(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let todos = self.git.rebase_todos.clone().unwrap_or_default();
+        let mut dialog = div()
+            .id("rebase-dialog")
+            .w(px(560.))
+            .max_h(px(480.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(18.))
+            .rounded(px(16.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .text_size(px(13.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("交互式变基（点击动作循环 pick / reword / drop / squash / fixup）"),
+            );
+        let mut list = div()
+            .id("rebase-todos")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .max_h(px(300.))
+            .overflow_y_scroll();
+        for (index, todo) in todos.iter().enumerate() {
+            let is_drop = todo.action == "drop";
+            list = list.child(
+                div()
+                    .id(("rebase-todo", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(p.surface2)
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cycle_rebase_action(index, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .text_color(if is_drop { p.danger } else { p.accent_text })
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(todo.action.clone()),
+                    )
+                    .child(div().w(px(60.)).text_color(p.warn).child(todo.id.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .child(todo.summary.clone()),
+                    ),
+            );
+        }
+        dialog = dialog.child(list).child(
+            h_flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("rebase-cancel")
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git.rebase_todos = None;
+                            this.git.rebase_base = None;
+                            cx.notify();
+                        }))
+                        .child("取消"),
+                )
+                .child(
+                    div()
+                        .id("rebase-abort")
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.rebase_abort_action(cx);
+                        }))
+                        .child("中止进行中的变基"),
+                )
+                .child(
+                    div()
+                        .id("rebase-apply")
+                        .px(px(14.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.accent)
+                        .text_color(gpui::white())
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.apply_rebase(cx);
+                        }))
+                        .child("开始变基"),
+                ),
+        );
+        div()
+            .id("rebase-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(70.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.git.rebase_todos = None;
+                    this.git.rebase_base = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(dialog),
+            )
+    }
+}
+
+/// 最近项目列表是否为空。
+fn settings_recent_is_empty(session: &SessionState) -> bool {
+    session.recent_projects.is_empty()
+}
+
+/// 升级检查 API 地址（可通过环境变量覆盖）。
+fn upgrade_api_url() -> String {
+    std::env::var("OPENSTARK_UPGRADE_API").unwrap_or_else(|_| {
+        "https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest".to_owned()
+    })
+}
+
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_split {
+            self.apply_pending_split(window, cx);
+        }
         // 处理快速打开选中的文件（渲染阶段才能拿到 window）
         if let Some(path) = self.pending_open.take() {
             self.overlay = OverlayMode::None;
@@ -7032,6 +8400,7 @@ impl Render for AppShell {
                     TabContent::Editor { language, .. } => {
                         TabVisual::Editor(language.display_name())
                     }
+                    TabContent::SplitEditor { .. } => TabVisual::Split,
                     TabContent::Preview { kind, zoom, .. } => TabVisual::Preview(*kind, *zoom),
                     TabContent::Terminal { .. } => TabVisual::Terminal,
                     TabContent::Settings => TabVisual::Settings,
@@ -7082,19 +8451,143 @@ impl Render for AppShell {
                     _ => None,
                 });
                 match state {
-                    Some(state) => div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .child(breadcrumb)
-                        .child(
-                            div()
+                    Some(state) => {
+                        let mut page = div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(breadcrumb);
+                        let blame = self.render_blame_column(p, cx);
+                        page = page.child(
+                            h_flex()
                                 .flex_1()
                                 .min_h(px(0.))
-                                .child(div().size_full().child(Editor::new(&state).size_full())),
-                        )
-                        .into_any_element(),
+                                .items_stretch()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .min_h(px(0.))
+                                        .child(Editor::new(&state).size_full()),
+                                )
+                                .when_some(blame, |this, blame| this.child(blame)),
+                        );
+                        page.into_any_element()
+                    }
+                    None => div().into_any_element(),
+                }
+            }
+            TabVisual::Split => {
+                let split = self.tabs.get(active).and_then(|tab| match &tab.content {
+                    TabContent::SplitEditor {
+                        left,
+                        right,
+                        left_path,
+                        right_language,
+                        ..
+                    } => Some((
+                        left.clone(),
+                        right.clone(),
+                        left_path.clone(),
+                        *right_language,
+                    )),
+                    _ => None,
+                });
+                match split {
+                    Some((left, right, left_path, right_language)) => {
+                        let left_title = left_path
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "左栏".into());
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(breadcrumb)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .items_stretch()
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .min_h(px(0.))
+                                            .child(
+                                                h_flex()
+                                                    .h(px(28.))
+                                                    .px(px(12.))
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .border_b_1()
+                                                    .border_color(p.border)
+                                                    .text_size(px(11.))
+                                                    .text_color(p.fg_muted)
+                                                    .child(left_title)
+                                                    .child(div().flex_1())
+                                                    .child(
+                                                        div()
+                                                            .id("split-close")
+                                                            .px(px(6.))
+                                                            .py(px(2.))
+                                                            .rounded(px(6.))
+                                                            .bg(p.surface2)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.pending_split = true;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("退出分屏"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h(px(0.))
+                                                    .child(Editor::new(&left).size_full()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .min_h(px(0.))
+                                            .child(
+                                                h_flex()
+                                                    .h(px(28.))
+                                                    .px(px(12.))
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .border_b_1()
+                                                    .border_color(p.border)
+                                                    .text_size(px(11.))
+                                                    .text_color(p.fg_muted)
+                                                    .child(format!(
+                                                        "右栏 · {}",
+                                                        right_language.display_name()
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h(px(0.))
+                                                    .child(Editor::new(&right).size_full()),
+                                            ),
+                                    ),
+                            )
+                            .into_any_element()
+                    }
                     None => div().into_any_element(),
                 }
             }
@@ -7338,6 +8831,7 @@ impl Render for AppShell {
 
         let language = match tab_visual {
             TabVisual::Editor(name) => name,
+            TabVisual::Split => "分屏",
             TabVisual::Preview(PreviewKind::Markdown, _) => "Markdown 预览",
             TabVisual::Preview(PreviewKind::Html, _) => "HTML 预览",
             TabVisual::Preview(PreviewKind::Image, _) => "图片预览",
@@ -7475,6 +8969,12 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| {
                 this.lsp_start_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplitEditor, _, cx| {
+                this.toggle_split_editor(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| {
+                this.toggle_blame(cx);
             }));
 
         if !self.focus_mode {
@@ -7590,6 +9090,11 @@ impl Render for AppShell {
             root = root.child(dialog);
         }
 
+        if self.git.rebase_todos.is_some() {
+            let dialog = self.render_rebase_dialog(p, cx);
+            root = root.child(dialog);
+        }
+
         if self.prompt_state.is_some() {
             let title = self
                 .prompt_state
@@ -7696,8 +9201,38 @@ impl Render for AppShell {
 }
 
 #[derive(Clone, Copy)]
+/// 标签拖拽载荷。
+struct TabDrag {
+    /// 起始下标。
+    from: usize,
+}
+
+/// 标签拖拽时的跟随预览。
+struct TabDragPreview {
+    /// 显示文本。
+    label: String,
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::ActiveTheme as _;
+        div()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(px(12.))
+            .text_color(cx.theme().foreground)
+            .opacity(0.85)
+            .child(self.label.clone())
+    }
+}
+
 enum TabVisual {
     Editor(&'static str),
+    Split,
     Preview(PreviewKind, f32),
     Terminal,
     Settings,
