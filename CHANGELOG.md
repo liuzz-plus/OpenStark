@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [1.2.1] - 2026-12-23
+
+### Fixed
+
+- 安装布局数据目录统一：`<安装>/bin/OpenStark.exe` 的数据写入 `<安装>/data/`，不再在 `bin/data/` 下创建目录
+- `build.rs` 在 git HEAD 或引用变化后重新计算构建哈希
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
