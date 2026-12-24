@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define ProductVersion = "1.5.0" ?>
+  <?define ProductVersion = "0.0.1" ?>
   <?define UpgradeCode = "70D2BB3F-F591-4FC3-9123-153B9A6F9FA2" ?>
 
   <Package
@@ -17,9 +17,8 @@
 
     <SummaryInformation Description="OpenStark 代码编辑器" />
 
-    <MajorUpgrade
-      AllowSameVersionUpgrades="yes"
-      DowngradeErrorMessage="已安装更高版本的 OpenStark，请先在“应用和功能”中卸载。" />
+    <!-- AllowDowngrades：应用版本号从 0.0.1 重新起算，允许用低版本号覆盖安装旧的高版本号包 -->
+    <MajorUpgrade AllowDowngrades="yes" />
 
     <MediaTemplate EmbedCab="yes" />
 

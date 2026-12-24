@@ -160,37 +160,36 @@ impl Workspace {
                     )
             })
         });
-        for (mut path, is_dir) in entries {
-            let mut name = path
+        for (path, is_dir) in entries {
+            let base_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let mut expanded = is_dir && self.expanded.contains(&path);
-            // 目录链合并只在展开后逐层生效：收起时只显示当前目录名，展开一层才合并下一层。
-            if expanded {
-                while let Some(child) = single_child_dir(&path) {
+            // 空目录链：先算出整条链的最深目录，收起与展开以最深路径为键。
+            let mut merged_path = path.clone();
+            let mut merged_name = base_name.clone();
+            if is_dir {
+                while let Some(child) = single_child_dir(&merged_path) {
                     let child_name = child
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    name = format!("{name}/{child_name}");
-                    path = child;
-                    if !self.expanded.contains(&path) {
-                        expanded = false;
-                        break;
-                    }
+                    merged_name = format!("{merged_name}/{child_name}");
+                    merged_path = child;
                 }
             }
+            let expanded = is_dir && self.expanded.contains(&merged_path);
             rows.push(TreeRow {
-                relative: relative_path(root, &path),
-                path: path.clone(),
-                name,
+                relative: relative_path(root, &merged_path),
+                path: merged_path.clone(),
+                // 收起时只显示首层目录名，展开一次即显示整条链的合并名。
+                name: if expanded { merged_name } else { base_name },
                 depth,
                 is_dir,
                 expanded,
             });
             if is_dir && expanded {
-                self.push_dir_rows(root, &path, depth + 1, rows);
+                self.push_dir_rows(root, &merged_path, depth + 1, rows);
             }
         }
     }
@@ -509,7 +508,7 @@ mod tests {
         assert!(rows.iter().any(|row| row.name == "pom.xml"));
         assert!(!rows.iter().any(|row| row.name == "target"));
 
-        // 收起时只显示 src；展开后才合并为 src/main/java
+        // 收起时只显示 src；展开一次即展开整条链 src/main/java，并列出其子项
         let src = rows
             .iter()
             .find(|row| row.name == "src")
@@ -520,24 +519,26 @@ mod tests {
         let rows = workspace.tree_rows();
         let merged = rows
             .iter()
-            .find(|row| row.name == "src/main")
-            .expect("merged src/main")
-            .clone();
-        assert_eq!(merged.depth, 0);
-        workspace.toggle_dir(&merged.path);
-        let rows = workspace.tree_rows();
-        let merged = rows
-            .iter()
             .find(|row| row.name == "src/main/java")
             .expect("merged src/main/java")
             .clone();
-        workspace.toggle_dir(&merged.path);
-        let rows = workspace.tree_rows();
+        assert_eq!(merged.depth, 0);
+        assert!(merged.expanded);
         let file = rows
             .iter()
             .find(|row| row.name == "OrderService.java")
             .unwrap();
         assert_eq!(file.depth, 1);
+
+        // 再点一次收起：恢复首层名 src，子项隐藏
+        workspace.toggle_dir(&merged.path);
+        let rows = workspace.tree_rows();
+        assert!(rows.iter().any(|row| row.name == "src"));
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.name.contains("OrderService.java"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -589,34 +590,36 @@ mod tests {
             .expect("collapsed row")
             .clone();
         assert!(row.is_dir);
-        assert_eq!(row.relative, "a");
+        // 收起时名称只有首层，但路径键仍是合并链的最深目录，展开状态与它绑定
+        assert_eq!(row.relative, "a/b/c");
         assert!(
             !rows
                 .iter()
                 .any(|row| row.name == "a/b" || row.name == "a/b/c")
         );
 
-        // 展开一层后合并下一层，链上的目录不再单独成行
+        // 展开一次即展开整条链 a/b/c，并列出其子项
         workspace.toggle_dir(&row.path);
         let rows = workspace.tree_rows();
         let merged = rows
             .iter()
-            .find(|row| row.name == "a/b")
-            .expect("merged row after expand");
-        assert!(merged.is_dir);
-        assert_eq!(merged.relative, "a/b");
-        assert!(!merged.expanded);
-        let merged = merged.clone();
-        workspace.toggle_dir(&merged.path);
-        let rows = workspace.tree_rows();
-        let deepest = rows
-            .iter()
             .find(|row| row.name == "a/b/c")
             .expect("merged row after expand")
             .clone();
-        workspace.toggle_dir(&deepest.path);
-        let rows = workspace.tree_rows();
+        assert!(merged.is_dir);
+        assert_eq!(merged.relative, "a/b/c");
+        assert!(merged.expanded);
         assert!(rows.iter().any(|row| row.name == "Note.md"));
+
+        // 收起后恢复首层名 a，且不再显示 a/b 或 a/b/c
+        workspace.toggle_dir(&merged.path);
+        let rows = workspace.tree_rows();
+        assert!(rows.iter().any(|row| row.name == "a"));
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.name == "a/b" || row.name == "a/b/c")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
