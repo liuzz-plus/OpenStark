@@ -82,7 +82,7 @@ docs: 补充 Git 工作流程
 
 ## 回滚策略
 
-- 已发布的 tag 与 GitHub Release 不删除、不重写
+- 已发布的 tag 与 GitHub Release 默认不删除、不重写；确需清理历史版本时，先在仓库设置中确认该 tag 不再用于发布（GitHub 的不可变发布机制会在 Release 被删除后永久占用该 tag）
 - 发布版本存在严重问题时，发新 PATCH（hotfix），并在 GitHub Release 说明问题与建议版本
 - 用户侧回滚：安装目录 `data/rollback/<version>/` 保留的上一版二进制
 
