@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Fixed
+
+- 设置页「更新与最近项目」点击「打开发布页」「下载安装包」不再闪退：外部链接改由 gpui 的异步 `open_url` 打开，避免在事件分发内同步调用 `ShellExecuteW` 造成重入崩溃
+
 ## [1.4.1] - 2026-12-23
 
 ### Added

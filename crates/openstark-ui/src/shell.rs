@@ -7569,7 +7569,7 @@ impl AppShell {
                                 "open-release",
                                 "打开发布页",
                                 p,
-                                move |_, _, _| open_external(&url),
+                                move |_, _, cx| cx.open_url(&url),
                             ));
                         }
                         if !check.download_url.is_empty() {
@@ -7578,7 +7578,7 @@ impl AppShell {
                                 "download-release",
                                 "下载安装包",
                                 p,
-                                move |_, _, _| open_external(&url),
+                                move |_, _, cx| cx.open_url(&url),
                             ));
                         }
                         let published = check
@@ -12399,33 +12399,6 @@ fn local_time_hm() -> String {
     #[cfg(not(target_os = "windows"))]
     {
         "00:00".to_owned()
-    }
-}
-
-/// 用系统默认程序打开外部链接。
-fn open_external(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        use windows::core::PCWSTR;
-        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: 两个 UTF-16 字符串在调用期间有效。
-        unsafe {
-            ShellExecuteW(
-                None,
-                PCWSTR(op.as_ptr()),
-                PCWSTR(wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = url;
     }
 }
 
