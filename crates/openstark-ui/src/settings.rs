@@ -404,12 +404,21 @@ pub struct AppearanceSettings {
     pub explorer_row_height: f32,
     /// 侧栏宽度（px）。
     pub sidebar_width: f32,
+    /// 界面字体家族（空表示系统默认）。
+    pub ui_font_family: String,
+    /// 界面字号（px）。
+    pub ui_font_size: f32,
+    /// 界面行高倍数。
+    pub ui_line_height: f32,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::Light,
+            ui_font_family: String::new(),
+            ui_font_size: 13.0,
+            ui_line_height: 1.5,
             explorer_indent: 12.0,
             explorer_row_height: 24.0,
             sidebar_width: 248.0,

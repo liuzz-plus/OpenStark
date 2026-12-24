@@ -361,6 +361,155 @@ fn http_get(url: &str) -> anyhow::Result<String> {
     }
 }
 
+/// 下载二进制文件到 `dest`，按已读字节调用 `progress`（总大小未知时传入 0）。
+#[cfg(target_os = "windows")]
+pub fn download_file(
+    url: &str,
+    dest: &std::path::Path,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    use windows::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest,
+    };
+    use windows::core::PCWSTR;
+
+    let (https, host, path) = split_url(url)?;
+    let host_wide: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
+    let path_wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let agent: Vec<u16> = "OpenStark"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(dest)?;
+    // SAFETY: 句柄与字符串在调用期间有效，失败路径逐一关闭句柄。
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            anyhow::bail!("WinHttpOpen 失败");
+        }
+        let connect = WinHttpConnect(
+            session,
+            PCWSTR(host_wide.as_ptr()),
+            if https { 443 } else { 80 },
+            0,
+        );
+        if connect.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            anyhow::bail!("WinHttpConnect 失败");
+        }
+        let flags = if https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpOpenRequest(
+            connect,
+            PCWSTR::null(),
+            PCWSTR(path_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            anyhow::bail!("WinHttpOpenRequest 失败");
+        }
+        let headers: Vec<u16> = "Accept: application/octet-stream
+User-Agent: OpenStark
+"
+        .encode_utf16()
+        .collect();
+        let mut result = Ok(());
+        if WinHttpSendRequest(request, Some(&headers), None, 0, 0, 0).is_err() {
+            result = Err(anyhow::anyhow!("WinHttpSendRequest 失败"));
+        } else if let Err(err) = WinHttpReceiveResponse(request, std::ptr::null_mut()) {
+            result = Err(anyhow::anyhow!("WinHttpReceiveResponse 失败: {err}"));
+        }
+        if result.is_ok() {
+            let mut status: u32 = 0;
+            let mut status_len = std::mem::size_of::<u32>() as u32;
+            let _ = WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut core::ffi::c_void),
+                &mut status_len,
+                std::ptr::null_mut(),
+            );
+            if !(200..300).contains(&status) {
+                result = Err(anyhow::anyhow!("HTTP {status}"));
+            }
+        }
+        if result.is_ok() {
+            let mut total: u64 = 0;
+            loop {
+                let mut available: u32 = 0;
+                if WinHttpQueryDataAvailable(request, &mut available).is_err() {
+                    result = Err(anyhow::anyhow!("WinHttpQueryDataAvailable 失败"));
+                    break;
+                }
+                if available == 0 {
+                    break;
+                }
+                let mut buffer = vec![0u8; available as usize];
+                let mut read: u32 = 0;
+                if WinHttpReadData(
+                    request,
+                    buffer.as_mut_ptr() as *mut core::ffi::c_void,
+                    available,
+                    &mut read,
+                )
+                .is_err()
+                {
+                    result = Err(anyhow::anyhow!("WinHttpReadData 失败"));
+                    break;
+                }
+                if read == 0 {
+                    break;
+                }
+                buffer.truncate(read as usize);
+                if let Err(err) = file.write_all(&buffer) {
+                    result = Err(anyhow::anyhow!("写入安装包失败: {err}"));
+                    break;
+                }
+                total += read as u64;
+                progress(total, 0);
+            }
+        }
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        let _ = WinHttpCloseHandle(session);
+        result?;
+    }
+    progress(0, 0);
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn download_file(
+    _url: &str,
+    _dest: &std::path::Path,
+    _progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> anyhow::Result<()> {
+    anyhow::bail!("应用内下载仅支持 Windows")
+}
+
 #[cfg(not(target_os = "windows"))]
 fn http_get(_url: &str) -> anyhow::Result<String> {
     anyhow::bail!("升级检查仅支持 Windows")

@@ -2,6 +2,28 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Added
+
+- 设置页更新说明按 Markdown 渲染（标题 / 列表 / 段落），并支持在应用内下载安装包到 `data/tmp`（含进度）
+- 外观设置新增界面字体与界面字号（作用于标签、菜单、面板标题等程序界面）
+- 编辑器字体改为下拉选择常见等宽字体（JetBrains Mono / Cascadia Code / Cascadia Mono / Consolas / Fira Code / Source Code Pro）
+- 设置页支持从任一分类的子项直接跳转到其他分类的子项
+
+### Changed
+
+- 标签栏首个标签左边距与末个标签到竖杠的间距收紧
+- 左侧工具栏应用图标的上、左、右边距统一为 10px，其下分隔符的上下间距与之一致
+- 专注模式应用图标上下左右留白一致
+- 主菜单二级弹层贴着被展开的分组弹出，不再固定在底部
+
+### Fixed
+
+- 更多标签下拉框不再被 Markdown 或 Web 页面覆盖
+- 图片预览支持 Ctrl/⌘ + 滚轮缩放、普通滚轮滚动与按住拖动平移
+- 新建文件 / 新建文件夹输入框标题显示具体目标目录路径
+
 ## [0.0.3] - 2026-12-25
 
 ### Added
