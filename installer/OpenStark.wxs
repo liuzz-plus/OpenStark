@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define ProductVersion = "0.0.1" ?>
+  <?define ProductVersion = "0.0.2" ?>
   <?define UpgradeCode = "70D2BB3F-F591-4FC3-9123-153B9A6F9FA2" ?>
 
   <Package
