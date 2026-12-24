@@ -568,6 +568,8 @@ pub struct AppShell {
     settings_category: usize,
     /// 设置页已展开子项的二级分类（每个分类各自记住展开的子项，可同时展开）。
     settings_subs: Vec<Option<usize>>,
+    /// 待跳转的设置子分类（一级分类下标, 子分类下标）。
+    settings_sub_jump: Option<(usize, usize)>,
     /// 设置页左侧已展开子项的一级分类集合（可同时展开多个分类）。
     settings_expanded: Vec<bool>,
     /// 设置页正文滚动位置。
@@ -586,6 +588,12 @@ pub struct AppShell {
     context_menu: Option<ContextMenu>,
     /// 当前悬停的标签下标（悬停时显示关闭按钮）。
     tab_hover: Option<usize>,
+    /// 图片预览平移偏移（px）。
+    image_pan: (f32, f32),
+    /// 图片拖动起点（鼠标坐标与起始偏移）。
+    image_pan_origin: Option<(f32, f32, (f32, f32))>,
+    /// 图片是否正在拖动（用于光标样式）。
+    image_dragging: bool,
     /// 标签溢出下拉是否展开。
     tab_overflow_open: bool,
     /// 侧栏是否被鼠标悬停（用于滚动条随移入/移出显隐）。
@@ -594,6 +602,8 @@ pub struct AppShell {
     status_encoding: String,
     /// 底栏显示的换行符（点击可切换）。
     status_eol: String,
+    /// 应用内下载进度（0–100，None 表示未在下载）。
+    upgrade_download: Option<u8>,
     /// 主菜单当前展开的二级分组（None 表示只显示一级）。
     menu_sub: Option<&'static str>,
     /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
@@ -792,6 +802,7 @@ impl AppShell {
             sidebar_width,
             sidebar_drag_origin: None,
             settings_subs: vec![None; SETTINGS_CATEGORIES.len()],
+            settings_sub_jump: None,
             settings_expanded: {
                 let mut expanded = vec![false; SETTINGS_CATEGORIES.len()];
                 expanded[0] = true;
@@ -803,10 +814,14 @@ impl AppShell {
             explorer_selected: None,
             context_menu: None,
             tab_hover: None,
+            image_pan: (0., 0.),
+            image_pan_origin: None,
+            image_dragging: false,
             tab_overflow_open: false,
             side_hovered: false,
             status_encoding: "UTF-8".to_owned(),
             status_eol: "LF".to_owned(),
+            upgrade_download: None,
             menu_sub: None,
             settings_lsp_inputs,
             settings_shell_input,
@@ -1596,9 +1611,18 @@ impl AppShell {
 fn apply_editor_font(settings: &Settings, cx: &mut App) {
     let size = px(settings.editor.font_size.clamp(9.0, 28.0));
     let family = editor_font_family(settings);
+    let ui_size = px(settings.appearance.ui_font_size.clamp(11.0, 16.0));
+    let ui_family: SharedString = if settings.appearance.ui_font_family.trim().is_empty() {
+        ".SystemUIFont".into()
+    } else {
+        settings.appearance.ui_font_family.trim().into()
+    };
     gpui_component::Theme::update(cx, |theme| {
         theme.mono_font_size = size;
         theme.mono_font_family = family.into();
+        // 程序界面字体：正文/小号/大号 token 同步字号与家族
+        theme.font_family = ui_family;
+        theme.font_size = ui_size;
     });
 }
 
@@ -5318,7 +5342,11 @@ const ACTIVITY_WIDTH: f32 = 52.;
 
 /// 设置页分类与二级子分类（标签, 图标, 子分类）。
 const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
-    ("外观", IconName::Palette, &["主题", "资源管理器"]),
+    (
+        "外观",
+        IconName::Palette,
+        &["主题", "界面字体", "资源管理器"],
+    ),
     ("编辑器", IconName::Code, &["字体与排版", "编辑行为"]),
     ("语言服务器", IconName::Server, &[]),
     ("终端", IconName::SquareTerminal, &[]),
@@ -5331,6 +5359,16 @@ const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
     ("快捷键", IconName::Keyboard, &[]),
 ];
 const TABBAR_HEIGHT: f32 = 44.;
+
+/// 编辑器可选等宽字体（按本机常见安装顺序列出）。
+const EDITOR_FONT_OPTIONS: [&str; 6] = [
+    "JetBrains Mono",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
+    "Fira Code",
+    "Source Code Pro",
+];
 const STATUS_HEIGHT: f32 = 30.;
 
 fn window_button(
@@ -5416,22 +5454,23 @@ impl AppShell {
             .gap(px(4.))
             .w(px(ACTIVITY_WIDTH))
             .h_full()
-            .pt(px(12.))
-            .pb(px(10.))
+            .p(px(10.))
             .bg(p.side_bg)
             .border_r_1()
             .border_color(p.border)
             .flex_shrink_0()
             .child(logo)
             .child(
-                // 分隔符：加粗，整块区域可拖动窗口
+                // 分隔符：加粗，上下留白与图标边距一致，整块区域可拖动窗口
                 div()
-                    .w(px(20.))
-                    .h(px(2.))
+                    .w(px(ACTIVITY_WIDTH))
                     .flex_shrink_0()
-                    .rounded_full()
-                    .bg(p.border)
-                    .window_control_area(WindowControlArea::Drag),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py(px(8.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(div().w(px(20.)).h(px(2.)).rounded_full().bg(p.border)),
             );
 
         for (index, panel) in Panel::ALL.into_iter().enumerate() {
@@ -5999,6 +6038,18 @@ impl AppShell {
         group: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // 二级菜单紧贴被展开分组：按该分组在一级菜单中的行位置向下偏移
+        const ROW_HEIGHT: f32 = 30.;
+        const TOP_ROWS: usize = 3; // 单项区域在底部的行数（检查更新/设置/关于）
+        let group_index = ["文件", "编辑", "查看", "转到", "运行"]
+            .iter()
+            .position(|label| *label == group)
+            .unwrap_or(0);
+        // 一级菜单自下而上：单项区（检查更新/设置/关于）→ 分隔线 → 运行…文件。
+        // 二级菜单底边与所展开分组底边对齐，因此偏移 = 单项区高度 + 该分组下面的分组行数。
+        let singles_height = TOP_ROWS as f32 * ROW_HEIGHT + 5.;
+        let rows_below = (4 - group_index) as f32 * ROW_HEIGHT;
+        let sub_offset = singles_height + rows_below;
         let items: &[(&str, CommandAction)] = match group {
             "文件" => &[
                 ("打开文件夹…", CommandAction::OpenFolder),
@@ -6031,7 +6082,7 @@ impl AppShell {
             .id("menu-sub")
             .absolute()
             .left(px(ACTIVITY_WIDTH + 4. + 220. + 6.))
-            .bottom(px(40.))
+            .bottom(px(40. + sub_offset))
             .w(px(232.))
             .max_h(px(420.))
             .p(px(6.))
@@ -6562,6 +6613,52 @@ impl AppShell {
             lines,
             format_count(chars)
         )
+    }
+
+    /// 应用内下载安装包到 `data/tmp`，完成后提示路径。
+    fn download_upgrade(&mut self, url: String, cx: &mut Context<Self>) {
+        let Some(data_dir) = self.data_dir.clone() else {
+            self.show_toast("缺少数据目录，无法下载安装包");
+            return;
+        };
+        if self.upgrade_download.is_some() {
+            return;
+        }
+        let file_name = url
+            .rsplit('/')
+            .next()
+            .unwrap_or("OpenStark-x64.msi")
+            .to_owned();
+        let dest = data_dir.join("tmp").join(&file_name);
+        self.upgrade_download = Some(0);
+        let dest_bg = dest.clone();
+        let (tx, rx) = async_channel::unbounded::<u8>();
+        let task = cx.background_executor().spawn(async move {
+            upgrade::download_file(&url, &dest_bg, &|read, _total| {
+                let pct = ((read / (1024 * 1024)) % 101) as u8;
+                let _ = tx.try_send(pct.min(99));
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            // 边下边读进度
+            while let Ok(pct) = rx.recv().await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.upgrade_download = Some(pct);
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.upgrade_download = None;
+                match result {
+                    Ok(()) => shell.show_toast(format!("安装包已下载到 {}", dest.display())),
+                    Err(err) => shell.show_toast(format!("下载安装包失败：{err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// 切换字符集（UTF-8 / GBK / UTF-16LE）。
@@ -7373,7 +7470,9 @@ impl AppShell {
         let mut strip = h_flex()
             .items_center()
             .gap(px(2.))
-            .p(px(2.))
+            .pl(px(4.))
+            .pr(px(4.))
+            .py(px(1.))
             .rounded(px(8.))
             .bg(p.surface2);
 
@@ -7503,6 +7602,7 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .size(px(32.))
+                    .m(px(6.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .hover(move |style| style.opacity(0.85))
@@ -7521,7 +7621,7 @@ impl AppShell {
             .h(px(TABBAR_HEIGHT))
             .flex_shrink_0()
             .gap(px(8.))
-            .pl(px(if self.focus_mode { 10. } else { 20. }))
+            .pl(px(if self.focus_mode { 6. } else { 8. }))
             .pr(px(20.))
             .bg(p.side_bg)
             .border_b_1()
@@ -7721,6 +7821,12 @@ impl AppShell {
     }
 
     fn render_settings(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((cat, sub)) = self.settings_sub_jump.take() {
+            // 跨分类跳转：切到目标分类、展开该分类并选中子项
+            self.settings_category = cat;
+            self.settings_expanded[cat] = true;
+            self.settings_subs[cat] = Some(sub);
+        }
         let category = self.settings_category.min(SETTINGS_CATEGORIES.len() - 1);
         let settings = self.settings.clone();
 
@@ -7798,8 +7904,8 @@ impl AppShell {
                             })
                             .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let slot = &mut this.settings_subs[index];
-                                *slot = if *slot == Some(sub) { None } else { Some(sub) };
+                                // 点击任意分类的子项：切换到该分类并定位该子分类
+                                this.settings_sub_jump = Some((index, sub));
                                 cx.notify();
                             }))
                             .child(*sub_label),
@@ -7887,6 +7993,69 @@ impl AppShell {
                 ));
                 groups.push(group.into_any_element());
 
+                let mut ui_group = settings_group("界面字体与排版", p);
+                let mut ui_font_row = h_flex().items_center().gap(px(6.));
+                for (label, family) in [
+                    ("系统默认", ""),
+                    ("YaHei UI", "Microsoft YaHei UI"),
+                    ("PingFang", "PingFang SC"),
+                ] {
+                    let active = settings.appearance.ui_font_family == family;
+                    ui_font_row = ui_font_row.child(
+                        div()
+                            .id(SharedString::from(format!("ui-font-{label}")))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .bg(if active { p.surface3 } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg2 })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.appearance.ui_font_family = family.to_owned();
+                                apply_editor_font(&this.settings, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+                ui_group = ui_group.child(settings_row(
+                    "界面字体",
+                    "标签、菜单与面板标题等界面文字",
+                    ui_font_row.into_any_element(),
+                    p,
+                ));
+                let mut ui_size_row = h_flex().items_center().gap(px(6.));
+                for size in [12, 13, 14, 15] {
+                    let active = (settings.appearance.ui_font_size - size as f32).abs() < 0.5;
+                    ui_size_row = ui_size_row.child(
+                        div()
+                            .id(SharedString::from(format!("ui-size-{size}")))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .bg(if active { p.surface3 } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg2 })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.appearance.ui_font_size = size as f32;
+                                apply_editor_font(&this.settings, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(format!("{size}px")),
+                    );
+                }
+                ui_group = ui_group.child(settings_row(
+                    "界面字号",
+                    "默认 13px，范围 11–16px",
+                    ui_size_row.into_any_element(),
+                    p,
+                ));
+                groups.push(ui_group.into_any_element());
+
                 let mut explorer = settings_group("资源管理器", p);
                 let mut indent_stepper = h_flex().items_center().gap(px(8.));
                 indent_stepper =
@@ -7967,11 +8136,35 @@ impl AppShell {
             }
             1 => {
                 let mut group = settings_group("字体与排版", p);
-                let font_input = self.settings_font_input.clone();
+                // 编辑器字体：下拉选择常见等宽字体
+                let current_font = settings.editor.font_family.clone();
+                let mut font_row = h_flex().items_center().gap(px(6.)).flex_wrap();
+                for family in EDITOR_FONT_OPTIONS {
+                    let active = current_font == family;
+                    font_row = font_row.child(
+                        div()
+                            .id(SharedString::from(format!("editor-font-{family}")))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .bg(if active { p.surface3 } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg2 })
+                            .font_family(family)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.editor.font_family = family.to_owned();
+                                apply_editor_font(&this.settings, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(family),
+                    );
+                }
                 group = group.child(settings_row(
                     "编辑器字体",
-                    "默认 JetBrains Mono；可填写本机已安装的其他等宽字体",
-                    Input::new(&font_input).small().w_full().into_any_element(),
+                    "默认 JetBrains Mono；下拉选择常见等宽字体",
+                    font_row.into_any_element(),
                     p,
                 ));
                 let mut font_stepper = h_flex().items_center().gap(px(8.));
@@ -8274,13 +8467,35 @@ impl AppShell {
                                 move |_, _, cx| cx.open_url(&url),
                             ));
                         }
+                        if let Some(pct) = self.upgrade_download {
+                            upgrade_group = upgrade_group.child(settings_row(
+                                "下载进度",
+                                "安装包下载到 data/tmp",
+                                div()
+                                    .w(px(180.))
+                                    .h(px(6.))
+                                    .rounded(px(3.))
+                                    .bg(p.surface2)
+                                    .child(
+                                        div()
+                                            .h(px(6.))
+                                            .rounded(px(3.))
+                                            .bg(p.accent)
+                                            .w(px(180. * pct as f32 / 100.)),
+                                    )
+                                    .into_any_element(),
+                                p,
+                            ));
+                        }
                         if !check.download_url.is_empty() {
                             let url = check.download_url.clone();
                             actions = actions.child(settings_action_button(
                                 "download-release",
                                 "下载安装包",
                                 p,
-                                move |_, _, cx| cx.open_url(&url),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.download_upgrade(url.clone(), cx);
+                                }),
                             ));
                         }
                         let published = check
@@ -8309,8 +8524,24 @@ impl AppShell {
                                 .bg(p.surface2)
                                 .text_size(px(12.))
                                 .text_color(p.fg2);
-                            for line in check.notes.lines() {
-                                notes = notes.child(div().child(line.to_owned()));
+                            for block in parse_markdown_blocks(&check.notes) {
+                                notes = notes.child(match block {
+                                    MarkdownBlock::Heading(text) => div()
+                                        .mt(px(6.))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child(text)
+                                        .into_any_element(),
+                                    MarkdownBlock::Item(text) => div()
+                                        .pl(px(10.))
+                                        .child(format!("• {text}"))
+                                        .into_any_element(),
+                                    MarkdownBlock::Paragraph(text) => {
+                                        div().child(text).into_any_element()
+                                    }
+                                    MarkdownBlock::Blank => div().h(px(4.)).into_any_element(),
+                                });
                             }
                             upgrade_group = upgrade_group.child(
                                 div()
@@ -10080,14 +10311,10 @@ impl AppShell {
             return;
         }
         let base = self.selected_dir_relative();
-        let title: &'static str = if base.is_empty() {
-            "新建文件（相对工作区的路径）"
-        } else {
-            "新建文件（相对于当前选中文件夹）"
-        };
-        self.open_prompt(
-            title,
-            "如 NewFile.java",
+        let path_label = format!("新建文件 → {}", self.prompt_target_path(&base));
+        self.open_prompt_with_dynamic_title(
+            path_label,
+            "文件名，如 NewFile.java",
             "",
             PromptAction::NewFile(base),
             window,
@@ -10101,14 +10328,10 @@ impl AppShell {
             return;
         }
         let base = self.selected_dir_relative();
-        let title: &'static str = if base.is_empty() {
-            "新建文件夹（相对工作区的路径）"
-        } else {
-            "新建文件夹（相对于当前选中文件夹）"
-        };
-        self.open_prompt(
-            title,
-            "如 new-folder",
+        let path_label = format!("新建文件夹 → {}", self.prompt_target_path(&base));
+        self.open_prompt_with_dynamic_title(
+            path_label,
+            "文件夹名，如 new-folder",
             "",
             PromptAction::NewFolder(base),
             window,
@@ -12149,6 +12372,7 @@ impl Render for AppShell {
                     match image {
                         Some(data) => {
                             let src = gpui::ImageSource::from(std::sync::Arc::new(data));
+                            let image_pan = self.image_pan;
                             let zoom_label = format!("{}%", (zoom * 100.).round() as i32);
                             let meta_label = tab_path
                                 .as_deref()
@@ -12233,16 +12457,83 @@ impl Render for AppShell {
                                 )
                                 .child(
                                     div()
+                                        .id("image-viewport")
+                                        .relative()
                                         .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
+                                        .min_h(px(0.))
                                         .bg(p.surface)
                                         .overflow_hidden()
+                                        .cursor_pointer()
+                                        .on_scroll(cx.listener(
+                                            |this, event: &gpui::ScrollEvent, _, cx| {
+                                                // Ctrl/⌘ + 滚轮缩放；普通滚轮仍可滚动
+                                                if event.modifiers.control
+                                                    || event.modifiers.platform
+                                                {
+                                                    let delta = f32::from(
+                                                        event.delta.pixel_delta(px(1.)).y,
+                                                    );
+                                                    let step = if delta < 0. { 0.1 } else { -0.1 };
+                                                    this.adjust_preview_zoom(step, cx);
+                                                    cx.stop_propagation();
+                                                }
+                                            },
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                this.image_pan_origin = Some((
+                                                    f32::from(event.position.x),
+                                                    f32::from(event.position.y),
+                                                    this.image_pan,
+                                                ));
+                                                this.image_dragging = true;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_mouse_move(cx.listener(
+                                            |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                                if let Some((origin_x, origin_y, base)) =
+                                                    this.image_pan_origin
+                                                    && event.pressed_button
+                                                        == Some(MouseButton::Left)
+                                                {
+                                                    this.image_pan = (
+                                                        base.0 + f32::from(event.position.x)
+                                                            - origin_x,
+                                                        base.1 + f32::from(event.position.y)
+                                                            - origin_y,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .on_mouse_up(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.image_pan_origin = None;
+                                                this.image_dragging = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_mouse_up_out(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.image_pan_origin = None;
+                                                this.image_dragging = false;
+                                                cx.notify();
+                                            }),
+                                        )
                                         .child(
-                                            gpui::img(src)
-                                                .object_fit(gpui::ObjectFit::Contain)
-                                                .size(px(480.) * zoom),
+                                            div()
+                                                .relative()
+                                                .left(px(image_pan.0))
+                                                .top(px(image_pan.1))
+                                                .child(
+                                                    gpui::img(src)
+                                                        .object_fit(gpui::ObjectFit::Contain)
+                                                        .size(px(480.) * zoom),
+                                                ),
                                         ),
                                 )
                                 .into_any_element()
@@ -13295,6 +13586,49 @@ struct NotificationEntry {
     text: String,
     /// 本地时间（HH:MM）。
     time: String,
+}
+
+/// 更新说明的轻量 Markdown 块（标题 / 列表项 / 段落 / 空行）。
+enum MarkdownBlock {
+    Heading(String),
+    Item(String),
+    Paragraph(String),
+    Blank,
+}
+
+/// 解析 GitHub Release 正文：支持 `#` 标题、`-`/`*` 列表与普通段落，去掉常见标记。
+fn parse_markdown_blocks(text: &str) -> Vec<MarkdownBlock> {
+    let mut blocks = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            blocks.push(MarkdownBlock::Blank);
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+        {
+            blocks.push(MarkdownBlock::Heading(strip_markdown(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            blocks.push(MarkdownBlock::Heading(strip_markdown(rest)));
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            blocks.push(MarkdownBlock::Item(strip_markdown(rest)));
+        } else {
+            blocks.push(MarkdownBlock::Paragraph(strip_markdown(trimmed)));
+        }
+    }
+    blocks
+}
+
+/// 去掉 Markdown 强调与反引号标记，保留纯文本。
+fn strip_markdown(text: &str) -> String {
+    text.replace("**", "").replace('`', "").replace("__", "")
 }
 
 /// 人类可读的文件大小（B / KB / MB / GB）。

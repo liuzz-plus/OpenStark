@@ -100,7 +100,7 @@ input, textarea { font: inherit; color: inherit; }
 .win-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .activity {
   width: 52px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-4) 0 var(--sp-3); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
+  padding: 10px; background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
   border-right: 1px solid var(--border); z-index: 1;
 }
 .act-spacer { flex: 1; }
@@ -217,13 +217,13 @@ input, textarea { font: inherit; color: inherit; }
 .tab-overflow button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2); }
 .tab-overflow button:hover { background: var(--surface-3); color: var(--fg); }
 .tab-overflow[data-open] button { background: var(--surface-3); color: var(--fg); }
-.tab-overflow-pop { position: absolute; top: 34px; right: 0; width: 220px; max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 2px; z-index: 90; }
+.tab-overflow-pop { position: absolute; top: 34px; right: 0; z-index: 120; width: 220px; max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 2px; z-index: 90; }
 .tab-overflow-pop button { width: 100%; height: auto; min-height: 30px; justify-items: start; justify-content: flex-start; display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); font-size: 12px; color: var(--fg-2); text-align: left; }
 .tab-overflow-pop button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-overflow-pop button[aria-current="true"] { background: var(--surface-3); color: var(--fg); }
 .tab-right { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
-.tab-scroll { display: flex; align-items: center; gap: var(--sp-1); overflow-x: auto; scrollbar-width: none; max-width: 100%; min-width: 0; padding: var(--sp-1); background: var(--surface-2); border-radius: var(--r-md); }
-.focus-exit { width: 32px; height: 32px; display: none; place-items: center; border-radius: var(--r-md); color: var(--accent-text); background: var(--tint-bg); flex: none; transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.tab-scroll { display: flex; align-items: center; gap: var(--sp-1); overflow-x: auto; scrollbar-width: none; max-width: 100%; min-width: 0; padding: 2px 4px; background: var(--surface-2); border-radius: var(--r-md); }
+.focus-exit { width: 32px; height: 32px; margin: 0; display: none; place-items: center; border-radius: var(--r-md); color: var(--accent-text); background: var(--tint-bg); flex: none; transition: background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
 .focus-exit:hover { background: var(--tint-bg); opacity: 0.85; }
 .focus-exit:active { transform: scale(0.94); }
 .win[data-focus="on"] .focus-exit { display: grid; }
@@ -353,7 +353,7 @@ input, textarea { font: inherit; color: inherit; }
 .menu-pop .menu-sep { height: 1px; background: var(--border); margin: var(--sp-2) var(--sp-1); }
 .menu-pop .menu-key { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
 .menu-pop button[aria-expanded="true"] { background: var(--surface-3); color: var(--fg); }
-.menu-sub { position: absolute; width: 232px; max-height: 420px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 1px; z-index: 21; }
+.menu-sub { position: absolute; width: 232px; max-height: 420px; top: auto; bottom: auto; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 1px; z-index: 21; }
 .menu-sub-title { padding: var(--sp-2) var(--sp-3) var(--sp-1); color: var(--fg-muted); font-size: 12px; }
 .menu-sub button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); color: var(--fg-2); font-size: 13px; min-height: 30px; }
 .menu-sub button:hover { background: var(--surface-3); color: var(--fg); }
@@ -587,7 +587,10 @@ input, textarea { font: inherit; color: inherit; }
 .html-doc .hero h1 { font-size: 26px; margin: 0 0 var(--sp-3); color: var(--preview-fg); }
 .html-doc .hero p { color: var(--preview-fg-2); margin: 0 0 var(--sp-5); }
 .html-doc .hero .cta { display: inline-block; background: var(--preview-accent); color: var(--preview-accent-fg); padding: var(--sp-3) var(--sp-5); border-radius: var(--r-lg); text-decoration: none; font-size: 13px; }
-.image-doc { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); background: var(--bg); padding: var(--sp-6); }
+.image-doc { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); background: var(--bg); padding: var(--sp-6); cursor: grab; }
+.image-doc[data-panning] { cursor: grabbing; }
+.image-doc .img-stage { display: flex; align-items: center; justify-content: center; will-change: transform; }
+.image-doc .img-hint { color: var(--fg-muted); font-size: 12px; }
 .image-doc .img-meta { color: var(--fg-muted); font-size: 12px; font-family: var(--font-mono); }
 .zoom-row { display: flex; align-items: center; gap: var(--sp-2); }
 
@@ -624,6 +627,17 @@ input, textarea { font: inherit; color: inherit; }
 
 /* 弹层统一层级：所有浮层高于 WebView 预览层 */
 .md-doc, .html-doc, .browser-content { position: relative; z-index: 0; }
+
+.md-notes { font-size: 12px; color: var(--fg-2); line-height: 1.65; }
+.md-notes h4 { margin: var(--sp-3) 0 var(--sp-2); font-size: 13px; color: var(--fg); font-weight: 600; }
+.md-notes h4:first-child { margin-top: 0; }
+.md-notes ul { margin: 0 0 var(--sp-2); padding-left: var(--sp-5); }
+.md-notes li { margin-bottom: var(--sp-1); }
+.md-notes code { font-family: var(--font-mono); background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.update-progress { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-3); }
+.update-progress .track { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.update-progress .bar { height: 100%; background: var(--accent); transition: width 160ms var(--ease); }
+.update-progress span { font-family: var(--font-mono); font-size: 12px; color: var(--fg-muted); }
 
 /* 设置页：IDEA 风格左侧分类 + 右侧独立设置分组 */
 .settings-wrap { display: grid; grid-template-columns: 200px 1fr; flex: 1; min-height: 0; background: var(--bg-side); }
@@ -1282,7 +1296,8 @@ input, textarea { font: inherit; color: inherit; }
           <div class="view" data-view="arch.png ⤢">
             <div class="preview-wrap">
               <div class="preview-bar"><span>图片查看 · 架构图 arch.png</span><span class="spacer"></span><span class="zoom-row"><button class="chip" data-action="zoom-out">−</button><span>100%</span><button class="chip" data-action="zoom-in">＋</button></span></div>
-              <div class="image-doc">
+              <div class="image-doc" data-zoomable tabindex="0" aria-label="图片预览，可滚轮或 Ctrl+滚轮缩放，按住拖动平移">
+                <div class="img-stage">
                 <svg viewBox="0 0 480 240" width="480" height="240" role="img" aria-label="演示架构图：浏览器 → 网关 → 订单服务 → 数据库">
                   <rect x="12" y="96" width="104" height="48" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)"/>
                   <text x="64" y="124" text-anchor="middle" fill="var(--fg)" font-size="13">浏览器</text>
@@ -1296,7 +1311,9 @@ input, textarea { font: inherit; color: inherit; }
                   <rect x="332" y="180" width="104" height="40" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)"/>
                   <text x="384" y="205" text-anchor="middle" fill="var(--fg)" font-size="13">数据库</text>
                 </svg>
+                </div>
                 <span class="img-meta">演示图 · 480 × 240 · PNG</span>
+                <span class="img-hint">Ctrl/⌘ + 滚轮缩放 · 滚轮滚动 · 按住拖动平移</span>
               </div>
             </div>
           </div>
@@ -1428,6 +1445,7 @@ input, textarea { font: inherit; color: inherit; }
                 <button data-cat="appearance" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>外观</button>
                 <div class="nav-sub" data-nav-parent="appearance" aria-label="外观子分类">
                   <button type="button" data-cat="appearance" data-sub="appearance-theme" aria-current="true">主题</button>
+                  <button type="button" data-cat="appearance" data-sub="appearance-ui">界面字体</button>
                   <button type="button" data-cat="appearance" data-sub="appearance-explorer">资源管理器</button>
                 </div>
                 <button data-cat="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-4 6 4 6M16 6l4 6-4 6M14 4l-4 16"/></svg>编辑器</button>
@@ -1450,6 +1468,21 @@ input, textarea { font: inherit; color: inherit; }
                       </div>
                     </div>
                   </div>
+                  <div class="set-group" data-sub="appearance-ui">
+                    <div class="set-group-title">界面字体与排版</div>
+                    <div class="set-row">
+                      <div><label for="ui-font">界面字体</label><div class="set-desc">标签、菜单、面板标题等界面文字</div></div>
+                      <select id="ui-font"><option selected>系统默认（Segoe UI Variable）</option><option>Microsoft YaHei UI</option><option>PingFang SC</option></select>
+                    </div>
+                    <div class="set-row">
+                      <div><label>界面字号</label><div class="set-desc">默认 13px，范围 11–16px</div></div>
+                      <div class="set-stepper"><button aria-label="减小界面字号">−</button><span class="val">13</span><button aria-label="增大界面字号">＋</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div><label>界面行高</label><div class="set-desc">默认 1.50</div></div>
+                      <div class="set-stepper"><button aria-label="减小界面行高">−</button><span class="val">1.50</span><button aria-label="增大界面行高">＋</button></div>
+                    </div>
+                  </div>
                   <div class="set-group" data-sub="appearance-explorer">
                     <div class="set-group-title">资源管理器</div>
                     <div class="set-row">
@@ -1468,8 +1501,8 @@ input, textarea { font: inherit; color: inherit; }
                   <div class="set-group">
                     <div class="set-group-title">字体与排版</div>
                     <div class="set-row">
-                      <div><label for="set-font">编辑器字体</label><div class="set-desc">默认 JetBrains Mono，可填写本机已安装的其他等宽字体</div></div>
-                      <select id="set-font"><option selected>JetBrains Mono</option><option>Cascadia Code</option><option>Consolas</option><option>Fira Code</option><option>自定义…</option></select>
+                      <div><label for="set-font">编辑器字体</label><div class="set-desc">默认 JetBrains Mono；下拉列出常见等宽字体</div></div>
+                      <select id="set-font"><option selected>JetBrains Mono</option><option>Cascadia Code</option><option>Cascadia Mono</option><option>Consolas</option><option>Fira Code</option><option>Source Code Pro</option></select>
                     </div>
                     <div class="set-row">
                       <div><label>字号</label><div class="set-desc">13px 为默认值，范围 9–28px</div></div>
@@ -1595,13 +1628,24 @@ input, textarea { font: inherit; color: inherit; }
                       <div class="set-actions"><button class="btn" type="button">打开发布页</button><button class="btn" type="button">下载安装包</button></div>
                     </div>
                     <div class="set-row" style="grid-template-columns:1fr">
-                      <div><label>更新说明</label><div class="set-desc" style="margin-bottom:var(--sp-2)">来自 GitHub Release 正文</div><p class="set-notes">## 新增
-- 安装向导支持自动追加 OpenStark 文件夹
-- 通知中心与右上角浮动通知
-- 设置页按类别重新分组
-
-## 修复
-- 标签左对齐与关闭按钮防误触</p></div>
+                      <div>
+                        <label>更新说明</label>
+                        <div class="set-desc" style="margin-bottom:var(--sp-2)">来自 GitHub Release 正文，按 Markdown 渲染</div>
+                        <div class="md-notes">
+                          <h4>新增</h4>
+                          <ul><li>安装向导支持自动追加 OpenStark 文件夹</li><li>通知中心与右上角浮动通知</li><li>设置页按类别重新分组</li></ul>
+                          <h4>修复</h4>
+                          <ul><li>标签左对齐与关闭按钮防误触</li></ul>
+                        </div>
+                        <div class="update-progress" id="update-progress" hidden>
+                          <div class="track"><div class="bar" id="update-bar" style="width:0%"></div></div>
+                          <span id="update-label">0%</span>
+                        </div>
+                      </div>
+                      <div class="set-actions">
+                        <button class="btn" type="button">打开发布页</button>
+                        <button class="btn btn-primary" type="button" id="download-update">下载安装包</button>
+                      </div>
                     </div>
                   </div>
                   <div class="set-group">
@@ -2378,6 +2422,22 @@ input, textarea { font: inherit; color: inherit; }
     });
   });
 
+  // 应用内下载安装包：显示进度（演示）
+  var dlBtn = $('#download-update');
+  if (dlBtn) dlBtn.addEventListener('click', function () {
+    var wrap = $('#update-progress');
+    var bar = $('#update-bar');
+    var label = $('#update-label');
+    wrap.hidden = false;
+    var pct = 0;
+    var timer = setInterval(function () {
+      pct += Math.round(Math.random() * 14 + 6);
+      if (pct >= 100) { pct = 100; clearInterval(timer); toast('安装包已下载到 data/tmp（演示）'); }
+      bar.style.width = pct + '%';
+      label.textContent = pct + '%';
+    }, 320);
+  });
+
   // 底栏：内存占用（<10G 用 M，≥10G 用 G 保留两位）
   var memEl = $('#sb-memory');
   function fmtMem(mb) {
@@ -3037,7 +3097,36 @@ input, textarea { font: inherit; color: inherit; }
     b.addEventListener('click', function () { var p = b.getAttribute('aria-pressed') === 'true'; b.setAttribute('aria-pressed', p ? 'false' : 'true'); });
   });
   var zoom = 100;
-  $$('[data-action="zoom-in"]').forEach(function (b) { b.addEventListener('click', function () { zoom = Math.min(300, zoom + 25); updateZoom(); }); });
+  // 图片预览：Ctrl/⌘ + 滚轮缩放，普通滚轮滚动，按住拖动平移
+  $$('[data-zoomable]').forEach(function (doc) {
+    var stage = doc.querySelector('.img-stage');
+    var panning = false, startX = 0, startY = 0, scrollL = 0, scrollT = 0;
+    doc.addEventListener('wheel', function (e) {
+      if (!(e.ctrlKey || e.metaKey)) return;   // 普通滚轮保持滚动
+      e.preventDefault();
+      zoom = Math.max(50, Math.min(400, zoom + (e.deltaY < 0 ? 10 : -10)));
+      updateZoom();
+    }, { passive: false });
+    doc.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      panning = true;
+      doc.setAttribute('data-panning', '');
+      startX = e.clientX; startY = e.clientY;
+      scrollL = doc.scrollLeft; scrollT = doc.scrollTop;
+      e.preventDefault();
+    });
+    document.addEventListener('mousemove', function (e) {
+      if (!panning) return;
+      doc.scrollLeft = scrollL - (e.clientX - startX);
+      doc.scrollTop = scrollT - (e.clientY - startY);
+    });
+    document.addEventListener('mouseup', function () {
+      if (!panning) return;
+      panning = false;
+      doc.removeAttribute('data-panning');
+    });
+  });
+  $$('[data-action="zoom-in"]').forEach(function (b) { b.addEventListener('click', function () { zoom = Math.min(400, zoom + 25); updateZoom(); }); });
   $$('[data-action="zoom-out"]').forEach(function (b) { b.addEventListener('click', function () { zoom = Math.max(50, zoom - 25); updateZoom(); }); });
   function updateZoom() {
     var l = document.querySelector('.zoom-row span'); if (l) l.textContent = zoom + '%';
