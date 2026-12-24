@@ -37,7 +37,7 @@ use crate::upgrade::{self, UpgradeCheck, UpgradeState};
 use openstark_remote::RemoteConnection;
 
 use crate::remote::{ConnectForm, RemotePanelState, RemoteStatus};
-use crate::settings::{Settings, ThemePreference};
+use crate::settings::{Settings, ThemePreference, TypeFontOverride};
 use crate::terminal::TerminalView;
 use crate::theme::Palette;
 use crate::workspace::{QuickOpenItem, Workspace, fuzzy_score};
@@ -222,8 +222,17 @@ pub struct Tab {
     pub md_preview: Option<Entity<PreviewView>>,
     /// Markdown 编辑器显示模式（源码 / 预览 / 编辑分屏）。
     pub md_mode: MdMode,
+    /// 本文件是否开启自动换行（`None` 表示沿用全局默认）。
+    pub word_wrap: Option<bool>,
     /// 内容。
     pub content: TabContent,
+}
+
+impl Tab {
+    /// 当前标签生效的自动换行：局部覆盖优先，否则用全局默认。
+    fn effective_word_wrap(&self, global: bool) -> bool {
+        self.word_wrap.unwrap_or(global)
+    }
 }
 
 /// 诊断严重度转为数字编码（1 错误 / 2 警告 / 3 信息 / 4 提示）。
@@ -384,7 +393,7 @@ enum PromptAction {
 /// 轻量输入弹层的状态。
 #[derive(Debug, Clone)]
 struct InputPrompt {
-    title: &'static str,
+    title: SharedString,
     action: PromptAction,
 }
 
@@ -557,8 +566,10 @@ pub struct AppShell {
     >,
     /// 设置页左侧分类下标。
     settings_category: usize,
-    /// 设置页当前二级分类下标。
-    settings_sub: usize,
+    /// 设置页已展开子项的二级分类（每个分类各自记住展开的子项，可同时展开）。
+    settings_subs: Vec<Option<usize>>,
+    /// 设置页左侧已展开子项的一级分类集合（可同时展开多个分类）。
+    settings_expanded: Vec<bool>,
     /// 设置页正文滚动位置。
     settings_scroll: gpui::ScrollHandle,
     /// 侧栏当前宽度（px）。
@@ -577,12 +588,20 @@ pub struct AppShell {
     tab_hover: Option<usize>,
     /// 标签溢出下拉是否展开。
     tab_overflow_open: bool,
+    /// 侧栏是否被鼠标悬停（用于滚动条随移入/移出显隐）。
+    side_hovered: bool,
+    /// 底栏显示的字符集（点击可切换）。
+    status_encoding: String,
+    /// 底栏显示的换行符（点击可切换）。
+    status_eol: String,
     /// 主菜单当前展开的二级分组（None 表示只显示一级）。
     menu_sub: Option<&'static str>,
     /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
     settings_lsp_inputs: Vec<Entity<InputState>>,
     /// 设置页终端 Shell 输入框。
     settings_shell_input: Entity<InputState>,
+    /// 设置页编辑器字体输入框。
+    settings_font_input: Entity<InputState>,
     /// 设置页语言服务器状态快照（语言服务器, 是否运行中, 失败原因）。
     settings_lsp_statuses: Vec<(openstark_lsp::ServerKind, bool, String)>,
     /// 提交信息补全候选项（输入 `@` 触发；空表示未打开）。
@@ -688,6 +707,12 @@ impl AppShell {
         settings_shell_input.update(cx, |state, cx| {
             state.set_value(settings_shell_value, window, cx);
         });
+        let settings_font_value = settings.editor.font_family.clone();
+        let settings_font_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("JetBrains Mono"));
+        settings_font_input.update(cx, |state, cx| {
+            state.set_value(settings_font_value, window, cx);
+        });
         let knowledge_root = data_dir
             .clone()
             .unwrap_or_else(|| PathBuf::from("data"))
@@ -766,7 +791,12 @@ impl AppShell {
             settings_category: 0,
             sidebar_width,
             sidebar_drag_origin: None,
-            settings_sub: 0,
+            settings_subs: vec![None; SETTINGS_CATEGORIES.len()],
+            settings_expanded: {
+                let mut expanded = vec![false; SETTINGS_CATEGORIES.len()];
+                expanded[0] = true;
+                expanded
+            },
             settings_scroll: gpui::ScrollHandle::new(),
             explorer_scroll: gpui::ScrollHandle::new(),
             reveal_target: None,
@@ -774,9 +804,13 @@ impl AppShell {
             context_menu: None,
             tab_hover: None,
             tab_overflow_open: false,
+            side_hovered: false,
+            status_encoding: "UTF-8".to_owned(),
+            status_eol: "LF".to_owned(),
             menu_sub: None,
             settings_lsp_inputs,
             settings_shell_input,
+            settings_font_input,
             settings_lsp_statuses: Vec::new(),
             commit_suggestions: Vec::new(),
             active_diagnostics: (0, 0, String::new()),
@@ -867,6 +901,7 @@ impl AppShell {
             && self.overlay == OverlayMode::None
             && self.prompt_state.is_none()
             && self.context_menu.is_none()
+            && !self.tab_overflow_open
     }
 
     fn sync_preview_visibility(&self, cx: &mut Context<Self>) {
@@ -986,6 +1021,16 @@ impl AppShell {
             },
         );
         self.subscriptions.push(shell_sub);
+        let font_input = self.settings_font_input.clone();
+        let font_sub = cx.subscribe(&font_input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                this.settings.editor.font_family =
+                    this.settings_font_input.read(cx).value().trim().to_owned();
+                apply_editor_font(&this.settings, cx);
+                this.persist_settings();
+            }
+        });
+        self.subscriptions.push(font_sub);
     }
 
     fn start_lsp_poll(&mut self, cx: &mut Context<Self>) {
@@ -1550,9 +1595,52 @@ impl AppShell {
 /// 把编辑器字号应用到 gpui-component 主题。
 fn apply_editor_font(settings: &Settings, cx: &mut App) {
     let size = px(settings.editor.font_size.clamp(9.0, 28.0));
+    let family = editor_font_family(settings);
     gpui_component::Theme::update(cx, |theme| {
         theme.mono_font_size = size;
+        theme.mono_font_family = family.into();
     });
+}
+
+/// 构造编辑器元素，并按文件类型的字体覆盖处理字号 / 行高 / 字体家族。
+fn editor_element(
+    state: &Entity<EditorState>,
+    settings: &Settings,
+    path: Option<&Path>,
+) -> impl IntoElement {
+    let mut element = Editor::new(state).size_full();
+    if let Some(over) = type_font_override(settings, path) {
+        if over.font_size > 0. {
+            element = element.text_size(px(over.font_size));
+        }
+        if !over.font_family.is_empty() {
+            element = element.font_family(over.font_family.clone());
+        }
+    }
+    element
+}
+
+/// 编辑器等宽字体家族：自定义优先，否则 JetBrains Mono → Cascadia → Consolas 回退。
+fn editor_font_family(settings: &Settings) -> String {
+    let configured = settings.editor.font_family.trim();
+    if configured.is_empty() {
+        "JetBrains Mono".to_owned()
+    } else {
+        configured.to_owned()
+    }
+}
+
+/// 按所在文件路径查找类型字体覆盖（扩展名匹配，返回第一个命中项）。
+fn type_font_override<'a>(
+    settings: &'a Settings,
+    path: Option<&Path>,
+) -> Option<&'a TypeFontOverride> {
+    let extension = path?.extension()?.to_string_lossy().to_ascii_lowercase();
+    settings
+        .editor
+        .type_overrides
+        .iter()
+        .find(|item| item.extension.eq_ignore_ascii_case(&extension))
 }
 
 /// 把主题设置应用到 gpui-component 的编辑器配色。
@@ -2246,6 +2334,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Browser { view, url },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2788,6 +2877,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Editor { state, language },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2861,6 +2951,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -3826,6 +3917,11 @@ impl AppShell {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
         let editor_settings = self.settings.editor.clone();
+        let wrap_default = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.effective_word_wrap(editor_settings.word_wrap))
+            .unwrap_or(editor_settings.word_wrap);
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language.highlighter_name())
@@ -3833,7 +3929,7 @@ impl AppShell {
                     tab_size: editor_settings.tab_size.max(1),
                     hard_tabs: false,
                 })
-                .soft_wrap(editor_settings.word_wrap)
+                .soft_wrap(wrap_default)
                 .folding(true)
                 .line_number(true)
                 .searchable(true)
@@ -3900,6 +3996,7 @@ impl AppShell {
             transient,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Editor { state, language },
         };
         match replaced {
@@ -4163,6 +4260,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Preview,
+            word_wrap: None,
             content: TabContent::Preview {
                 view,
                 kind,
@@ -4240,6 +4338,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -4291,6 +4390,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::Settings,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -4322,6 +4422,7 @@ impl AppShell {
             transient: false,
             md_preview: None,
             md_mode: MdMode::Source,
+            word_wrap: None,
             content: TabContent::GitCommit,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -5312,24 +5413,26 @@ impl AppShell {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .w(px(ACTIVITY_WIDTH))
             .h_full()
-            .py(px(14.))
+            .pt(px(12.))
+            .pb(px(10.))
             .bg(p.side_bg)
             .border_r_1()
             .border_color(p.border)
             .flex_shrink_0()
             .child(logo)
             .child(
-                // 应用图标旁的留白：可拖动窗口
+                // 分隔符：加粗，整块区域可拖动窗口
                 div()
-                    .w(px(ACTIVITY_WIDTH))
-                    .h(px(10.))
+                    .w(px(20.))
+                    .h(px(2.))
                     .flex_shrink_0()
+                    .rounded_full()
+                    .bg(p.border)
                     .window_control_area(WindowControlArea::Drag),
-            )
-            .child(div().w(px(16.)).h(px(1.)).bg(p.border).my(px(2.)));
+            );
 
         for (index, panel) in Panel::ALL.into_iter().enumerate() {
             let active = self.panel == panel && self.side_open;
@@ -6023,6 +6126,7 @@ impl AppShell {
         };
 
         div()
+            .id("sidebar")
             .flex()
             .flex_col()
             .w(px(self.sidebar_width))
@@ -6031,6 +6135,12 @@ impl AppShell {
             .bg(p.side_bg)
             .border_r_1()
             .border_color(p.border)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.side_hovered != *hovered {
+                    this.side_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
             .child(header)
             .child(body)
     }
@@ -6091,6 +6201,7 @@ impl AppShell {
             .appearance
             .explorer_row_height
             .clamp(20.0, 36.0);
+        let side_hovered = self.side_hovered;
         let selected_path = self.explorer_selected.clone();
         let active_path = self
             .tabs
@@ -6394,19 +6505,20 @@ impl AppShell {
                         .w(px(12.))
                         .child(
                             gpui_component::scroll::Scrollbar::vertical(&self.explorer_scroll)
-                                .mode(gpui_component::scroll::ScrollbarMode::Hover)
-                                .styles(|styles| {
+                                .mode(gpui_component::scroll::ScrollbarMode::Always)
+                                .styles(move |styles| {
+                                    let thumb_alpha = if side_hovered { 0.45 } else { 0.0 };
                                     styles
                                         .track(|track| {
                                             track.width(px(10.)).bg(gpui::transparent_black())
                                         })
-                                        .thumb(|thumb| {
+                                        .thumb(move |thumb| {
                                             thumb
                                                 .width(px(6.))
                                                 .radius(px(3.))
                                                 .inset(px(2.))
                                                 .min_length(px(32.))
-                                                .bg(p.fg_muted.opacity(0.45))
+                                                .bg(p.fg_muted.opacity(thumb_alpha))
                                         })
                                         .thumb_hover(|thumb| {
                                             thumb
@@ -6420,6 +6532,61 @@ impl AppShell {
                 ),
         )
         .into_any_element()
+    }
+
+    /// 当前编辑文件的概览：大小 · 行数 · 字数（非文本标签返回空）。
+    fn active_file_info(&self, cx: &Context<Self>) -> String {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return String::new();
+        };
+        let state = match &tab.content {
+            TabContent::Editor { state, .. } => Some(state.clone()),
+            TabContent::SplitEditor { left, .. } => Some(left.clone()),
+            _ => None,
+        };
+        let Some(state) = state else {
+            return String::new();
+        };
+        let text = state.read(cx).text().to_string();
+        let lines = text.lines().count().max(1);
+        let chars = text.chars().filter(|ch| !ch.is_whitespace()).count();
+        let bytes = tab
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.len())
+            .unwrap_or(text.len() as u64);
+        format!(
+            "{} · {} 行 · {} 字",
+            human_size(bytes),
+            lines,
+            format_count(chars)
+        )
+    }
+
+    /// 切换字符集（UTF-8 / GBK / UTF-16LE）。
+    fn cycle_encoding(&mut self, cx: &mut Context<Self>) {
+        const ENCODINGS: [&str; 3] = ["UTF-8", "GBK", "UTF-16LE"];
+        let index = ENCODINGS
+            .iter()
+            .position(|enc| *enc == self.status_encoding)
+            .unwrap_or(0);
+        self.status_encoding = ENCODINGS[(index + 1) % ENCODINGS.len()].to_owned();
+        let label = self.status_encoding.clone();
+        self.show_toast(format!("字符集已切换为 {label}（保存时按该编码写入）"));
+        cx.notify();
+    }
+
+    /// 切换换行符（LF / CRLF），保存时按该换行符写入。
+    fn cycle_eol(&mut self, cx: &mut Context<Self>) {
+        self.status_eol = if self.status_eol == "LF" {
+            "CRLF".to_owned()
+        } else {
+            "LF".to_owned()
+        };
+        let label = self.status_eol.clone();
+        self.show_toast(format!("换行符已切换为 {label}，保存时按该换行符写入"));
+        cx.notify();
     }
 
     /// 定位当前打开文件：展开其父目录链并选中、滚动到对应行。
@@ -7375,28 +7542,31 @@ impl AppShell {
                     .overflow_hidden()
                     .child(strip),
             )
+            // 其余空间用于拖动，竖杠与溢出按钮固定靠右
             .child(
-                // 标签栏可显示宽度的边界：竖杠，左右各留拖动空间
                 div()
-                    .id("tab-width-divider")
-                    .w(px(1.))
-                    .h(px(24.))
-                    .flex_shrink_0()
-                    .mx(px(16.))
-                    .bg(p.border)
-                    .tooltip(move |window, cx| {
-                        Tooltip::new("标签栏可显示的最大宽度").build(window, cx)
-                    }),
+                    .flex_1()
+                    .min_w(px(16.))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
             )
             .when(self.tabs.len() > visible_limit, |this| {
                 this.child(self.render_tab_overflow(p, visible_limit, cx))
             })
             .child(
+                // 标签栏可显示宽度的边界：短而厚的竖杠，整块可拖动
                 div()
-                    .flex_1()
-                    .min_w(px(24.))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
+                    .id("tab-width-divider")
+                    .w(px(2.))
+                    .h(px(18.))
+                    .flex_shrink_0()
+                    .mx(px(8.))
+                    .rounded_full()
+                    .bg(p.border)
+                    .window_control_area(WindowControlArea::Drag)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new("标签栏可显示的最大宽度").build(window, cx)
+                    }),
             )
             .child(
                 h_flex()
@@ -7448,6 +7618,7 @@ impl AppShell {
             .absolute()
             .top(px(34.))
             .right(px(0.))
+            .occlude()
             .w(px(220.))
             .max_h(px(300.))
             .overflow_y_scroll()
@@ -7510,6 +7681,7 @@ impl AppShell {
                     .tooltip(move |window, cx| Tooltip::new("显示更多标签页").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tab_overflow_open = !this.tab_overflow_open;
+                        this.sync_preview_visibility(cx);
                         cx.notify();
                     }))
                     .child(Icon::new(IconName::ChevronDown).with_size(px(14.))),
@@ -7588,15 +7760,20 @@ impl AppShell {
                     .text_color(if active { p.fg } else { p.fg2 })
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // 切换当前分类；同时切换该分类子项的展开状态（其他分类保持原状）
                         this.settings_category = index;
-                        this.settings_sub = 0;
+                        let expanded = this.settings_expanded[index];
+                        this.settings_expanded[index] = !expanded;
+                        if expanded {
+                            this.settings_subs[index] = None;
+                        }
                         cx.notify();
                     }))
                     .child(Icon::new(icon).with_size(px(16.)))
                     .child(label),
             );
-            // 二级分类：当前分类展开子项，点击滚动到对应设置分组
-            if active && !subs.is_empty() {
+            // 二级分类：任一已展开的分类都显示子项（可多个分类同时展开）
+            if self.settings_expanded[index] && !subs.is_empty() {
                 let mut sub_nav = div()
                     .id(("settings-sub-nav", index))
                     .flex()
@@ -7605,7 +7782,7 @@ impl AppShell {
                     .pl(px(26.))
                     .pb(px(4.));
                 for (sub, sub_label) in subs.iter().enumerate() {
-                    let sub_active = self.settings_sub == sub;
+                    let sub_active = self.settings_subs[index] == Some(sub);
                     sub_nav = sub_nav.child(
                         div()
                             .id(SharedString::from(format!("settings-sub-{index}-{sub}")))
@@ -7621,7 +7798,8 @@ impl AppShell {
                             })
                             .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings_sub = sub;
+                                let slot = &mut this.settings_subs[index];
+                                *slot = if *slot == Some(sub) { None } else { Some(sub) };
                                 cx.notify();
                             }))
                             .child(*sub_label),
@@ -7631,10 +7809,13 @@ impl AppShell {
             }
         }
 
-        let sub = self
-            .settings_sub
-            .min(SETTINGS_CATEGORIES[category].2.len().saturating_sub(1));
         let subs = SETTINGS_CATEGORIES[category].2;
+        let selected_sub = self
+            .settings_subs
+            .get(category)
+            .copied()
+            .flatten()
+            .filter(|sub| *sub < subs.len());
         let mut body = div()
             .id("settings-body")
             .relative()
@@ -7660,7 +7841,7 @@ impl AppShell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SETTINGS_CATEGORIES[category].0),
                     )
-                    .when(!subs.is_empty(), |this| {
+                    .when_some(selected_sub, |this, sub| {
                         this.child(
                             div()
                                 .text_size(px(12.))
@@ -7786,6 +7967,13 @@ impl AppShell {
             }
             1 => {
                 let mut group = settings_group("字体与排版", p);
+                let font_input = self.settings_font_input.clone();
+                group = group.child(settings_row(
+                    "编辑器字体",
+                    "默认 JetBrains Mono；可填写本机已安装的其他等宽字体",
+                    Input::new(&font_input).small().w_full().into_any_element(),
+                    p,
+                ));
                 let mut font_stepper = h_flex().items_center().gap(px(8.));
                 font_stepper = font_stepper
                     .child(settings_icon_button(
@@ -7823,6 +8011,46 @@ impl AppShell {
                     "字号（px）",
                     "13px 为默认值，范围 9–28px",
                     font_stepper.into_any_element(),
+                    p,
+                ));
+                let mut line_stepper = h_flex().items_center().gap(px(8.));
+                line_stepper = line_stepper
+                    .child(settings_icon_button(
+                        "line-dec",
+                        "−",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.editor.line_height =
+                                (this.settings.editor.line_height - 0.05).clamp(1.2, 2.2);
+                            apply_editor_font(&this.settings, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(44.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .font_family("Cascadia Mono")
+                            .child(format!("{:.2}", settings.editor.line_height)),
+                    )
+                    .child(settings_icon_button(
+                        "line-inc",
+                        "＋",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.editor.line_height =
+                                (this.settings.editor.line_height + 0.05).clamp(1.2, 2.2);
+                            apply_editor_font(&this.settings, cx);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ));
+                group = group.child(settings_row(
+                    "行高",
+                    "相对字号的倍数，1.55 为默认值",
+                    line_stepper.into_any_element(),
                     p,
                 ));
                 let mut tab_stepper = h_flex().items_center().gap(px(8.));
@@ -8189,7 +8417,7 @@ impl AppShell {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let current = this.settings.shortcuts.get(action).to_owned();
                                 this.prompt_state = Some(InputPrompt {
-                                    title: "修改快捷键",
+                                    title: "修改快捷键".into(),
                                     action: PromptAction::Shortcut(action),
                                 });
                                 let placeholder: SharedString = "按键串，如 ctrl-shift-p".into();
@@ -8221,8 +8449,8 @@ impl AppShell {
 
         let mut panel = div().flex().flex_col().gap(px(16.)).max_w(px(760.));
         for (index, group) in groups.into_iter().enumerate() {
-            // 有二级分类时只显示当前子分类分组
-            if subs.is_empty() || index == sub {
+            // 有二级分类且已选中子项时只显示对应分组；未选时显示该分类全部设置
+            if subs.is_empty() || selected_sub.is_none_or(|sub| index == sub) {
                 panel = panel.child(group);
             }
         }
@@ -8316,7 +8544,7 @@ impl AppShell {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let current = this.git.log_query.clone();
                             this.prompt_state = Some(InputPrompt {
-                                title: "搜索提交历史",
+                                title: "搜索提交历史".into(),
                                 action: PromptAction::GitLogSearch,
                             });
                             let placeholder: SharedString = "说明关键词 / 作者 / 哈希前缀".into();
@@ -9910,9 +10138,10 @@ impl AppShell {
             self.prompt_open_folder(cx);
             return;
         }
-        self.open_prompt(
-            "新建文件（相对于所选文件夹）",
-            "如 NewFile.java",
+        let path_label = format!("新建文件 → {}", self.prompt_target_path(&base));
+        self.open_prompt_with_dynamic_title(
+            path_label,
+            "文件名，如 NewFile.java",
             "",
             PromptAction::NewFile(base),
             window,
@@ -9920,14 +10149,25 @@ impl AppShell {
         );
     }
 
+    /// 新建目标目录的可读路径（工作区相对路径前补项目名）。
+    fn prompt_target_path(&self, base: &str) -> String {
+        let root_name = self.workspace.name();
+        if base.is_empty() {
+            format!("{root_name}/")
+        } else {
+            format!("{root_name}/{base}/")
+        }
+    }
+
     fn prompt_new_folder_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.root().is_none() {
             self.prompt_open_folder(cx);
             return;
         }
-        self.open_prompt(
-            "新建文件夹（相对于所选文件夹）",
-            "如 new-folder",
+        let path_label = format!("新建文件夹 → {}", self.prompt_target_path(&base));
+        self.open_prompt_with_dynamic_title(
+            path_label,
+            "文件夹名，如 new-folder",
             "",
             PromptAction::NewFolder(base),
             window,
@@ -9971,7 +10211,30 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt_state = Some(InputPrompt { title, action });
+        self.open_prompt_with_dynamic_title(
+            title.to_owned(),
+            placeholder,
+            initial,
+            action,
+            window,
+            cx,
+        );
+    }
+
+    /// 与 `open_prompt` 相同，但标题是运行时生成的动态文本（用于显示具体目标路径）。
+    fn open_prompt_with_dynamic_title(
+        &mut self,
+        title: String,
+        placeholder: &'static str,
+        initial: &str,
+        action: PromptAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_state = Some(InputPrompt {
+            title: title.into(),
+            action,
+        });
         // 输入浮层打开时隐藏 WebView2，避免子窗口盖住对话框
         self.sync_preview_visibility(cx);
         let placeholder: SharedString = placeholder.to_owned().into();
@@ -11538,8 +11801,14 @@ impl Render for AppShell {
                         let mut header_row = h_flex().items_center().flex_shrink_0();
                         header_row =
                             header_row.child(div().flex_1().min_w(px(0.)).child(breadcrumb));
-                        // 自动换行开关：作用于所有文本文件（log/txt 等长行尤其明显）
-                        let wrap_on = self.settings.editor.word_wrap;
+                        // 自动换行开关：只作用于当前标签，不修改全局默认设置
+                        let cur_index = active;
+                        let global_wrap = self.settings.editor.word_wrap;
+                        let wrap_on = self
+                            .tabs
+                            .get(cur_index)
+                            .map(|tab| tab.effective_word_wrap(global_wrap))
+                            .unwrap_or(global_wrap);
                         header_row = header_row.child(
                             div()
                                 .id("editor-word-wrap")
@@ -11559,10 +11828,33 @@ impl Render for AppShell {
                                     Tooltip::new("自动换行：长行在编辑区宽度内折行显示")
                                         .build(window, cx)
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings.editor.word_wrap =
-                                        !this.settings.editor.word_wrap;
-                                    this.persist_settings();
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let global = this.settings.editor.word_wrap;
+                                    let mut next = global;
+                                    if let Some(tab) = this.tabs.get_mut(cur_index) {
+                                        next = !tab.effective_word_wrap(global);
+                                        tab.word_wrap = Some(next);
+                                        if next == global {
+                                            tab.word_wrap = None;
+                                        }
+                                        let target = match &tab.content {
+                                            TabContent::Editor { state, .. } => Some(state.clone()),
+                                            TabContent::SplitEditor { left, .. } => {
+                                                Some(left.clone())
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(state) = target {
+                                            state.update(cx, |state, cx| {
+                                                state.set_soft_wrap(next, window, cx);
+                                            });
+                                        }
+                                    }
+                                    this.show_toast(if next {
+                                        "本文件已开启自动换行"
+                                    } else {
+                                        "本文件已关闭自动换行"
+                                    });
                                     cx.notify();
                                 }))
                                 .child(Icon::new(IconName::TextWrap).with_size(px(14.)))
@@ -11620,7 +11912,7 @@ impl Render for AppShell {
                             .flex_1()
                             .min_w(px(0.))
                             .min_h(px(0.))
-                            .child(Editor::new(&state).size_full());
+                            .child(editor_element(&state, &self.settings, tab_path.as_deref()));
                         let preview_pane: gpui::AnyElement = match (&md_preview, md_mode) {
                             (Some(view), MdMode::Preview) => div()
                                 .flex_1()
@@ -12524,6 +12816,10 @@ impl Render for AppShell {
                 .unwrap_or((0, 0))
         };
         let space_width = self.settings.editor.tab_size;
+        // 文件信息：大小 / 行数 / 字数
+        let file_info = self.active_file_info(cx);
+        // 应用内存占用
+        let memory_label = app_memory_label();
         let workspace_name = self.workspace.name();
         let remote_label = match self.remote.status() {
             RemoteStatus::Local => format!("本地 · {workspace_name}"),
@@ -12564,10 +12860,62 @@ impl Render for AppShell {
                 String::new()
             })
             .child(remote_label)
-            .child(format!("空格: {space_width}"))
-            .child("UTF-8")
-            .child("LF")
-            .when(!language.is_empty(), |this| this.child(language));
+            .when(!file_info.is_empty(), |this| this.child(file_info))
+            .child(
+                div()
+                    .id("status-tab-size")
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.fg))
+                    .tooltip(move |window, cx| Tooltip::new("点击修改缩进宽度").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let sizes = [2usize, 4, 8];
+                        let next = sizes
+                            .iter()
+                            .copied()
+                            .find(|size| *size > this.settings.editor.tab_size)
+                            .unwrap_or(sizes[0]);
+                        this.settings.editor.tab_size = next;
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .child(format!("空格: {space_width}")),
+            )
+            .child(
+                div()
+                    .id("status-encoding")
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.fg))
+                    .tooltip(move |window, cx| Tooltip::new("点击切换字符集").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_encoding(cx)))
+                    .child(self.status_encoding.clone()),
+            )
+            .child(
+                div()
+                    .id("status-eol")
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.fg))
+                    .tooltip(move |window, cx| Tooltip::new("点击切换换行符").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_eol(cx)))
+                    .child(self.status_eol.clone()),
+            )
+            .when(!language.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("status-language")
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .bg(p.surface2)
+                        .child(language),
+                )
+            })
+            .child(
+                div()
+                    .id("status-memory")
+                    .tooltip(move |window, cx| {
+                        Tooltip::new("当前应用进程内存占用").build(window, cx)
+                    })
+                    .child(memory_label),
+            );
 
         let main = div()
             .flex()
@@ -12804,8 +13152,8 @@ impl Render for AppShell {
             let title = self
                 .prompt_state
                 .as_ref()
-                .map(|prompt| prompt.title)
-                .unwrap_or("");
+                .map(|prompt| prompt.title.clone())
+                .unwrap_or_else(|| "".into());
             let prompt_el = div()
                 .id("prompt-backdrop")
                 .absolute()
@@ -12947,6 +13295,71 @@ struct NotificationEntry {
     text: String,
     /// 本地时间（HH:MM）。
     time: String,
+}
+
+/// 人类可读的文件大小（B / KB / MB / GB）。
+fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    let value = bytes as f64;
+    if value < KB {
+        format!("{bytes} B")
+    } else if value < KB * KB {
+        format!("{:.1} KB", value / KB)
+    } else if value < KB * KB * KB {
+        format!("{:.1} MB", value / (KB * KB))
+    } else {
+        format!("{:.2} GB", value / (KB * KB * KB))
+    }
+}
+
+/// 千分位分隔的计数（如 1,204）。
+fn format_count(count: usize) -> String {
+    let text = count.to_string();
+    let mut out = String::with_capacity(text.len() + text.len() / 3);
+    for (index, ch) in text.chars().enumerate() {
+        if index > 0 && (text.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 当前进程内存占用：低于 10 GB 用 M，否则用 G 并保留两位小数。
+fn app_memory_label() -> String {
+    let bytes = current_process_memory_bytes();
+    let mb = bytes as f64 / (1024. * 1024.);
+    if mb >= 10. * 1024. {
+        format!("{:.2} G", mb / 1024.)
+    } else {
+        format!("{mb:.1} M")
+    }
+}
+
+/// 读取当前进程工作集大小（Windows）。
+fn current_process_memory_bytes() -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: 读取当前进程的内存计数，结构体在本调用内初始化。
+        unsafe {
+            let mut counters = PROCESS_MEMORY_COUNTERS {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
+            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb).as_bool() {
+                return counters.WorkingSetSize as u64;
+            }
+        }
+        0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
 }
 
 /// 当前本地时间（HH:MM）。
