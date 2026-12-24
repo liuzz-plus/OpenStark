@@ -575,6 +575,10 @@ pub struct AppShell {
     context_menu: Option<ContextMenu>,
     /// 当前悬停的标签下标（悬停时显示关闭按钮）。
     tab_hover: Option<usize>,
+    /// 标签溢出下拉是否展开。
+    tab_overflow_open: bool,
+    /// 主菜单当前展开的二级分组（None 表示只显示一级）。
+    menu_sub: Option<&'static str>,
     /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
     settings_lsp_inputs: Vec<Entity<InputState>>,
     /// 设置页终端 Shell 输入框。
@@ -769,6 +773,8 @@ impl AppShell {
             explorer_selected: None,
             context_menu: None,
             tab_hover: None,
+            tab_overflow_open: false,
+            menu_sub: None,
             settings_lsp_inputs,
             settings_shell_input,
             settings_lsp_statuses: Vec::new(),
@@ -1505,7 +1511,16 @@ impl AppShell {
         }
     }
 
+    /// 主动操作的即时反馈：只弹浮动提示，不写入通知历史。
     fn show_toast(&mut self, message: impl Into<String>) {
+        self.toast = Some(ToastState {
+            message: message.into(),
+            expires_at: std::time::Instant::now() + Duration::from_millis(3200),
+        });
+    }
+
+    /// 后台事件通知：弹浮动提示并写入通知历史（如远端连接、后台检查结果）。
+    fn show_background_notification(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.notification_seq += 1;
         self.notifications.insert(
@@ -1517,10 +1532,7 @@ impl AppShell {
             },
         );
         self.notifications.truncate(30);
-        self.toast = Some(ToastState {
-            message,
-            expires_at: std::time::Instant::now() + Duration::from_millis(3200),
-        });
+        self.show_toast(message);
     }
 
     /// 自动关闭到期的浮动通知，返回是否有变化。
@@ -1982,7 +1994,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                        .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_note(relative_click.clone(), window, cx);
@@ -2051,8 +2063,8 @@ impl AppShell {
                             .rounded(px(6.))
                             .text_size(px(11.))
                             .cursor_pointer()
-                            .bg(if active { p.tint } else { p.surface2 })
-                            .text_color(if active { p.accent_text } else { p.fg2 })
+                            .bg(if active { p.surface3 } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg2 })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.knowledge.tag.as_deref() == Some(tag_click.as_str()) {
                                     this.knowledge.tag = None;
@@ -2351,7 +2363,7 @@ impl AppShell {
                         shell.git.checked.clear();
                         shell.panel = Panel::Files;
                         shell.side_open = true;
-                        shell.show_toast(format!(
+                        shell.show_background_notification(format!(
                             "已连接 {}",
                             session.connection.label_with_project()
                         ));
@@ -3336,8 +3348,8 @@ impl AppShell {
                         .py(px(5.))
                         .rounded(px(8.))
                         .cursor_pointer()
-                        .bg(if connected { p.tint } else { p.surface })
-                        .text_color(if connected { p.accent_text } else { p.fg })
+                        .bg(if connected { p.surface3 } else { p.surface })
+                        .text_color(p.fg)
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connect_remote(connection_click.clone(), cx);
@@ -3569,8 +3581,8 @@ impl AppShell {
                 .rounded(px(8.))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .bg(if active { p.tint } else { p.surface2 })
-                .text_color(if active { p.accent_text } else { p.fg2 })
+                .bg(if active { p.surface3 } else { p.surface2 })
+                .text_color(if active { p.fg } else { p.fg2 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let mut next = this.read_connect_form(cx);
                     next.set_kind(kind);
@@ -5309,6 +5321,14 @@ impl AppShell {
             .border_color(p.border)
             .flex_shrink_0()
             .child(logo)
+            .child(
+                // 应用图标旁的留白：可拖动窗口
+                div()
+                    .w(px(ACTIVITY_WIDTH))
+                    .h(px(10.))
+                    .flex_shrink_0()
+                    .window_control_area(WindowControlArea::Drag),
+            )
             .child(div().w(px(16.)).h(px(1.)).bg(p.border).my(px(2.)));
 
         for (index, panel) in Panel::ALL.into_iter().enumerate() {
@@ -5322,8 +5342,8 @@ impl AppShell {
                     .size(px(32.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .text_color(if active { p.accent_text } else { p.fg2 })
-                    .when(active, |this| this.bg(p.tint))
+                    .text_color(if active { p.fg } else { p.fg2 })
+                    .when(active, |this| this.bg(p.surface3))
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.notifications_open = false;
@@ -5346,12 +5366,8 @@ impl AppShell {
                 .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if terminal_active {
-                    p.accent_text
-                } else {
-                    p.fg2
-                })
-                .when(terminal_active, |this| this.bg(p.tint))
+                .text_color(if terminal_active { p.fg } else { p.fg2 })
+                .when(terminal_active, |this| this.bg(p.surface3))
                 .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
@@ -5374,12 +5390,8 @@ impl AppShell {
                 .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if self.notifications_open {
-                    p.accent_text
-                } else {
-                    p.fg2
-                })
-                .when(self.notifications_open, |this| this.bg(p.tint))
+                .text_color(if self.notifications_open { p.fg } else { p.fg2 })
+                .when(self.notifications_open, |this| this.bg(p.surface3))
                 .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notifications_open = !this.notifications_open;
@@ -5442,12 +5454,15 @@ impl AppShell {
                 .size(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if self.menu_open { p.accent_text } else { p.fg2 })
-                .when(self.menu_open, |this| this.bg(p.tint))
+                .text_color(if self.menu_open { p.fg } else { p.fg2 })
+                .when(self.menu_open, |this| this.bg(p.surface3))
                 .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.menu_open = !this.menu_open;
+                    if !this.menu_open {
+                        this.menu_sub = None;
+                    }
                     this.sync_preview_visibility(cx);
                     this.focus_handle.focus(window, cx);
                     cx.notify();
@@ -5564,7 +5579,7 @@ impl AppShell {
                             .text_size(px(12.))
                             .text_color(p.accent_text)
                             .cursor_pointer()
-                            .hover(move |style| style.bg(p.tint))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notifications.clear();
                                 cx.notify();
@@ -5755,18 +5770,50 @@ impl AppShell {
     }
 
     fn render_menu_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let items: Vec<(&'static str, CommandAction)> = vec![
-            ("打开文件夹…", CommandAction::OpenFolder),
-            ("保存", CommandAction::Save),
-            ("在文件中查找…", CommandAction::SearchPanel),
-            ("专注模式", CommandAction::ToggleFocusMode),
-            ("切换主题", CommandAction::ToggleTheme),
-            ("新建终端", CommandAction::NewTerminal),
-            ("任务", CommandAction::OpenTasks),
-            ("大纲", CommandAction::OpenOutline),
-            ("切换分屏", CommandAction::ToggleSplit),
-            ("切换行 Blame", CommandAction::ToggleBlame),
-            ("Git 提交窗口", CommandAction::GitCommit),
+        // 一级菜单：分组入口；每组展开二级菜单，功能增多时不会挤在一层
+        let groups: Vec<(&'static str, Vec<(&'static str, CommandAction)>)> = vec![
+            (
+                "文件",
+                vec![
+                    ("打开文件夹…", CommandAction::OpenFolder),
+                    ("保存", CommandAction::Save),
+                    ("最近项目", CommandAction::OpenRecent),
+                ],
+            ),
+            (
+                "编辑",
+                vec![
+                    ("在文件中查找…", CommandAction::SearchPanel),
+                    ("切换侧栏", CommandAction::ToggleSidebar),
+                ],
+            ),
+            (
+                "查看",
+                vec![
+                    ("专注模式", CommandAction::ToggleFocusMode),
+                    ("切换主题", CommandAction::ToggleTheme),
+                    ("切换分屏", CommandAction::ToggleSplit),
+                    ("切换行 Blame", CommandAction::ToggleBlame),
+                    ("大纲", CommandAction::OpenOutline),
+                ],
+            ),
+            (
+                "转到",
+                vec![
+                    ("知识库", CommandAction::OpenKnowledge),
+                    ("远程资源管理器", CommandAction::OpenRemote),
+                ],
+            ),
+            (
+                "运行",
+                vec![
+                    ("任务", CommandAction::OpenTasks),
+                    ("新建终端", CommandAction::NewTerminal),
+                    ("Git 提交窗口", CommandAction::GitCommit),
+                ],
+            ),
+        ];
+        let singles: Vec<(&'static str, CommandAction)> = vec![
             ("检查更新", CommandAction::CheckUpgrade),
             ("设置", CommandAction::OpenSettings),
             ("关于 OpenStark", CommandAction::About),
@@ -5785,7 +5832,37 @@ impl AppShell {
             .flex()
             .flex_col()
             .gap(px(2.));
-        for (label, action) in items {
+        for (label, _actions) in groups {
+            let open = self.menu_sub == Some(label);
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("menu-{label}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .text_color(p.fg)
+                    .cursor_pointer()
+                    .when(open, |this| this.bg(p.surface3))
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && this.menu_sub != Some(label) {
+                            this.menu_sub = Some(label);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu_sub = Some(label);
+                        cx.notify();
+                    }))
+                    .child(label)
+                    .child(Icon::new(IconName::ChevronRight).with_size(px(12.))),
+            );
+        }
+        panel = panel.child(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+        for (label, action) in singles {
             panel = panel.child(
                 div()
                     .id(SharedString::from(format!("menu-{label}")))
@@ -5795,8 +5872,15 @@ impl AppShell {
                     .text_color(p.fg)
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.surface3))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered && this.menu_sub.is_some() {
+                            this.menu_sub = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu_open = false;
+                        this.menu_sub = None;
                         this.run_command(action, cx);
                     }))
                     .child(label),
@@ -5805,15 +5889,108 @@ impl AppShell {
         panel.occlude()
     }
 
+    /// 主菜单二级面板：按分组列出具体命令。
+    fn render_menu_sub(
+        &self,
+        p: Palette,
+        group: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let items: &[(&str, CommandAction)] = match group {
+            "文件" => &[
+                ("打开文件夹…", CommandAction::OpenFolder),
+                ("保存", CommandAction::Save),
+                ("最近项目", CommandAction::OpenRecent),
+            ],
+            "编辑" => &[
+                ("在文件中查找…", CommandAction::SearchPanel),
+                ("切换侧栏", CommandAction::ToggleSidebar),
+            ],
+            "查看" => &[
+                ("专注模式", CommandAction::ToggleFocusMode),
+                ("切换主题", CommandAction::ToggleTheme),
+                ("切换分屏", CommandAction::ToggleSplit),
+                ("切换行 Blame", CommandAction::ToggleBlame),
+                ("大纲", CommandAction::OpenOutline),
+            ],
+            "转到" => &[
+                ("知识库", CommandAction::OpenKnowledge),
+                ("远程资源管理器", CommandAction::OpenRemote),
+            ],
+            "运行" => &[
+                ("任务", CommandAction::OpenTasks),
+                ("新建终端", CommandAction::NewTerminal),
+                ("Git 提交窗口", CommandAction::GitCommit),
+            ],
+            _ => &[],
+        };
+        let mut panel = div()
+            .id("menu-sub")
+            .absolute()
+            .left(px(ACTIVITY_WIDTH + 4. + 220. + 6.))
+            .bottom(px(40.))
+            .w(px(232.))
+            .max_h(px(420.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude()
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(p.fg_muted)
+                    .child(group),
+            );
+        for (label, action) in items.iter().copied() {
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("menu-sub-{label}")))
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .text_color(p.fg2)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu_open = false;
+                        this.menu_sub = None;
+                        this.run_command(action, cx);
+                    }))
+                    .child(label),
+            );
+        }
+        panel
+    }
+
     fn render_sidebar(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut header = h_flex()
+            .id("sidebar-drag-header")
             .h(px(48.))
             .px(px(16.))
             .justify_between()
             .text_color(p.fg)
             .text_size(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(self.panel.title());
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(self.panel.title()),
+            );
         match self.panel {
             Panel::Knowledge => {
                 header = header.child(tool_button(
@@ -6003,6 +6180,16 @@ impl AppShell {
                         this.context_menu = None;
                         cx.notify();
                     }
+                    if this.tab_overflow_open {
+                        this.tab_overflow_open = false;
+                        cx.notify();
+                    }
+                    if this.menu_open {
+                        this.menu_open = false;
+                        this.menu_sub = None;
+                        this.sync_preview_visibility(cx);
+                        cx.notify();
+                    }
                 }),
             )
             .on_drag_move::<SidebarDrag>(cx.listener(
@@ -6075,7 +6262,7 @@ impl AppShell {
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(p.fg2)
-                .when(selected, |this| this.bg(p.tint))
+                .when(selected, |this| this.bg(p.surface3))
                 .when(opened && !selected, |this| this.bg(p.surface2))
                 .hover(move |style| style.bg(p.surface3))
                 .when(show_tooltip, |this| {
@@ -6207,14 +6394,11 @@ impl AppShell {
                         .w(px(12.))
                         .child(
                             gpui_component::scroll::Scrollbar::vertical(&self.explorer_scroll)
-                                .mode(gpui_component::scroll::ScrollbarMode::Always)
+                                .mode(gpui_component::scroll::ScrollbarMode::Hover)
                                 .styles(|styles| {
                                     styles
                                         .track(|track| {
                                             track.width(px(10.)).bg(gpui::transparent_black())
-                                        })
-                                        .track_hover(|track| {
-                                            track.width(px(10.)).bg(p.surface3.opacity(0.6))
                                         })
                                         .thumb(|thumb| {
                                             thumb
@@ -6304,12 +6488,12 @@ impl AppShell {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .bg(if self.search.case_sensitive {
-                        p.tint
+                        p.surface3
                     } else {
                         p.surface2
                     })
                     .text_color(if self.search.case_sensitive {
-                        p.accent_text
+                        p.fg
                     } else {
                         p.fg2
                     })
@@ -6327,15 +6511,11 @@ impl AppShell {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .bg(if self.search.regex {
-                        p.tint
+                        p.surface3
                     } else {
                         p.surface2
                     })
-                    .text_color(if self.search.regex {
-                        p.accent_text
-                    } else {
-                        p.fg2
-                    })
+                    .text_color(if self.search.regex { p.fg } else { p.fg2 })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.search.regex = !this.search.regex;
                         cx.notify();
@@ -6350,15 +6530,11 @@ impl AppShell {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .bg(if self.search.whole_word {
-                        p.tint
+                        p.surface3
                     } else {
                         p.surface2
                     })
-                    .text_color(if self.search.whole_word {
-                        p.accent_text
-                    } else {
-                        p.fg2
-                    })
+                    .text_color(if self.search.whole_word { p.fg } else { p.fg2 })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.search.whole_word = !this.search.whole_word;
                         cx.notify();
@@ -6753,12 +6929,12 @@ impl AppShell {
                         .rounded(px(6.))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .bg(if sidebar_tab == 0 { p.tint } else { p.surface2 })
-                        .text_color(if sidebar_tab == 0 {
-                            p.accent_text
+                        .bg(if sidebar_tab == 0 {
+                            p.surface3
                         } else {
-                            p.fg2
+                            p.surface2
                         })
+                        .text_color(if sidebar_tab == 0 { p.fg } else { p.fg2 })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.sidebar_tab = 0;
                             cx.notify();
@@ -6775,12 +6951,12 @@ impl AppShell {
                         .rounded(px(6.))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .bg(if sidebar_tab == 1 { p.tint } else { p.surface2 })
-                        .text_color(if sidebar_tab == 1 {
-                            p.accent_text
+                        .bg(if sidebar_tab == 1 {
+                            p.surface3
                         } else {
-                            p.fg2
+                            p.surface2
                         })
+                        .text_color(if sidebar_tab == 1 { p.fg } else { p.fg2 })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.sidebar_tab = 1;
                             cx.notify();
@@ -7025,6 +7201,8 @@ impl AppShell {
     }
 
     fn render_tabbar(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // 标签栏可见容量：超出部分收进右侧下拉，保证中等窗口下标签栏不无限占宽
+        let visible_limit = if self.focus_mode { 8 } else { 6 };
         let mut strip = h_flex()
             .items_center()
             .gap(px(2.))
@@ -7032,7 +7210,7 @@ impl AppShell {
             .rounded(px(8.))
             .bg(p.surface2);
 
-        for index in 0..self.tabs.len() {
+        for index in 0..self.tabs.len().min(visible_limit) {
             let active = self.active_tab == index;
             let hovered = self.tab_hover == Some(index);
             let transient = self.tabs[index].transient;
@@ -7182,10 +7360,41 @@ impl AppShell {
             .border_b_1()
             .border_color(p.border)
             .when_some(left, |this, left| this.child(left))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(strip))
+            .child(
+                // 标签栏左侧留白：可拖动窗口
+                div()
+                    .w(px(10.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .flex_shrink(0.5)
+                    .overflow_hidden()
+                    .child(strip),
+            )
+            .child(
+                // 标签栏可显示宽度的边界：竖杠，左右各留拖动空间
+                div()
+                    .id("tab-width-divider")
+                    .w(px(1.))
+                    .h(px(24.))
+                    .flex_shrink_0()
+                    .mx(px(16.))
+                    .bg(p.border)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new("标签栏可显示的最大宽度").build(window, cx)
+                    }),
+            )
+            .when(self.tabs.len() > visible_limit, |this| {
+                this.child(self.render_tab_overflow(p, visible_limit, cx))
+            })
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(24.))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
@@ -7217,6 +7426,95 @@ impl AppShell {
                         p.danger,
                     )),
             )
+    }
+
+    /// 标签溢出下拉：显示未在标签栏中呈现的标签页。
+    fn render_tab_overflow(
+        &mut self,
+        p: Palette,
+        visible_limit: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hidden: Vec<(usize, String)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .skip(visible_limit)
+            .map(|(index, tab)| (index, tab.title.clone()))
+            .collect();
+        let open = self.tab_overflow_open;
+        let mut menu = div()
+            .id("tab-overflow-menu")
+            .absolute()
+            .top(px(34.))
+            .right(px(0.))
+            .w(px(220.))
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude();
+        for (index, title) in hidden {
+            let active = index == self.active_tab;
+            menu = menu.child(
+                div()
+                    .id(("tab-overflow-item", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .text_color(if active { p.fg } else { p.fg2 })
+                    .when(active, |this| this.bg(p.surface3))
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.tab_overflow_open = false;
+                        this.switch_tab(index, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    ),
+            );
+        }
+        div()
+            .id("tab-overflow")
+            .relative()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("tab-overflow-btn")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_color(if open { p.fg } else { p.fg2 })
+                    .when(open, |this| this.bg(p.surface3))
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .tooltip(move |window, cx| Tooltip::new("显示更多标签页").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tab_overflow_open = !this.tab_overflow_open;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(IconName::ChevronDown).with_size(px(14.))),
+            )
+            .when(open, |this| this.child(menu))
     }
 
     fn render_breadcrumb_for(&self, path: &Path, title: &str, p: Palette) -> impl IntoElement {
@@ -7286,8 +7584,8 @@ impl AppShell {
                     .rounded(px(8.))
                     .text_size(px(13.))
                     .cursor_pointer()
-                    .bg(if active { p.tint } else { p.side_bg })
-                    .text_color(if active { p.accent_text } else { p.fg2 })
+                    .bg(if active { p.surface3 } else { p.side_bg })
+                    .text_color(if active { p.fg } else { p.fg2 })
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_category = index;
@@ -8298,7 +8596,7 @@ impl AppShell {
                     .gap(px(6.))
                     .cursor_pointer()
                     .text_size(px(11.))
-                    .text_color(if amend { p.accent_text } else { p.fg2 })
+                    .text_color(if amend { p.fg } else { p.fg2 })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.git.amend = !this.git.amend;
                         cx.notify();
@@ -8461,12 +8759,12 @@ impl AppShell {
                                 .text_size(px(11.))
                                 .cursor_pointer()
                                 .bg(if self.git.ignore_whitespace {
-                                    p.tint
+                                    p.surface3
                                 } else {
                                     p.surface2
                                 })
                                 .text_color(if self.git.ignore_whitespace {
-                                    p.accent_text
+                                    p.fg
                                 } else {
                                     p.fg2
                                 })
@@ -8919,7 +9217,7 @@ impl AppShell {
                             .rounded(px(8.))
                             .cursor_pointer()
                             .text_size(px(13.))
-                            .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                            .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let split = this.overlay == OverlayMode::SplitOpen;
                                 this.overlay = OverlayMode::None;
@@ -8958,7 +9256,7 @@ impl AppShell {
                             .rounded(px(8.))
                             .cursor_pointer()
                             .text_size(px(13.))
-                            .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                            .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.overlay = OverlayMode::None;
                                 this.run_command(action, cx);
@@ -10151,6 +10449,14 @@ impl AppShell {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
                 if let Ok(check) = result {
+                    if check.available {
+                        // 后台发现新版本：写入通知历史
+                        shell.show_background_notification(format!(
+                            "发现新版本 {}（当前 {}）",
+                            check.latest,
+                            upgrade::current_version()
+                        ));
+                    }
                     shell.upgrade_check = Some(check);
                     cx.notify();
                 }
@@ -11232,6 +11538,36 @@ impl Render for AppShell {
                         let mut header_row = h_flex().items_center().flex_shrink_0();
                         header_row =
                             header_row.child(div().flex_1().min_w(px(0.)).child(breadcrumb));
+                        // 自动换行开关：作用于所有文本文件（log/txt 等长行尤其明显）
+                        let wrap_on = self.settings.editor.word_wrap;
+                        header_row = header_row.child(
+                            div()
+                                .id("editor-word-wrap")
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .mr(px(10.))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(8.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .text_color(if wrap_on { p.fg } else { p.fg2 })
+                                .when(wrap_on, |this| this.bg(p.surface3))
+                                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new("自动换行：长行在编辑区宽度内折行显示")
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.editor.word_wrap =
+                                        !this.settings.editor.word_wrap;
+                                    this.persist_settings();
+                                    cx.notify();
+                                }))
+                                .child(Icon::new(IconName::TextWrap).with_size(px(14.)))
+                                .child("自动换行"),
+                        );
                         if is_markdown {
                             header_row = header_row.child(
                                 h_flex()
@@ -11828,12 +12164,12 @@ impl Render for AppShell {
                                         .px(px(8.))
                                         .py(px(2.))
                                         .rounded(px(6.))
-                                        .bg(if preview_locked { p.tint } else { p.surface2 })
-                                        .text_color(if preview_locked {
-                                            p.accent_text
+                                        .bg(if preview_locked {
+                                            p.surface3
                                         } else {
-                                            p.fg2
+                                            p.surface2
                                         })
+                                        .text_color(if preview_locked { p.fg } else { p.fg2 })
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_preview_lock(cx);
@@ -12037,7 +12373,7 @@ impl Render for AppShell {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_size(px(12.))
-                            .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
+                            .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(TabContent::Terminal { sessions, active }) = this
@@ -12320,6 +12656,16 @@ impl Render for AppShell {
                         this.context_menu = None;
                         cx.notify();
                     }
+                    if this.tab_overflow_open {
+                        this.tab_overflow_open = false;
+                        cx.notify();
+                    }
+                    if this.menu_open {
+                        this.menu_open = false;
+                        this.menu_sub = None;
+                        this.sync_preview_visibility(cx);
+                        cx.notify();
+                    }
                 }),
             );
 
@@ -12341,6 +12687,9 @@ impl Render for AppShell {
         }
         if self.menu_open {
             root = root.child(self.render_menu_popover(p, cx));
+            if let Some(group) = self.menu_sub {
+                root = root.child(self.render_menu_sub(p, group, cx));
+            }
         }
         if self.notifications_open {
             root = root.child(self.render_notifications_popover(p, cx));
