@@ -33,7 +33,7 @@ try {
     if (-not (Test-Path $agentSource)) { throw "缺少 $agentSource，请先构建 openstark-agent" }
     Copy-Item -Path $agentSource -Destination $agent -Force
 
-    $version = "0.0.2"
+    $version = "0.0.3"
     $dist = Join-Path $root "dist"
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     $msi = Join-Path $dist "OpenStark-$version-x64.msi"
