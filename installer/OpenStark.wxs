@@ -26,6 +26,13 @@
     <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- 安装位置写入 ARP：通过自定义动作在 CostFinalize 后赋值，避免字面量引用 -->
+    <Property Id="ARPINSTALLLOCATION" Secure="yes" />
+    <CustomAction Id="SetArpInstallLocation" Property="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" />
+    <CustomAction Id="SetArpDisplayIcon" Property="ARPDISPLAYICON" Value="[INSTALLFOLDER]bin\OpenStark.exe,0" />
+    <Property Id="ARPCONTACT" Value="OpenStark" />
+    <Property Id="ARPDISPLAYICON" Secure="yes" />
+    <Property Id="ARPMANUFACTURER" Value="OpenStark" />
     <Property Id="DESKTOP_SHORTCUT" Value="1" />
     <Property Id="STARTMENU_SHORTCUT" Value="1" />
 
@@ -35,6 +42,8 @@
         <Directory Id="BINFOLDER" Name="bin">
           <Component Id="MainExecutable" Guid="*">
             <File Id="OpenStarkExe" Source="$(var.BinaryDir)\OpenStark.exe" KeyPath="yes" />
+            <!-- 应用路径注册：Win+R 输入 OpenStark 可直接启动 -->
+            <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\OpenStark.exe" Name="Path" Type="string" Value="[#OpenStarkExe]" />
           </Component>
           <Component Id="AgentsComponent" Guid="*">
             <File Id="OpenStarkAgent" Source="$(var.AgentDir)\openstark-agent" Name="openstark-agent" KeyPath="yes" />
@@ -43,6 +52,34 @@
         <!-- data/ 不声明为组件：升级只替换 bin/，data/ 由应用自管理，卸载后保留 -->
       </Directory>
     </StandardDirectory>
+
+
+    <!-- 通用文本文件默认打开方式：Markdown / 纯文本 / HTML / JSON -->
+    <Component Id="TextFileAssoc" Guid="*">
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.md" Type="string" Value="OpenStark Markdown 文档" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.md\DefaultIcon" Type="string" Value="[#OpenStarkExe],0" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.md\shell\open\command" Type="string" Value="&quot;[#OpenStarkExe]&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.txt" Type="string" Value="OpenStark 文本文件" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.txt\DefaultIcon" Type="string" Value="[#OpenStarkExe],0" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.txt\shell\open\command" Type="string" Value="&quot;[#OpenStarkExe]&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.html" Type="string" Value="OpenStark HTML 文档" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.html\DefaultIcon" Type="string" Value="[#OpenStarkExe],0" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.html\shell\open\command" Type="string" Value="&quot;[#OpenStarkExe]&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.json" Type="string" Value="OpenStark JSON 文件" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.json\DefaultIcon" Type="string" Value="[#OpenStarkExe],0" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\OpenStark.json\shell\open\command" Type="string" Value="&quot;[#OpenStarkExe]&quot; &quot;%1&quot;" />
+
+      <!-- 注册到“打开方式”候选列表，不强制抢占默认程序 -->
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\shell\open\command" Type="string" Value="&quot;[#OpenStarkExe]&quot; &quot;%1&quot;" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\SupportedTypes" Name=".md" Type="string" Value="" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\SupportedTypes" Name=".txt" Type="string" Value="" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\SupportedTypes" Name=".html" Type="string" Value="" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\SupportedTypes" Name=".htm" Type="string" Value="" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStark.exe\SupportedTypes" Name=".json" Type="string" Value="" />
+    </Component>
 
     <!-- 开始菜单快捷方式：开始菜单\OpenStark\OpenStark.lnk -->
     <StandardDirectory Id="ProgramMenuFolder">
@@ -78,6 +115,7 @@
     <Feature Id="Main" Title="OpenStark" Level="1">
       <ComponentRef Id="MainExecutable" />
       <ComponentRef Id="AgentsComponent" />
+      <ComponentRef Id="TextFileAssoc" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>
@@ -91,6 +129,8 @@
       Impersonate="yes"
       Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="SetArpInstallLocation" After="CostFinalize" />
+      <Custom Action="SetArpDisplayIcon" After="SetArpInstallLocation" />
       <Custom Action="UninstallBackupPrompt" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND UILevel&gt;=3" />
     </InstallExecuteSequence>
 

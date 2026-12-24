@@ -557,10 +557,18 @@ pub struct AppShell {
     >,
     /// 设置页左侧分类下标。
     settings_category: usize,
+    /// 设置页当前二级分类下标。
+    settings_sub: usize,
+    /// 设置页正文滚动位置。
+    settings_scroll: gpui::ScrollHandle,
     /// 侧栏当前宽度（px）。
     sidebar_width: f32,
     /// 侧栏拖动起点：(起始鼠标 x, 起始宽度)。
     sidebar_drag_origin: Option<(f32, f32)>,
+    /// 资源管理器滚动位置（用于绘制常显滚动条）。
+    explorer_scroll: gpui::ScrollHandle,
+    /// 待定位到文件树中的路径（渲染时滚动到该行）。
+    reveal_target: Option<PathBuf>,
     /// 资源管理器当前选中的路径。
     explorer_selected: Option<PathBuf>,
     /// 当前打开的右键菜单。
@@ -754,6 +762,10 @@ impl AppShell {
             settings_category: 0,
             sidebar_width,
             sidebar_drag_origin: None,
+            settings_sub: 0,
+            settings_scroll: gpui::ScrollHandle::new(),
+            explorer_scroll: gpui::ScrollHandle::new(),
+            reveal_target: None,
             explorer_selected: None,
             context_menu: None,
             tab_hover: None,
@@ -842,6 +854,15 @@ impl AppShell {
     }
 
     /// 仅让当前激活标签的预览子窗口可见，避免 WebView2 遮挡其它标签内容。
+    /// 是否有需要盖在 WebView2 之上的浮层（通知、菜单、输入框、对话框、右键菜单）。
+    fn popover_closed(&self) -> bool {
+        !self.notifications_open
+            && !self.menu_open
+            && self.overlay == OverlayMode::None
+            && self.prompt_state.is_none()
+            && self.context_menu.is_none()
+    }
+
     fn sync_preview_visibility(&self, cx: &mut Context<Self>) {
         let active = self.active_tab;
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -855,24 +876,15 @@ impl AppShell {
                 let visible = i == active
                     && !*show_source
                     && *md_mode != MdMode::Source
-                    && !self.notifications_open
-                    && !self.menu_open
-                    && self.overlay == OverlayMode::None;
+                    && self.popover_closed();
                 view.update(cx, |view, _| view.set_active(visible));
             }
             if let TabContent::Browser { view, .. } = &tab.content {
-                let visible = i == active
-                    && !self.notifications_open
-                    && !self.menu_open
-                    && self.overlay == OverlayMode::None;
+                let visible = i == active && self.popover_closed();
                 view.update(cx, |view, _| view.set_active(visible));
             }
             if let Some(view) = &tab.md_preview {
-                let visible = i == active
-                    && tab.md_mode != MdMode::Source
-                    && !self.notifications_open
-                    && !self.menu_open
-                    && self.overlay == OverlayMode::None;
+                let visible = i == active && tab.md_mode != MdMode::Source && self.popover_closed();
                 view.update(cx, |view, _| view.set_active(visible));
             }
         }
@@ -1751,7 +1763,7 @@ impl AppShell {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .bg(p.surface)
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_shelf(relative.clone(), window, cx);
                         }))
@@ -1825,7 +1837,7 @@ impl AppShell {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_color(p.accent_text)
-                            .hover(move |style| style.bg(p.surface2))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.knowledge.shelf = None;
                                 this.knowledge.tag = None;
@@ -1905,7 +1917,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_note(relative.clone(), window, cx);
                         }))
@@ -1971,7 +1983,7 @@ impl AppShell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_note(relative_click.clone(), window, cx);
                         }))
@@ -2080,7 +2092,7 @@ impl AppShell {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_color(p.accent_text)
-                            .hover(move |style| style.bg(p.surface2))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_knowledge_note(relative.clone(), window, cx);
                             }))
@@ -3096,7 +3108,7 @@ impl AppShell {
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(p.fg2)
-                .hover(move |style| style.bg(p.surface2))
+                .hover(move |style| style.bg(p.surface3))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_dir {
                         this.toggle_remote_dir(relative_click.clone(), cx);
@@ -3272,7 +3284,7 @@ impl AppShell {
                     .cursor_pointer()
                     .text_color(p.fg2)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.remote.collapsed.remove(&group_toggle) {
                             this.remote.collapsed.insert(group_toggle.clone());
@@ -3326,7 +3338,7 @@ impl AppShell {
                         .cursor_pointer()
                         .bg(if connected { p.tint } else { p.surface })
                         .text_color(if connected { p.accent_text } else { p.fg })
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connect_remote(connection_click.clone(), cx);
                         }))
@@ -3475,7 +3487,7 @@ impl AppShell {
                         .py(px(3.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if is_dir {
                                 this.toggle_remote_dir(relative.clone(), cx);
@@ -5190,6 +5202,21 @@ impl AppShell {
 // ---- 渲染 ----
 
 const ACTIVITY_WIDTH: f32 = 52.;
+
+/// 设置页分类与二级子分类（标签, 图标, 子分类）。
+const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
+    ("外观", IconName::Palette, &["主题", "资源管理器"]),
+    ("编辑器", IconName::Code, &["字体与排版", "编辑行为"]),
+    ("语言服务器", IconName::Server, &[]),
+    ("终端", IconName::SquareTerminal, &[]),
+    ("知识库", IconName::BookOpen, &[]),
+    (
+        "更新与最近项目",
+        IconName::Download,
+        &["版本更新", "最近项目"],
+    ),
+    ("快捷键", IconName::Keyboard, &[]),
+];
 const TABBAR_HEIGHT: f32 = 44.;
 const STATUS_HEIGHT: f32 = 30.;
 
@@ -5221,8 +5248,18 @@ fn tool_button(
     p: Palette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let _ = p;
-    div()
+    tool_button_with_tip(id, icon, "", p, on_click)
+}
+
+/// 带中文悬停提示的工具按钮（`tip` 为空时不显示提示）。
+fn tool_button_with_tip(
+    id: impl Into<gpui::ElementId>,
+    icon: IconName,
+    tip: &'static str,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let button = div()
         .id(id.into())
         .flex()
         .items_center()
@@ -5230,9 +5267,14 @@ fn tool_button(
         .size(px(24.))
         .rounded(px(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(p.surface2))
+        .hover(|style| style.bg(p.surface3))
         .on_click(on_click)
-        .child(Icon::new(icon).with_size(px(15.)))
+        .child(Icon::new(icon).with_size(px(15.)));
+    if tip.is_empty() {
+        button
+    } else {
+        button.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+    }
 }
 
 impl AppShell {
@@ -5282,7 +5324,7 @@ impl AppShell {
                     .cursor_pointer()
                     .text_color(if active { p.accent_text } else { p.fg2 })
                     .when(active, |this| this.bg(p.tint))
-                    .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.notifications_open = false;
                         this.handle_toggle_panel(panel, window, cx)
@@ -5310,7 +5352,7 @@ impl AppShell {
                     p.fg2
                 })
                 .when(terminal_active, |this| this.bg(p.tint))
-                .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.open_terminal(window, cx)
@@ -5338,7 +5380,7 @@ impl AppShell {
                     p.fg2
                 })
                 .when(self.notifications_open, |this| this.bg(p.tint))
-                .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notifications_open = !this.notifications_open;
                     this.menu_open = false;
@@ -5383,7 +5425,7 @@ impl AppShell {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(p.fg2)
-                .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.open_overlay(OverlayMode::Command, window, cx)
@@ -5402,7 +5444,7 @@ impl AppShell {
                 .cursor_pointer()
                 .text_color(if self.menu_open { p.accent_text } else { p.fg2 })
                 .when(self.menu_open, |this| this.bg(p.tint))
-                .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.menu_open = !this.menu_open;
@@ -5446,7 +5488,7 @@ impl AppShell {
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(8.))
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .child(
                         div()
                             .flex()
@@ -5706,7 +5748,7 @@ impl AppShell {
             .text_size(px(12.))
             .text_color(p.fg)
             .cursor_pointer()
-            .hover(move |style| style.bg(p.surface2))
+            .hover(move |style| style.bg(p.surface3))
             .on_click(on_click)
             .child(label)
             .into_any_element()
@@ -5752,7 +5794,7 @@ impl AppShell {
                     .rounded(px(6.))
                     .text_color(p.fg)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu_open = false;
                         this.run_command(action, cx);
@@ -5877,6 +5919,14 @@ impl AppShell {
             .tabs
             .get(self.active_tab)
             .and_then(|tab| tab.path.clone());
+        // 待定位行：渲染后滚动到该行
+        let reveal_index = self
+            .reveal_target
+            .as_ref()
+            .and_then(|target| rows.iter().position(|row| row.path == *target));
+        if reveal_index.is_some() {
+            self.reveal_target = None;
+        }
 
         let mut body = div()
             .flex()
@@ -5896,21 +5946,31 @@ impl AppShell {
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().flex_1().child(root_name));
         root_row = root_row
-            .child(tool_button(
+            .child(tool_button_with_tip(
+                "files-reveal",
+                IconName::Crosshair,
+                "定位当前打开文件在文件树中的位置",
+                p,
+                cx.listener(|this, _, _, cx| this.reveal_active_file(cx)),
+            ))
+            .child(tool_button_with_tip(
                 "files-new-file",
                 IconName::FilePlus,
+                "新建文件",
                 p,
                 cx.listener(|this, _, window, cx| this.prompt_new_file(window, cx)),
             ))
-            .child(tool_button(
+            .child(tool_button_with_tip(
                 "files-new-folder",
                 IconName::FolderPlus,
+                "新建文件夹",
                 p,
                 cx.listener(|this, _, window, cx| this.prompt_new_folder(window, cx)),
             ))
-            .child(tool_button(
+            .child(tool_button_with_tip(
                 "files-refresh",
                 IconName::RefreshCw,
+                "刷新文件树",
                 p,
                 cx.listener(|this, _, _, cx| {
                     this.workspace.refresh_file_index();
@@ -5922,11 +5982,15 @@ impl AppShell {
 
         let mut list = div()
             .id(("file-tree", version))
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
+            .w_full()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .scrollbar_width(px(0.))
+            .track_scroll(&self.explorer_scroll)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -5990,6 +6054,9 @@ impl AppShell {
                     .map(|(_, letter)| *letter)
             };
             let name_color = status_letter.map(|letter| git_status_color(letter, p));
+            if Some(index) == reveal_index {
+                self.explorer_scroll.scroll_to_item(index);
+            }
             let selected = selected_path.as_deref() == Some(path.as_path());
             let opened = active_path.as_deref() == Some(path.as_path());
             let full_name = row.name.clone();
@@ -5999,6 +6066,9 @@ impl AppShell {
                 .pl(px(8. + depth as f32 * indent))
                 .pr(px(6.))
                 .h(px(row_height))
+                .min_h(px(row_height))
+                .max_h(px(row_height))
+                .flex_shrink_0()
                 .gap(px(4.))
                 .items_center()
                 .rounded(px(6.))
@@ -6007,7 +6077,7 @@ impl AppShell {
                 .text_color(p.fg2)
                 .when(selected, |this| this.bg(p.tint))
                 .when(opened && !selected, |this| this.bg(p.surface2))
-                .hover(move |style| style.bg(p.surface2))
+                .hover(move |style| style.bg(p.surface3))
                 .when(show_tooltip, |this| {
                     this.tooltip(move |window, cx| {
                         Tooltip::new(full_name.clone()).build(window, cx)
@@ -6120,7 +6190,77 @@ impl AppShell {
             }
             list = list.child(row_el);
         }
-        body.child(list).into_any_element()
+        body.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .child(list)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .right(px(2.))
+                        .bottom(px(0.))
+                        .w(px(12.))
+                        .child(
+                            gpui_component::scroll::Scrollbar::vertical(&self.explorer_scroll)
+                                .mode(gpui_component::scroll::ScrollbarMode::Always)
+                                .styles(|styles| {
+                                    styles
+                                        .track(|track| {
+                                            track.width(px(10.)).bg(gpui::transparent_black())
+                                        })
+                                        .track_hover(|track| {
+                                            track.width(px(10.)).bg(p.surface3.opacity(0.6))
+                                        })
+                                        .thumb(|thumb| {
+                                            thumb
+                                                .width(px(6.))
+                                                .radius(px(3.))
+                                                .inset(px(2.))
+                                                .min_length(px(32.))
+                                                .bg(p.fg_muted.opacity(0.45))
+                                        })
+                                        .thumb_hover(|thumb| {
+                                            thumb
+                                                .width(px(10.))
+                                                .radius(px(5.))
+                                                .inset(px(0.))
+                                                .bg(p.fg2)
+                                        })
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
+    /// 定位当前打开文件：展开其父目录链并选中、滚动到对应行。
+    fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| tab.path.clone())
+        else {
+            self.show_toast("当前没有可定位的文件");
+            return;
+        };
+        if let Some(root) = self.workspace.root().map(|root| root.to_path_buf()) {
+            let mut dir = path.parent().map(|parent| parent.to_path_buf());
+            while let Some(current) = dir {
+                if !current.starts_with(&root) {
+                    break;
+                }
+                self.workspace.expand_dir(&current);
+                dir = current.parent().map(|parent| parent.to_path_buf());
+            }
+        }
+        self.explorer_selected = Some(path.clone());
+        self.reveal_target = Some(path);
+        cx.notify();
     }
 
     fn search_hit_open(
@@ -6313,7 +6453,7 @@ impl AppShell {
                     .py(px(4.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.search_hit_open(path.clone(), line as usize - 1, window, cx);
                     }))
@@ -6412,7 +6552,7 @@ impl AppShell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_new_branch(window, cx);
                         }))
@@ -6430,7 +6570,7 @@ impl AppShell {
                                 .rounded(px(6.))
                                 .cursor_pointer()
                                 .text_size(px(12.))
-                                .hover(move |style| style.bg(p.surface2))
+                                .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["pull"], cx);
                                 }))
@@ -6445,7 +6585,7 @@ impl AppShell {
                                 .rounded(px(6.))
                                 .cursor_pointer()
                                 .text_size(px(12.))
-                                .hover(move |style| style.bg(p.surface2))
+                                .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["push"], cx);
                                 }))
@@ -6460,7 +6600,7 @@ impl AppShell {
                                 .rounded(px(6.))
                                 .cursor_pointer()
                                 .text_size(px(12.))
-                                .hover(move |style| style.bg(p.surface2))
+                                .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["fetch"], cx);
                                 }))
@@ -6475,7 +6615,7 @@ impl AppShell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.branch_popover = false;
                             this.open_git_commit(cx);
@@ -6490,7 +6630,7 @@ impl AppShell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.stash_save_action(cx);
                         }))
@@ -6546,7 +6686,7 @@ impl AppShell {
                             .cursor_pointer()
                             .text_size(px(12.))
                             .text_color(if is_head { p.accent_text } else { p.fg2 })
-                            .hover(move |style| style.bg(p.surface2))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.checkout_branch_action(name.clone(), cx);
                             }))
@@ -6685,7 +6825,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.git.selected_tab = 1;
                             this.open_git_commit(cx);
@@ -6815,7 +6955,7 @@ impl AppShell {
                         .py(px(4.))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_commit_suggestion(candidate_click.clone(), window, cx);
                         }))
@@ -6939,6 +7079,20 @@ impl AppShell {
                             cx.notify();
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            // 双击临时标签：固定为正式标签
+                            if event.click_count >= 2
+                                && this.tabs.get(index).is_some_and(|tab| tab.transient)
+                            {
+                                this.tabs[index].transient = false;
+                                let title = this.tabs[index].title.clone();
+                                this.show_toast(format!("已固定 {title}"));
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.switch_tab(index, window, cx);
                     }))
@@ -6974,11 +7128,17 @@ impl AppShell {
                                     .rounded_full()
                                     .cursor_pointer()
                                     .text_color(p.fg_muted)
-                                    .hover(move |style| style.bg(p.surface2).text_color(p.fg))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_tab(index, window, cx);
-                                    }))
+                                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            // 双击不关闭标签（避免双击固定时误关闭）
+                                            if event.click_count() > 1 {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            this.close_tab(index, window, cx);
+                                        },
+                                    ))
                                     .child(Icon::new(IconName::X).with_size(px(11.))),
                             )
                         } else {
@@ -7022,36 +7182,7 @@ impl AppShell {
             .border_b_1()
             .border_color(p.border)
             .when_some(left, |this, left| this.child(left))
-            .child(div().max_w(px(680.)).overflow_hidden().child(strip))
-            .child(
-                div()
-                    .id("tab-new")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .text_color(p.fg2)
-                    .hover(move |style| style.bg(p.surface2))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.remote.session.is_some() {
-                            this.open_prompt(
-                                "新建远端文件（相对工作区路径）",
-                                "如 src/NewFile.java",
-                                "",
-                                PromptAction::RemoteNewFile,
-                                window,
-                                cx,
-                            );
-                        } else if this.workspace.root().is_some() {
-                            this.prompt_new_file(window, cx);
-                        } else {
-                            this.prompt_open_folder(cx);
-                        }
-                    }))
-                    .child(Icon::new(IconName::Plus).with_size(px(14.))),
-            )
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(strip))
             .child(
                 div()
                     .flex_1()
@@ -7120,16 +7251,7 @@ impl AppShell {
     }
 
     fn render_settings(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        const CATEGORIES: [(&str, IconName); 7] = [
-            ("外观", IconName::Palette),
-            ("编辑器", IconName::Code),
-            ("语言服务器", IconName::Server),
-            ("终端", IconName::SquareTerminal),
-            ("知识库", IconName::BookOpen),
-            ("更新与最近项目", IconName::Download),
-            ("快捷键", IconName::Keyboard),
-        ];
-        let category = self.settings_category.min(CATEGORIES.len() - 1);
+        let category = self.settings_category.min(SETTINGS_CATEGORIES.len() - 1);
         let settings = self.settings.clone();
 
         let mut nav = div()
@@ -7151,7 +7273,7 @@ impl AppShell {
                     .text_color(p.fg_muted)
                     .child("设置"),
             );
-        for (index, (label, icon)) in CATEGORIES.into_iter().enumerate() {
+        for (index, (label, icon, subs)) in SETTINGS_CATEGORIES.into_iter().enumerate() {
             let active = index == category;
             nav = nav.child(
                 div()
@@ -7166,37 +7288,91 @@ impl AppShell {
                     .cursor_pointer()
                     .bg(if active { p.tint } else { p.side_bg })
                     .text_color(if active { p.accent_text } else { p.fg2 })
-                    .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_category = index;
+                        this.settings_sub = 0;
                         cx.notify();
                     }))
                     .child(Icon::new(icon).with_size(px(16.)))
                     .child(label),
             );
+            // 二级分类：当前分类展开子项，点击滚动到对应设置分组
+            if active && !subs.is_empty() {
+                let mut sub_nav = div()
+                    .id(("settings-sub-nav", index))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .pl(px(26.))
+                    .pb(px(4.));
+                for (sub, sub_label) in subs.iter().enumerate() {
+                    let sub_active = self.settings_sub == sub;
+                    sub_nav = sub_nav.child(
+                        div()
+                            .id(SharedString::from(format!("settings-sub-{index}-{sub}")))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .text_color(if sub_active {
+                                p.accent_text
+                            } else {
+                                p.fg_muted
+                            })
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_sub = sub;
+                                cx.notify();
+                            }))
+                            .child(*sub_label),
+                    );
+                }
+                nav = nav.child(sub_nav);
+            }
         }
 
+        let sub = self
+            .settings_sub
+            .min(SETTINGS_CATEGORIES[category].2.len().saturating_sub(1));
+        let subs = SETTINGS_CATEGORIES[category].2;
         let mut body = div()
             .id("settings-body")
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
             .p(px(24.))
             .gap(px(16.))
             .bg(p.bg)
             .child(
-                div().max_w(px(760.)).flex().flex_col().gap(px(4.)).child(
-                    div()
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(CATEGORIES[category].0),
-                ),
+                div()
+                    .max_w(px(760.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SETTINGS_CATEGORIES[category].0),
+                    )
+                    .when(!subs.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.fg_muted)
+                                .child(subs[sub]),
+                        )
+                    }),
             );
 
-        let mut panel = div().flex().flex_col().gap(px(16.)).max_w(px(760.));
+        let mut groups: Vec<gpui::AnyElement> = Vec::new();
 
         match category {
             0 => {
@@ -7230,7 +7406,7 @@ impl AppShell {
                     options.into_any_element(),
                     p,
                 ));
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
 
                 let mut explorer = settings_group("资源管理器", p);
                 let mut indent_stepper = h_flex().items_center().gap(px(8.));
@@ -7308,7 +7484,7 @@ impl AppShell {
                     row_stepper.into_any_element(),
                     p,
                 ));
-                panel = panel.child(explorer);
+                groups.push(explorer.into_any_element());
             }
             1 => {
                 let mut group = settings_group("字体与排版", p);
@@ -7390,7 +7566,7 @@ impl AppShell {
                     tab_stepper.into_any_element(),
                     p,
                 ));
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
 
                 let mut behavior = settings_group("编辑行为", p);
                 behavior = behavior
@@ -7435,7 +7611,7 @@ impl AppShell {
                             .into_any_element(),
                         p,
                     ));
-                panel = panel.child(behavior);
+                groups.push(behavior.into_any_element());
             }
             2 => {
                 let mut group = settings_group("服务器路径（留空自动探测本机环境）", p);
@@ -7483,7 +7659,7 @@ impl AppShell {
                     let desc = format!("可执行文件：{}", kind.executable());
                     group = group.child(settings_row(label, &desc, control.into_any_element(), p));
                 }
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
             }
             3 => {
                 let mut group = settings_group("Shell", p);
@@ -7493,7 +7669,7 @@ impl AppShell {
                     Input::new(&self.settings_shell_input).into_any_element(),
                     p,
                 ));
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
             }
             4 => {
                 let mut group = settings_group("存储与备份", p);
@@ -7537,7 +7713,7 @@ impl AppShell {
                             .into_any_element(),
                         p,
                     ));
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
             }
             5 => {
                 let mut upgrade_group = settings_group("版本更新", p);
@@ -7635,7 +7811,7 @@ impl AppShell {
                         ));
                     }
                 }
-                panel = panel.child(upgrade_group);
+                groups.push(upgrade_group.into_any_element());
 
                 let mut recent_card = settings_group("最近项目", p);
                 if settings_recent_is_empty(&self.session) {
@@ -7666,7 +7842,7 @@ impl AppShell {
                                 .px(px(12.))
                                 .py(px(8.))
                                 .cursor_pointer()
-                                .hover(move |style| style.bg(p.surface2))
+                                .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_folder(target.clone(), cx);
                                 }))
@@ -7696,7 +7872,7 @@ impl AppShell {
                         );
                     }
                 }
-                panel = panel.child(recent_card);
+                groups.push(recent_card.into_any_element());
             }
             6 => {
                 let mut group = settings_group("全局快捷键（点击修改，格式如 ctrl-shift-p）", p);
@@ -7711,7 +7887,7 @@ impl AppShell {
                             .px(px(12.))
                             .py(px(8.))
                             .cursor_pointer()
-                            .hover(move |style| style.bg(p.surface2))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let current = this.settings.shortcuts.get(action).to_owned();
                                 this.prompt_state = Some(InputPrompt {
@@ -7740,20 +7916,27 @@ impl AppShell {
                             ),
                     );
                 }
-                panel = panel.child(group);
+                groups.push(group.into_any_element());
             }
             _ => {}
         }
 
+        let mut panel = div().flex().flex_col().gap(px(16.)).max_w(px(760.));
+        for (index, group) in groups.into_iter().enumerate() {
+            // 有二级分类时只显示当前子分类分组
+            if subs.is_empty() || index == sub {
+                panel = panel.child(group);
+            }
+        }
         body = body.child(panel);
 
         h_flex()
             .size_full()
             .items_start()
-            .bg(p.bg)
+            .bg(p.side_bg)
             .text_color(p.fg)
             .child(nav)
-            .child(body)
+            .child(div().flex_1().h_full().bg(p.bg).child(body))
     }
 
     fn render_git_commit(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7902,7 +8085,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .items_center()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .child(div().text_color(p.accent_text).child(graph))
                         .child(
                             div()
@@ -8097,7 +8280,7 @@ impl AppShell {
                         .py(px(4.))
                         .text_size(px(11.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_commit_suggestion(candidate_click.clone(), window, cx);
                         }))
@@ -8536,7 +8719,7 @@ impl AppShell {
                     .px(px(8.))
                     .py(px(1.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.goto_outline_line(line_no.saturating_sub(1), window, cx);
                     }))
@@ -8670,7 +8853,7 @@ impl AppShell {
                         .bg(p.surface)
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_folder(target.clone(), cx);
                         }))
@@ -8912,7 +9095,7 @@ fn git_folder_elements(
             .cursor_pointer()
             .text_size(px(12.))
             .text_color(p.fg2)
-            .hover(move |style| style.bg(p.surface2))
+            .hover(move |style| style.bg(p.surface3))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.git.collapsed_folders.remove(&path_toggle) {
                     this.git.collapsed_folders.insert(path_toggle.clone());
@@ -8993,7 +9176,7 @@ fn git_change_row(
         .rounded(px(6.))
         .cursor_pointer()
         .when(is_selected, |this| this.bg(p.surface2))
-        .hover(move |style| style.bg(p.surface2))
+        .hover(move |style| style.bg(p.surface3))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_git_file(file_for_click.clone(), cx);
             if !matches!(
@@ -9170,35 +9353,51 @@ fn bracket_match_ranges(
 
 fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
     let lower = name.to_ascii_lowercase();
-    let icon = if lower.ends_with(".java") {
-        IconName::FileCode
-    } else if lower.ends_with(".md") {
-        IconName::FileText
-    } else if lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".gif")
-        || lower.ends_with(".svg")
-        || lower.ends_with(".webp")
-    {
-        IconName::FileImage
-    } else if lower.ends_with(".json")
-        || lower.ends_with(".xml")
-        || lower.ends_with(".toml")
-        || lower.ends_with(".yml")
-        || lower.ends_with(".yaml")
-    {
-        IconName::Braces
-    } else if lower.ends_with(".html")
-        || lower.ends_with(".htm")
-        || lower.ends_with(".css")
-        || lower.ends_with(".ts")
-        || lower.ends_with(".tsx")
-        || lower.ends_with(".js")
-    {
-        IconName::Code
-    } else {
-        IconName::File
+    let extension = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    // 类型图标按扩展名归类：文档、代码、数据、图片、媒体、压缩包、字体、数据库等
+    let icon = match extension {
+        "java" | "kt" | "kts" | "scala" | "groovy" | "clj" => IconName::FileCode,
+        "rs" | "go" | "py" | "pyi" | "rb" | "php" | "cs" | "swift" | "lua" | "dart" | "m"
+        | "mm" | "pl" | "r" | "jl" | "hs" | "ex" | "exs" | "erl" | "zig" | "nim" => {
+            IconName::FileCode
+        }
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "svelte" => IconName::FileCode,
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => IconName::FileCode,
+        "css" | "scss" | "sass" | "less" | "styl" | "pcss" => IconName::FileCode,
+        "html" | "htm" | "xhtml" | "vue" | "ejs" | "hbs" | "pug" | "twig" => IconName::Code,
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "bat" | "cmd" | "awk" => {
+            IconName::SquareTerminal
+        }
+        "md" | "markdown" | "mdx" | "rst" | "adoc" | "org" | "tex" | "latex" | "txt" | "text"
+        | "log" | "csv" | "tsv" | "rtf" => IconName::FileText,
+        "json" | "jsonc" | "json5" | "xml" | "xsd" | "plist" | "toml" | "ini" | "cfg" | "conf"
+        | "properties" | "yml" | "yaml" | "env" | "lock" => IconName::Braces,
+        "sql" | "db" | "sqlite" | "sqlite3" | "mdb" => IconName::Database,
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "tif" | "tiff"
+        | "heic" | "avif" | "psd" | "ai" | "eps" | "raw" => IconName::FileImage,
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" => IconName::FileHeadphone,
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" => IconName::FilePlay,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => IconName::FileArchive,
+        "pdf" => IconName::FileText,
+        "doc" | "docx" | "dot" | "odt" => IconName::FileText,
+        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => IconName::FileChartColumn,
+        "ppt" | "pptx" | "odp" | "keynote" => IconName::FileChartPie,
+        "ttf" | "otf" | "woff" | "woff2" | "eot" => IconName::FileText,
+        "dll" | "exe" | "so" | "dylib" | "bin" | "a" | "lib" | "o" | "obj" => IconName::FileCog,
+        "gradle" | "mvn" | "cmake" | "mk" | "make" | "ninja" => IconName::FileCog,
+        "gitignore" | "gitattributes" | "gitmodules" | "editorconfig" | "dockerignore"
+        | "npmrc" | "nvmrc" => IconName::FileKey,
+        "pem" | "crt" | "cer" | "key" | "p12" | "pfx" | "asc" | "gpg" => IconName::FileKey,
+        "patch" | "diff" => IconName::FileDiff,
+        _ => {
+            if lower.ends_with("dockerfile") || lower.ends_with("makefile") {
+                IconName::FileCog
+            } else if lower.ends_with("license") || lower.ends_with("readme") {
+                IconName::FileText
+            } else {
+                IconName::File
+            }
+        }
     };
     div()
         .flex()
@@ -9475,6 +9674,8 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.prompt_state = Some(InputPrompt { title, action });
+        // 输入浮层打开时隐藏 WebView2，避免子窗口盖住对话框
+        self.sync_preview_visibility(cx);
         let placeholder: SharedString = placeholder.to_owned().into();
         self.prompt_input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);
@@ -9486,6 +9687,7 @@ impl AppShell {
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt_state = None;
+        self.sync_preview_visibility(cx);
         self.prompt_input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.focus_editor(window, cx);
@@ -9533,6 +9735,15 @@ impl AppShell {
                 {
                     *url = value.clone();
                     view.update(cx, |view, _| view.navigate_url(&value));
+                }
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    let trimmed = value
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .to_owned();
+                    if !trimmed.is_empty() {
+                        tab.title = trimmed;
+                    }
                 }
             }
             PromptAction::Rename(path) => match self.workspace.rename(&path, &value) {
@@ -10079,7 +10290,7 @@ impl AppShell {
                     .py(px(3.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.goto_outline_line(line, window, cx);
                     }))
@@ -10260,7 +10471,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if remote {
                                 this.open_remote_file_at(relative.clone(), line, cx);
@@ -10348,7 +10559,7 @@ impl AppShell {
                     .rounded(px(8.))
                     .cursor_pointer()
                     .bg(p.surface)
-                    .hover(move |style| style.bg(p.surface2))
+                    .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_task(task_bg.clone(), cx);
                     }))
@@ -11827,7 +12038,7 @@ impl Render for AppShell {
                             .cursor_pointer()
                             .text_size(px(12.))
                             .when(selected, |this| this.bg(p.tint).text_color(p.accent_text))
-                            .hover(move |style| style.bg(p.surface2))
+                            .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(TabContent::Terminal { sessions, active }) = this
                                     .tabs
@@ -12166,7 +12377,7 @@ impl Render for AppShell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .hover(move |style| style.bg(p.surface2))
+                        .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.references = None;
                             this.jump_to_location(path.clone(), line, window, cx);
@@ -12354,7 +12565,7 @@ impl Render for AppShell {
                         .rounded_full()
                         .cursor_pointer()
                         .text_color(p.fg_muted)
-                        .hover(move |style| style.bg(p.surface2).text_color(p.fg))
+                        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {

@@ -165,8 +165,9 @@ impl Workspace {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            // 空目录链（唯一子项也是目录且没有文件）合并为 a/b/c 一行显示。
-            if is_dir {
+            let mut expanded = is_dir && self.expanded.contains(&path);
+            // 目录链合并只在展开后逐层生效：收起时只显示当前目录名，展开一层才合并下一层。
+            if expanded {
                 while let Some(child) = single_child_dir(&path) {
                     let child_name = child
                         .file_name()
@@ -174,9 +175,12 @@ impl Workspace {
                         .unwrap_or_default();
                     name = format!("{name}/{child_name}");
                     path = child;
+                    if !self.expanded.contains(&path) {
+                        expanded = false;
+                        break;
+                    }
                 }
             }
-            let expanded = self.expanded.contains(&path);
             rows.push(TreeRow {
                 relative: relative_path(root, &path),
                 path: path.clone(),
@@ -505,14 +509,29 @@ mod tests {
         assert!(rows.iter().any(|row| row.name == "pom.xml"));
         assert!(!rows.iter().any(|row| row.name == "target"));
 
-        // src/main/java 为单子目录链，合并为一行显示
+        // 收起时只显示 src；展开后才合并为 src/main/java
         let src = rows
             .iter()
-            .find(|row| row.name == "src/main/java")
-            .expect("compacted src/main/java")
+            .find(|row| row.name == "src")
+            .expect("collapsed src")
             .clone();
         assert_eq!(src.depth, 0);
         workspace.toggle_dir(&src.path);
+        let rows = workspace.tree_rows();
+        let merged = rows
+            .iter()
+            .find(|row| row.name == "src/main")
+            .expect("merged src/main")
+            .clone();
+        assert_eq!(merged.depth, 0);
+        workspace.toggle_dir(&merged.path);
+        let rows = workspace.tree_rows();
+        let merged = rows
+            .iter()
+            .find(|row| row.name == "src/main/java")
+            .expect("merged src/main/java")
+            .clone();
+        workspace.toggle_dir(&merged.path);
         let rows = workspace.tree_rows();
         let file = rows
             .iter()
@@ -561,16 +580,43 @@ mod tests {
         let dir = temp_project("compact");
         std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
         std::fs::write(dir.join("a/b/c/Note.md"), "# note").unwrap();
-        let workspace = Workspace::open(&dir);
+        let mut workspace = Workspace::open(&dir);
+        // 收起时只显示首层目录名
         let rows = workspace.tree_rows();
         let row = rows
             .iter()
-            .find(|row| row.name == "a/b/c")
-            .expect("compacted row");
+            .find(|row| row.name == "a")
+            .expect("collapsed row")
+            .clone();
         assert!(row.is_dir);
-        assert_eq!(row.relative, "a/b/c");
-        // 合并链只占一行，不再出现 a 或 a/b 单独行
-        assert!(!rows.iter().any(|row| row.name == "a" || row.name == "a/b"));
+        assert_eq!(row.relative, "a");
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.name == "a/b" || row.name == "a/b/c")
+        );
+
+        // 展开一层后合并下一层，链上的目录不再单独成行
+        workspace.toggle_dir(&row.path);
+        let rows = workspace.tree_rows();
+        let merged = rows
+            .iter()
+            .find(|row| row.name == "a/b")
+            .expect("merged row after expand");
+        assert!(merged.is_dir);
+        assert_eq!(merged.relative, "a/b");
+        assert!(!merged.expanded);
+        let merged = merged.clone();
+        workspace.toggle_dir(&merged.path);
+        let rows = workspace.tree_rows();
+        let deepest = rows
+            .iter()
+            .find(|row| row.name == "a/b/c")
+            .expect("merged row after expand")
+            .clone();
+        workspace.toggle_dir(&deepest.path);
+        let rows = workspace.tree_rows();
+        assert!(rows.iter().any(|row| row.name == "Note.md"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
