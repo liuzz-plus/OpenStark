@@ -99,12 +99,12 @@ input, textarea { font: inherit; color: inherit; }
 /* 主体：应用工具栏（合并应用图标）+ 可收起列表栏 + 主区 */
 .win-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .activity {
-  width: 52px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3);
+  width: 52px; flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
   padding: var(--sp-4) 0 var(--sp-3); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur));
   border-right: 1px solid var(--border); z-index: 1;
 }
 .act-spacer { flex: 1; }
-.act-sep { width: 16px; height: 1px; background: var(--border-strong); margin: var(--sp-1) 0; flex: none; }
+.act-sep { width: 20px; height: 2px; background: var(--border-strong); margin: 0; flex: none; -webkit-app-region: drag; }
 .act-btn {
   width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2);
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); position: relative; flex: none;
@@ -208,13 +208,16 @@ input, textarea { font: inherit; color: inherit; }
 .tabbar { display: flex; align-items: center; gap: var(--sp-3); height: 44px; padding: 0 var(--sp-7); background: var(--bg-side); backdrop-filter: blur(var(--glass-blur)); border-bottom: 1px solid var(--border); flex: none; position: relative; z-index: 2; }
 .tab-left { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
 .tab-left .drag-gap, .act-drag-gap { -webkit-app-region: drag; }
-.tab-center { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: var(--sp-2); }
-.tab-max-divider { flex: none; width: 1px; height: 24px; background: var(--border-strong); margin: 0 var(--sp-4); opacity: 0.9; }
+.tab-center { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
+.tab-center .tab-scroll { flex: 0 1 auto; }
+.tab-center .tab-spacer { flex: 1; min-width: 0; }
+.tab-max-divider { flex: none; width: 2px; height: 18px; background: var(--border-strong); margin: 0 var(--sp-2); border-radius: 1px; -webkit-app-region: drag; }
+.tab-right-gap { flex: 1; min-width: 24px; height: 100%; -webkit-app-region: drag; }
 .tab-overflow { position: relative; flex: none; }
 .tab-overflow button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--fg-2); }
 .tab-overflow button:hover { background: var(--surface-3); color: var(--fg); }
 .tab-overflow[data-open] button { background: var(--surface-3); color: var(--fg); }
-.tab-overflow-pop { position: absolute; top: 34px; right: 0; width: 220px; max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 2px; z-index: 75; }
+.tab-overflow-pop { position: absolute; top: 34px; right: 0; width: 220px; max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-float); padding: var(--sp-2); display: flex; flex-direction: column; gap: 2px; z-index: 90; }
 .tab-overflow-pop button { width: 100%; height: auto; min-height: 30px; justify-items: start; justify-content: flex-start; display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); font-size: 12px; color: var(--fg-2); text-align: left; }
 .tab-overflow-pop button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-overflow-pop button[aria-current="true"] { background: var(--surface-3); color: var(--fg); }
@@ -609,8 +612,8 @@ input, textarea { font: inherit; color: inherit; }
 .tree-scroll::-webkit-scrollbar { width: 10px; }
 .tree-scroll::-webkit-scrollbar-track { background: transparent; }
 .tree-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 5px; border: 2px solid transparent; background-clip: content-box; min-height: 40px; transition: background-color var(--t-fast) var(--ease); }
-.side-body:hover::-webkit-scrollbar-thumb, .side-body.tree-scroll:hover::-webkit-scrollbar-thumb { background: var(--fg-muted); border-width: 1px; background-clip: content-box; }
-.side-body::-webkit-scrollbar-thumb:hover { background: var(--fg-2); border-width: 0; }
+.sidebar:hover .tree-scroll::-webkit-scrollbar-thumb { background: var(--fg-muted); border-width: 1px; background-clip: content-box; }
+.tree-scroll::-webkit-scrollbar-thumb:hover { background: var(--fg-2); border-width: 0; }
 
 /* 设置二级分类：分类下的子分组入口 */
 .settings-nav .nav-sub { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 4px 26px; }
@@ -640,6 +643,11 @@ input, textarea { font: inherit; color: inherit; }
 .set-row:last-child { border-bottom: 0; }
 .set-row label { color: var(--fg); font-size: 13px; }
 .set-row .set-desc { color: var(--fg-muted); font-size: 12px; margin-top: var(--sp-1); }
+.type-override { display: flex; align-items: center; gap: var(--sp-2); }
+.type-override select { max-width: 170px; }
+.type-override input[type="number"] { width: 64px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-2); font-family: var(--font-mono); }
+.btn-mini { padding: var(--sp-1) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--fg-2); }
+.btn-mini:hover { background: var(--surface-3); color: var(--fg); }
 .set-row select, .set-row input[type="text"] { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: 13px; width: 100%; max-width: 380px; }
 .set-row select:focus, .set-row input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .set-row .switch { justify-self: start; }
@@ -1090,13 +1098,14 @@ input, textarea { font: inherit; color: inherit; }
               <span class="tab-x" aria-hidden="true">×</span>
             </button>
             </div>
-            <span class="tab-max-divider" aria-hidden="true" title="标签栏可显示的最大宽度"></span>
+            <span class="tab-spacer" aria-hidden="true"></span>
             <div class="tab-overflow" id="tab-overflow" hidden>
               <button type="button" aria-label="显示更多标签页" aria-haspopup="menu" aria-expanded="false" aria-controls="tab-overflow-pop" title="更多标签页">
                 <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="tab-overflow-pop" id="tab-overflow-pop" role="menu" aria-label="更多标签页" hidden></div>
             </div>
+            <span class="tab-max-divider" aria-hidden="true" title="标签栏可显示的最大宽度（拖动窗口）"></span>
           </div>
           <div class="tab-right">
         <div class="win-actions">
@@ -1459,16 +1468,48 @@ input, textarea { font: inherit; color: inherit; }
                   <div class="set-group">
                     <div class="set-group-title">字体与排版</div>
                     <div class="set-row">
-                      <div><label for="set-font">字体</label><div class="set-desc">用于代码与终端</div></div>
-                      <select id="set-font"><option>Cascadia Code</option><option>JetBrains Mono</option><option>Consolas</option></select>
+                      <div><label for="set-font">编辑器字体</label><div class="set-desc">默认 JetBrains Mono，可填写本机已安装的其他等宽字体</div></div>
+                      <select id="set-font"><option selected>JetBrains Mono</option><option>Cascadia Code</option><option>Consolas</option><option>Fira Code</option><option>自定义…</option></select>
                     </div>
                     <div class="set-row">
                       <div><label>字号</label><div class="set-desc">13px 为默认值，范围 9–28px</div></div>
                       <div class="set-stepper"><button aria-label="减小字号">−</button><span class="val">13</span><button aria-label="增大字号">＋</button></div>
                     </div>
                     <div class="set-row">
+                      <div><label>行高</label><div class="set-desc">按字号倍数计算，默认 1.55</div></div>
+                      <div class="set-stepper"><button aria-label="减小行高">−</button><span class="val">1.55</span><button aria-label="增大行高">＋</button></div>
+                    </div>
+                    <div class="set-row">
                       <div><label for="set-tab">缩进宽度</label><div class="set-desc">Tab 宽度与空格转换</div></div>
                       <select id="set-tab"><option>4 空格</option><option>2 空格</option></select>
+                    </div>
+                  </div>
+                  <div class="set-group">
+                    <div class="set-group-title">按文件类型覆盖</div>
+                    <div class="set-row">
+                      <div><label for="type-md-font">Markdown</label><div class="set-desc">覆盖全局字体与字号，留空表示继承</div></div>
+                      <div class="type-override">
+                        <select id="type-md-font"><option>继承</option><option selected>JetBrains Mono</option></select>
+                        <input type="number" min="9" max="28" value="14" aria-label="Markdown 字号">
+                      </div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="type-log-font">日志 / TXT</label><div class="set-desc">长日志常用更小字号与更大行高</div></div>
+                      <div class="type-override">
+                        <select id="type-log-font"><option>继承</option><option selected>Cascadia Code</option></select>
+                        <input type="number" min="9" max="28" value="12" aria-label="日志字号">
+                      </div>
+                    </div>
+                    <div class="set-row">
+                      <div><label for="type-json-font">JSON / YAML</label><div class="set-desc">数据文件可单独指定</div></div>
+                      <div class="type-override">
+                        <select id="type-json-font"><option selected>继承</option><option>JetBrains Mono</option></select>
+                        <input type="number" min="9" max="28" value="13" aria-label="JSON 字号">
+                      </div>
+                    </div>
+                    <div class="set-row">
+                      <div><label>新增类型</label><div class="set-desc">按扩展名添加一组字体/字号/行高覆盖</div></div>
+                      <div class="type-override"><input type="text" placeholder="如 .sql" aria-label="扩展名"><button class="btn-mini" type="button">添加</button></div>
                     </div>
                   </div>
                   <div class="set-group">
@@ -1590,10 +1631,12 @@ input, textarea { font: inherit; color: inherit; }
           <button class="sb-btn sb-secondary" title="问题" data-side-target="problems"><span class="sb-item">⊗1 ⚠1</span></button>
           <span class="spacer"></span>
           <button class="sb-btn" data-side-target="remote" id="remote-status">本地 · order-service</button>
-          <button class="sb-btn" title="Tab 宽度">空格: 4</button>
-          <button class="sb-btn" title="编码">UTF-8</button>
-          <button class="sb-btn" title="换行符">LF</button>
-          <button class="sb-btn" title="语言模式">Java</button>
+          <button class="sb-btn sb-size-info" title="文件大小 / 行数 / 字数">12.4 KB · 36 行 · 1,204 字</button>
+          <button class="sb-btn" title="缩进宽度（点击修改）" data-sb="tab">空格: 4</button>
+          <button class="sb-btn" title="字符集（点击修改）" data-sb="encoding">UTF-8</button>
+          <button class="sb-btn" title="换行符（点击修改）" data-sb="eol">LF</button>
+          <button class="sb-btn sb-secondary" title="语言模式">Java</button>
+          <button class="sb-btn sb-secondary" title="应用内存占用" id="sb-memory">128.4 M</button>
         </div>
       </section>
     </div>
@@ -2131,9 +2174,11 @@ input, textarea { font: inherit; color: inherit; }
       var base = row.dataset.path || '';
       var isDir = !!hasGroup;
       var folder = isDir ? base : base.split('/').slice(0, -1).join('/');
+      // 提示里给具体目录路径，而不是“当前选中文件夹”
+      var target = folder ? ('order-service/' + folder) : 'order-service';
       var items = [
-        { label: '新建文件', action: function () { toast('在 ' + (folder || '工作区根目录') + ' 下新建文件（演示）'); } },
-        { label: '新建文件夹', action: function () { toast('在 ' + (folder || '工作区根目录') + ' 下新建文件夹（演示）'); } },
+        { label: '新建文件', action: function () { toast('新建文件到 ' + target + '/（演示）'); } },
+        { label: '新建文件夹', action: function () { toast('新建文件夹到 ' + target + '/（演示）'); } },
         { sep: true },
         { label: '重命名', action: function () { toast('重命名：' + (row.dataset.path || row.dataset.openFile || '') + '（演示）'); } },
         { label: '删除', danger: true, action: function () { var li = row.closest('li'); if (li) li.remove(); toast('已删除（演示）'); } },
@@ -2161,7 +2206,8 @@ input, textarea { font: inherit; color: inherit; }
     if (label === '新建文件' || label === '新建文件夹') {
       b.addEventListener('click', function () {
         var base = state.selectedPath || '';
-        toast('在 ' + (base || '工作区根目录') + ' 下' + label + '（演示）');
+        var target = base ? ('order-service/' + base) : 'order-service';
+        toast(label + '：' + target + '/（演示）');
       });
     }
   });
@@ -2319,15 +2365,51 @@ input, textarea { font: inherit; color: inherit; }
     openBrowserTab(href);
   });
 
-  // 自动换行开关：作用于当前视图内所有编辑区
+  // 自动换行开关：只作用于当前文件，不修改全局默认设置
   $$('[data-wrap-toggle]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var view = btn.closest('.view');
       var on = btn.getAttribute('aria-pressed') !== 'true';
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.dataset.localWrap = on ? '1' : '0';
       var body = view ? view.querySelector('.codebody') : null;
       if (body) { if (on) body.setAttribute('data-wrap', ''); else body.removeAttribute('data-wrap'); }
-      toast(on ? '已开启自动换行' : '已关闭自动换行');
+      toast((on ? '本文件已开启' : '本文件已关闭') + '自动换行（不影响默认设置）');
+    });
+  });
+
+  // 底栏：内存占用（<10G 用 M，≥10G 用 G 保留两位）
+  var memEl = $('#sb-memory');
+  function fmtMem(mb) {
+    return mb >= 10 * 1024 ? (mb / 1024).toFixed(2) + ' G' : mb.toFixed(1) + ' M';
+  }
+  if (memEl) {
+    var memMb = 128.4;
+    memEl.textContent = fmtMem(memMb);
+    setInterval(function () {
+      memMb += (Math.random() - 0.35) * 4;
+      if (memMb < 80) memMb = 80;
+      memEl.textContent = fmtMem(memMb);
+    }, 2000);
+  }
+
+  // 底栏可修改项（原型：点击循环切换）
+  state.tabSize = 4;
+  $$('[data-sb]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var kind = b.dataset.sb;
+      if (kind === 'tab') {
+        var sizes = [2, 4, 8];
+        state.tabSize = sizes[(sizes.indexOf(state.tabSize) + 1) % sizes.length];
+        b.textContent = '空格: ' + state.tabSize;
+      } else if (kind === 'encoding') {
+        var encs = ['UTF-8', 'GBK', 'UTF-16LE'];
+        var i = encs.indexOf(b.textContent);
+        b.textContent = encs[(i + 1) % encs.length];
+      } else {
+        b.textContent = b.textContent === 'LF' ? 'CRLF' : 'LF';
+      }
+      toast('已切换为 ' + b.textContent + '（演示）');
     });
   });
 
@@ -2589,7 +2671,7 @@ input, textarea { font: inherit; color: inherit; }
     });
   });
 
-  // 设置二级分类：点击子项滚动到对应分组
+  // 设置页：一级分类之间切换不影响各分类已展开的下级状态（原型演示为静态展示）
   $$('.settings-nav .nav-sub button').forEach(function (b) {
     b.addEventListener('click', function (e) {
       e.stopPropagation();

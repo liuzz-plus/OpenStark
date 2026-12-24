@@ -49,8 +49,14 @@ impl ThemePreference {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EditorSettings {
+    /// 编辑器等宽字体家族（空表示使用内置默认 JetBrains Mono → Consolas 回退）。
+    pub font_family: String,
     /// 字号（px）。
     pub font_size: f32,
+    /// 行高倍数（相对字号）。
+    pub line_height: f32,
+    /// 按文件类型的字体覆盖（扩展名 → 覆盖项，扩展名不带点）。
+    pub type_overrides: Vec<TypeFontOverride>,
     /// 缩进宽度。
     pub tab_size: usize,
     /// 自动换行。
@@ -64,11 +70,57 @@ pub struct EditorSettings {
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
+            font_family: String::new(),
             font_size: 13.0,
+            line_height: 1.55,
+            type_overrides: Vec::new(),
             tab_size: 4,
             word_wrap: false,
             auto_close_brackets: true,
             smart_indent: true,
+        }
+    }
+}
+
+/// 单一文件类型的字体覆盖。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TypeFontOverride {
+    /// 扩展名，不含前导点（如 `md`、`log`、`sql`）。
+    pub extension: String,
+    /// 字体家族（空表示继承全局）。
+    pub font_family: String,
+    /// 字号（0 表示继承全局）。
+    pub font_size: f32,
+    /// 行高倍数（0 表示继承全局）。
+    pub line_height: f32,
+}
+
+impl TypeFontOverride {
+    /// 该扩展名下生效的字号。
+    pub fn size_for(&self, global: f32) -> f32 {
+        if self.font_size > 0. {
+            self.font_size
+        } else {
+            global
+        }
+    }
+
+    /// 该扩展名下生效的行高倍数。
+    pub fn line_height_for(&self, global: f32) -> f32 {
+        if self.line_height > 0. {
+            self.line_height
+        } else {
+            global
+        }
+    }
+
+    /// 该扩展名下生效的字体家族。
+    pub fn family_for<'a>(&'a self, global: &'a str) -> &'a str {
+        if self.font_family.is_empty() {
+            global
+        } else {
+            &self.font_family
         }
     }
 }
