@@ -47,6 +47,10 @@ pub struct Workspace {
     version: u64,
     /// 是否已排队一次防抖刷新。
     refresh_scheduled: bool,
+    /// 工作区项目配置（`.openstark/workspace.toml`）。
+    config: crate::workspace_config::WorkspaceConfig,
+    /// 工作区本机状态（`.openstark/state.toml`）：展开目录与字符集记忆。
+    state: crate::workspace_config::WorkspaceState,
 }
 
 impl Default for Workspace {
@@ -66,6 +70,8 @@ impl Workspace {
             events: None,
             version: 0,
             refresh_scheduled: false,
+            config: Default::default(),
+            state: Default::default(),
         }
     }
 
@@ -74,11 +80,69 @@ impl Workspace {
         let root = root.into();
         let mut workspace = Self::new();
         workspace.root = Some(root.clone());
-        workspace.expanded.insert(root);
+        workspace.config = crate::workspace_config::WorkspaceConfig::load(&root);
+        workspace.state = crate::workspace_config::WorkspaceState::load(&root);
+        // 根目录始终展开；其余已展开目录从工作区状态恢复
+        workspace.expanded.insert(root.clone());
+        for rel in &workspace.state.expanded_dirs {
+            let path = root.join(rel);
+            if path.is_dir() {
+                workspace.expanded.insert(path);
+            }
+        }
         workspace.start_watcher();
         workspace.refresh_file_index();
         workspace.version += 1;
         workspace
+    }
+
+    /// 工作区项目配置。
+    pub fn config(&self) -> &crate::workspace_config::WorkspaceConfig {
+        &self.config
+    }
+
+    /// 工作区状态（只读）。
+    pub fn state(&self) -> &crate::workspace_config::WorkspaceState {
+        &self.state
+    }
+
+    /// 工作区状态（可修改字符集记忆，修改后需调用 [`Self::save_encoding_state`]）。
+    pub fn state_mut(&mut self) -> &mut crate::workspace_config::WorkspaceState {
+        &mut self.state
+    }
+
+    /// 把字符集记忆写入 `.openstark/state.toml`（保留已展开目录）。
+    pub fn save_encoding_state(&self) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let mut state = self.state.clone();
+        state.expanded_dirs = self
+            .expanded
+            .iter()
+            .filter(|path| path.as_path() != root)
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect();
+        state.expanded_dirs.sort();
+        let _ = state.save(root);
+    }
+
+    /// 把当前展开目录写入 `.openstark/state.toml`。
+    pub fn save_state(&self) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let mut state = self.state.clone();
+        state.expanded_dirs = self
+            .expanded
+            .iter()
+            .filter(|path| path.as_path() != root)
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect();
+        state.expanded_dirs.sort();
+        let _ = state.save(root);
     }
 
     /// 工作区根目录。
@@ -202,12 +266,22 @@ impl Workspace {
             self.expanded.insert(path.to_path_buf());
         }
         self.version += 1;
+        self.save_state();
     }
 
     /// 展开目录（用于定位文件）。
     pub fn expand_dir(&mut self, path: &Path) {
         if self.expanded.insert(path.to_path_buf()) {
             self.version += 1;
+            self.save_state();
+        }
+    }
+
+    /// 收起指定目录（保留其父级展开状态）。
+    pub fn collapse_dir(&mut self, path: &Path) {
+        if self.expanded.remove(path) {
+            self.version += 1;
+            self.save_state();
         }
     }
 
@@ -219,6 +293,7 @@ impl Workspace {
             self.expanded.insert(root);
         }
         self.version += 1;
+        self.save_state();
     }
 
     /// 快速打开候选：按模糊匹配得分排序。
@@ -411,7 +486,15 @@ fn single_child_dir(dir: &Path) -> Option<PathBuf> {
 fn is_ignored_name(name: &str) -> bool {
     matches!(
         name,
-        "target" | ".git" | "node_modules" | "dist" | "build" | ".idea" | ".vscode" | "__pycache__"
+        "target"
+            | ".git"
+            | "node_modules"
+            | "dist"
+            | "build"
+            | ".idea"
+            | ".vscode"
+            | ".openstark"
+            | "__pycache__"
     )
 }
 

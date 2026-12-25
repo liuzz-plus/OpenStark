@@ -54,7 +54,8 @@ impl Default for SearchOptions {
             regex: false,
             whole_word: false,
             include: Vec::new(),
-            exclude: Vec::new(),
+            // 工具私有目录默认排除（.openstark 与 .idea/.vscode 同性质）
+            exclude: vec![".openstark/**".into()],
             directories: Vec::new(),
         }
     }

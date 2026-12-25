@@ -1,21 +1,23 @@
 //! 应用外壳：沉浸式无标题栏，标签栏即顶栏；左侧 60px 应用工具栏 + 248px 侧栏 +
 //! 主区（标签栏 / 面包屑 / 编辑区或面板 / 状态栏）。
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    PathPromptOptions, Render, SharedString, Stateful, Subscription, Window, WindowAppearance,
-    WindowControlArea, div, px,
+    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString, Stateful, Subscription,
+    Window, WindowAppearance, WindowControlArea, div, px, relative,
 };
 use gpui_component::input::{
     Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState,
 };
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable, h_flex};
+use gpui_component::{ElementExt as _, Icon, Sizable, h_flex};
 use gpui_kit_assets::IconName;
 use openstark_editor_core::LanguageKind;
 use openstark_git::DiffLineKind;
@@ -224,6 +226,12 @@ pub struct Tab {
     pub md_mode: MdMode,
     /// 本文件是否开启自动换行（`None` 表示沿用全局默认）。
     pub word_wrap: Option<bool>,
+    /// 本文件的字符集（UTF-8 / GBK / UTF-16LE），仅作用于该文件。
+    pub encoding: String,
+    /// 本文件的换行符（LF / CRLF），仅作用于该文件。
+    pub eol: String,
+    /// 本文件的缩进空格数，仅作用于该文件。
+    pub tab_size: usize,
     /// 内容。
     pub content: TabContent,
 }
@@ -588,6 +596,12 @@ pub struct AppShell {
     context_menu: Option<ContextMenu>,
     /// 当前悬停的标签下标（悬停时显示关闭按钮）。
     tab_hover: Option<usize>,
+    /// 更多标签下拉中悬停的标签下标（悬停时显示关闭按钮）。
+    tab_overflow_hover: Option<usize>,
+    /// 标签栏当前可容纳的标签数（渲染阶段按窗口宽度计算）。
+    visible_tab_count: usize,
+    /// 最后一个可见标签是否压缩到剩余宽度（剩余空间够它一半时）。
+    tab_squeeze: bool,
     /// 图片预览平移偏移（px）。
     image_pan: (f32, f32),
     /// 图片拖动起点（鼠标坐标与起始偏移）。
@@ -610,14 +624,34 @@ pub struct AppShell {
     settings_lsp_inputs: Vec<Entity<InputState>>,
     /// 设置页终端 Shell 输入框。
     settings_shell_input: Entity<InputState>,
-    /// 设置页编辑器字体输入框。
+    /// 设置页编辑器字体输入框（保留用于自定义输入场景）。
     settings_font_input: Entity<InputState>,
+    /// 字体下拉：`None` 收起 / `Some(FontDropdown::Editor)` 编辑器字体 / `Some(FontDropdown::Ui)` 界面字体。
+    font_dropdown: Option<FontDropdown>,
+    /// 编辑器字体下拉触发器的屏幕坐标 bounds（prepaint 时记录，用于定位弹层）。
+    editor_font_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 界面字体下拉触发器的屏幕坐标 bounds。
+    ui_font_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 状态栏下拉：`Some(0)` 缩进 / `Some(1)` 字符集 / `Some(2)` 换行符。
+    status_dropdown: Option<u8>,
+    /// 内存详细查看器是否展开。
+    memory_panel_open: bool,
+    /// 内存查看器快照（进程名, 工作集 MB），按占用降序。
+    memory_processes: Vec<(String, f32)>,
+    /// 切换字符集后待替换的编辑器文本（渲染阶段应用，需要 window）。
+    pending_reload_text: Option<String>,
     /// 设置页语言服务器状态快照（语言服务器, 是否运行中, 失败原因）。
     settings_lsp_statuses: Vec<(openstark_lsp::ServerKind, bool, String)>,
     /// 提交信息补全候选项（输入 `@` 触发；空表示未打开）。
     commit_suggestions: Vec<String>,
     /// 当前活动编辑器的诊断摘要（错误数, 警告数, 首条消息）。
     active_diagnostics: (usize, usize, String),
+    /// 已提示过「未检测到语言服务器」的语言，避免同一语言反复提示。
+    lsp_missing_notified: Vec<LanguageKind>,
+    /// 本机已安装的等宽字体家族（启动时探测，供字体下拉候选与默认值使用）。
+    available_mono_fonts: Vec<String>,
+    /// 本机已安装的界面字体家族（顺序见 `KNOWN_UI_FAMILIES`）。
+    available_ui_fonts: Vec<String>,
 }
 
 impl AppShell {
@@ -814,6 +848,9 @@ impl AppShell {
             explorer_selected: None,
             context_menu: None,
             tab_hover: None,
+            tab_overflow_hover: None,
+            visible_tab_count: 6,
+            tab_squeeze: false,
             image_pan: (0., 0.),
             image_pan_origin: None,
             image_dragging: false,
@@ -826,9 +863,19 @@ impl AppShell {
             settings_lsp_inputs,
             settings_shell_input,
             settings_font_input,
+            font_dropdown: None,
+            editor_font_anchor: Rc::new(Cell::new(None)),
+            ui_font_anchor: Rc::new(Cell::new(None)),
+            status_dropdown: None,
+            memory_panel_open: false,
+            memory_processes: Vec::new(),
+            pending_reload_text: None,
             settings_lsp_statuses: Vec::new(),
             commit_suggestions: Vec::new(),
             active_diagnostics: (0, 0, String::new()),
+            lsp_missing_notified: Vec::new(),
+            available_mono_fonts: Vec::new(),
+            available_ui_fonts: Vec::new(),
             lsp: LspManager::new(),
             toast: None,
             notifications: Vec::new(),
@@ -842,6 +889,8 @@ impl AppShell {
             pending_edits: None,
         };
         shell.active_tab = 0;
+        shell.available_mono_fonts = detect_mono_fonts(cx);
+        shell.available_ui_fonts = detect_ui_fonts(cx);
         shell.subscribe_inputs(window, cx);
         shell.settings_lsp_statuses = shell
             .lsp
@@ -1592,7 +1641,6 @@ impl AppShell {
             },
         );
         self.notifications.truncate(30);
-        self.show_toast(message);
     }
 
     /// 自动关闭到期的浮动通知，返回是否有变化。
@@ -1610,13 +1658,17 @@ impl AppShell {
 /// 把编辑器字号应用到 gpui-component 主题。
 fn apply_editor_font(settings: &Settings, cx: &mut App) {
     let size = px(settings.editor.font_size.clamp(9.0, 28.0));
-    let family = editor_font_family(settings);
+    let family = editor_font_family_from_app(settings, cx);
     let ui_size = px(settings.appearance.ui_font_size.clamp(11.0, 16.0));
-    let ui_family: SharedString = if settings.appearance.ui_font_family.trim().is_empty() {
+    let ui_family: SharedString = if ui_font_family_from_app(settings, cx).is_empty() {
         ".SystemUIFont".into()
     } else {
-        settings.appearance.ui_font_family.trim().into()
+        ui_font_family_from_app(settings, cx).into()
     };
+    UI_FONT_SIZE_CENTI.store(
+        (settings.appearance.ui_font_size.clamp(11.0, 16.0) * 100.) as u32,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     gpui_component::Theme::update(cx, |theme| {
         theme.mono_font_size = size;
         theme.mono_font_family = family.into();
@@ -1626,32 +1678,107 @@ fn apply_editor_font(settings: &Settings, cx: &mut App) {
     });
 }
 
-/// 构造编辑器元素，并按文件类型的字体覆盖处理字号 / 行高 / 字体家族。
+/// 界面字体：设置值优先；为空或本机未安装时用系统默认界面字体（`.SystemUIFont`）。
+fn ui_font_family(settings: &Settings, available: &[String]) -> String {
+    let configured = settings.appearance.ui_font_family.trim();
+    if !configured.is_empty()
+        && available
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(configured))
+    {
+        return configured.to_owned();
+    }
+    String::new()
+}
+
+/// App 版界面字体解析：首次调用枚举本机字体并缓存。
+fn ui_font_family_from_app(settings: &Settings, cx: &App) -> String {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let available = CACHE.get_or_init(|| detect_ui_fonts(cx));
+    ui_font_family(settings, available)
+}
+
+/// 界面字体：SystemUIFont 或设置值，并带 CJK 回退链。
+fn ui_font(family: &str) -> gpui::Font {
+    let family = if family.trim().is_empty() {
+        ".SystemUIFont"
+    } else {
+        family.trim()
+    };
+    gpui::Font {
+        family: family.into(),
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei UI".to_owned(),
+            "Microsoft YaHei".to_owned(),
+            "Segoe UI".to_owned(),
+        ])),
+        ..Default::default()
+    }
+}
+
+/// 编辑器字体：带上 CJK 回退链（代码字体缺中文字形时落到雅黑，避免系统 fallback 不一致）。
+fn editor_font(family: impl Into<SharedString>) -> gpui::Font {
+    gpui::Font {
+        family: family.into(),
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei UI".to_owned(),
+            "Microsoft YaHei".to_owned(),
+        ])),
+        ..Default::default()
+    }
+}
+
+/// 构造编辑器元素：应用字体家族（含 CJK 回退）、字号与行高（按文件类型覆盖优先）。
 fn editor_element(
     state: &Entity<EditorState>,
     settings: &Settings,
     path: Option<&Path>,
+    available: &[String],
+    default_family: &str,
 ) -> impl IntoElement {
-    let mut element = Editor::new(state).size_full();
-    if let Some(over) = type_font_override(settings, path) {
-        if over.font_size > 0. {
-            element = element.text_size(px(over.font_size));
-        }
-        if !over.font_family.is_empty() {
-            element = element.font_family(over.font_family.clone());
-        }
-    }
-    element
+    let over = type_font_override(settings, path);
+    let family = match over {
+        Some(item) if !item.font_family.is_empty() => item.font_family.clone(),
+        _ => editor_font_family(settings, available, default_family),
+    };
+    let font_size = over
+        .map(|item| item.size_for(settings.editor.font_size))
+        .unwrap_or(settings.editor.font_size)
+        .clamp(9.0, 28.0);
+    let line_height = over
+        .map(|item| item.line_height_for(settings.editor.line_height))
+        .unwrap_or(settings.editor.line_height)
+        .clamp(1.2, 2.2);
+    Editor::new(state)
+        .size_full()
+        .font(editor_font(family))
+        .text_size(px(font_size))
+        .line_height(relative(line_height))
 }
 
-/// 编辑器等宽字体家族：自定义优先，否则 JetBrains Mono → Cascadia → Consolas 回退。
-fn editor_font_family(settings: &Settings) -> String {
+/// App 版编辑器字体解析：首次调用枚举本机字体并缓存。
+fn editor_font_family_from_app(settings: &Settings, cx: &App) -> String {
+    static CACHE: std::sync::OnceLock<(Vec<String>, String)> = std::sync::OnceLock::new();
+    let (available, default_family) = CACHE.get_or_init(|| {
+        let available = detect_mono_fonts(cx);
+        let default_family = default_mono_font(cx);
+        (available, default_family)
+    });
+    editor_font_family(settings, available, default_family)
+}
+
+/// 编辑器等宽字体家族：设置值优先；为空或本机未安装时回退到可用默认字体。
+/// `available` 为本机已安装字体列表，`default_family` 为回退默认值。
+fn editor_font_family(settings: &Settings, available: &[String], default_family: &str) -> String {
     let configured = settings.editor.font_family.trim();
-    if configured.is_empty() {
-        "JetBrains Mono".to_owned()
-    } else {
-        configured.to_owned()
+    if !configured.is_empty()
+        && available
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(configured))
+    {
+        return configured.to_owned();
     }
+    default_family.to_owned()
 }
 
 /// 按所在文件路径查找类型字体覆盖（扩展名匹配，返回第一个命中项）。
@@ -1846,7 +1973,6 @@ impl AppShell {
                                 dest.to_string_lossy().into_owned();
                             shell.settings.knowledge.last_backup_at = stamp as i64;
                             shell.persist_settings();
-                            shell.show_toast(format!("已备份知识库到 {}", dest.display()));
                         }
                         Err(err) => shell.show_toast(format!("备份失败：{err}")),
                     }
@@ -1865,12 +1991,12 @@ impl AppShell {
             .min_h(px(0.))
             .p(px(12.))
             .gap(px(8.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
 
         if self.knowledge.shelf.is_none() {
             body = body.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child("全部知识库"),
             );
@@ -1899,7 +2025,7 @@ impl AppShell {
                         .child(div().flex_1().child(shelf.name.clone()))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(p.fg_muted)
                                 .child(format!("{} 篇", shelf.note_count)),
                         )
@@ -1981,7 +2107,7 @@ impl AppShell {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(p.fg_muted)
                             .child(format!("{note_count} 篇")),
                     ),
@@ -1996,7 +2122,7 @@ impl AppShell {
                     .py(px(4.))
                     .rounded(px(6.))
                     .bg(p.surface2)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.surface3))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2049,7 +2175,7 @@ impl AppShell {
                         .when_some(result.lines.first().cloned(), |this, line| {
                             this.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .text_color(p.fg_muted)
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -2159,7 +2285,7 @@ impl AppShell {
             if !self.knowledge.kb.tag_index.is_empty() {
                 body = body.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("标签"),
                 );
@@ -2173,7 +2299,7 @@ impl AppShell {
                             .px(px(6.))
                             .py(px(2.))
                             .rounded(px(6.))
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .cursor_pointer()
                             .bg(if active { p.surface3 } else { p.surface2 })
                             .text_color(if active { p.fg } else { p.fg2 })
@@ -2201,7 +2327,7 @@ impl AppShell {
             if !backlinks.is_empty() {
                 body = body.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("反向链接"),
                 );
@@ -2278,7 +2404,6 @@ impl AppShell {
                         Ok(relative) => {
                             let path = shelf_root.join(relative);
                             self.knowledge.reload();
-                            self.show_toast(format!("已创建笔记「{target}」"));
                             path
                         }
                         Err(err) => {
@@ -2359,6 +2484,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Browser { view, url },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2902,6 +3030,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Editor { state, language },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -2976,6 +3107,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -3122,7 +3256,7 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
         let root_name = self
             .remote
             .session
@@ -3170,6 +3304,15 @@ impl AppShell {
                         window,
                         cx,
                     );
+                }),
+            ))
+            .child(tool_button(
+                "remote-files-collapse",
+                IconName::ListCollapse,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.remote.expanded.clear();
+                    cx.notify();
                 }),
             ))
             .child(tool_button(
@@ -3233,7 +3376,6 @@ impl AppShell {
                 .items_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
                 .text_color(p.fg2)
                 .hover(move |style| style.bg(p.surface3))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3280,7 +3422,7 @@ impl AppShell {
             if let Some(letter) = status_letter {
                 row_el = row_el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(git_status_color(letter, p))
                         .child(letter.to_string()),
@@ -3367,7 +3509,7 @@ impl AppShell {
             .min_h(px(0.))
             .p(px(12.))
             .gap(px(8.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
 
         if let Some(error) = self.remote.error.clone() {
             body = body.child(
@@ -3377,14 +3519,14 @@ impl AppShell {
                     .rounded(px(8.))
                     .bg(p.diff_del_bg)
                     .text_color(p.danger)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .child(error),
             );
         }
 
         body = body.child(
             div()
-                .text_size(px(11.))
+                .text_size(ui_px(11.))
                 .text_color(p.fg_muted)
                 .child("目录"),
         );
@@ -3430,7 +3572,7 @@ impl AppShell {
                     .child(div().flex_1().child(group_name.clone()))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(p.fg_muted)
                             .child(connections.len().to_string()),
                     ),
@@ -3488,7 +3630,7 @@ impl AppShell {
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(p.fg_muted)
                                 .child(if connecting { "连接中…" } else { kind }),
                         )
@@ -3529,7 +3671,7 @@ impl AppShell {
                 .items_center()
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("工作区"),
                 )
@@ -3544,7 +3686,7 @@ impl AppShell {
                                     .py(px(2.))
                                     .rounded(px(6.))
                                     .bg(p.surface2)
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_remote_terminal(cx);
@@ -3558,7 +3700,7 @@ impl AppShell {
                                     .py(px(2.))
                                     .rounded(px(6.))
                                     .bg(p.surface2)
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.disconnect_remote(cx);
@@ -3578,7 +3720,7 @@ impl AppShell {
                 div()
                     .px(px(6.))
                     .text_color(p.fg_muted)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .child(root_name),
             );
             let mut tree = div()
@@ -3670,7 +3812,7 @@ impl AppShell {
                     .child(
                         div()
                             .text_color(p.fg_muted)
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .child("选择一个已保存连接，或新建 SSH / WSL 连接以打开远端工作区。"),
                     ),
             );
@@ -3694,7 +3836,7 @@ impl AppShell {
                 .flex_1()
                 .py(px(6.))
                 .rounded(px(8.))
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .cursor_pointer()
                 .bg(if active { p.surface3 } else { p.surface2 })
                 .text_color(if active { p.fg } else { p.fg2 })
@@ -3713,10 +3855,20 @@ impl AppShell {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(div().text_size(px(11.)).text_color(p.fg_muted).child(label))
+                .child(
+                    div()
+                        .text_size(ui_px(11.))
+                        .text_color(p.fg_muted)
+                        .child(label),
+                )
                 .child(input);
             if let Some(hint) = hint {
-                column = column.child(div().text_size(px(11.)).text_color(p.fg_muted).child(hint));
+                column = column.child(
+                    div()
+                        .text_size(ui_px(11.))
+                        .text_color(p.fg_muted)
+                        .child(hint),
+                );
             }
             column
         };
@@ -3734,10 +3886,9 @@ impl AppShell {
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .text_size(px(13.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(ui_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("连接到远程"),
             )
@@ -3808,7 +3959,7 @@ impl AppShell {
         if let Some(error) = &self.remote.error {
             dialog = dialog.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.danger)
                     .child(error.clone()),
             );
@@ -3824,7 +3975,7 @@ impl AppShell {
                         .py(px(5.))
                         .rounded(px(8.))
                         .bg(p.surface2)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.remote.form = None;
@@ -3840,7 +3991,7 @@ impl AppShell {
                         .rounded(px(8.))
                         .bg(p.accent)
                         .text_color(gpui::white())
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.submit_connect_form(cx);
@@ -3922,11 +4073,28 @@ impl AppShell {
             cx.notify();
             return;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        // 图片等二进制文件不按文本读取，直接交给预览打开
+        if openstark_preview::markdown::preview_kind(&path) == Some(PreviewKind::Image) {
+            self.open_preview_for_path(path, PreviewKind::Image, window, cx);
+            return;
+        }
+        // 自动判定字符集（BOM → 严格 UTF-8 → GBK → UTF-16LE），避免 GBK 文件打开即乱码；
+        // 若该文件此前手动选过字符集，则沿用记录值
+        let hint = self.encoding_hint_for(&path);
+        let Ok(decoded) = crate::text_io::read_text(&path, &hint) else {
             self.show_toast(format!("无法打开文件：{}", path.display()));
             cx.notify();
             return;
         };
+        let text = decoded.text;
+        // 空白文件无法靠内容判定，采用工作区配置的默认字符集与换行符；非空文件按内容识别
+        let (default_encoding, default_eol) = if text.trim().is_empty() {
+            self.default_file_encoding()
+        } else {
+            (decoded.encoding, decoded.eol)
+        };
+        let detect_eol = default_eol;
+        let detect_encoding = default_encoding;
         let degraded = crate::editor::should_degrade_highlight(&text);
         let language = if degraded {
             LanguageKind::Plain
@@ -3986,19 +4154,24 @@ impl AppShell {
         self.subscriptions.push(sub);
 
         // LSP：启动服务器并安装 provider
-        if let Some((kind, _uri)) = lsp_bridge::sync_document_open(
-            &mut self.lsp,
-            language,
-            &path,
-            &text,
-            &self.settings.lsp,
-        ) && let Some((client, ready)) = lsp_bridge::server_handle(&self.lsp, kind)
+        let lsp_overrides = self.effective_lsp();
+        if let Some((kind, _uri)) =
+            lsp_bridge::sync_document_open(&mut self.lsp, language, &path, &text, &lsp_overrides)
+            && let Some((client, ready)) = lsp_bridge::server_handle(&self.lsp, kind)
         {
             lsp_bridge::install_providers(&state, client, ready, path.clone(), cx);
-        } else if let Some(kind) = lsp_bridge::language_to_server(language)
-            && let Some(reason) = self.lsp.failure(kind)
+        } else if lsp_bridge::language_to_server(language).is_some()
+            && !self.lsp_missing_notified.contains(&language)
         {
-            self.show_toast(format!("{}：{reason}", kind.display_name()));
+            // 同一语言只在首次打开文件时提示一次，避免每次切文件都弹
+            self.lsp_missing_notified.push(language);
+            if let Some(kind) = lsp_bridge::language_to_server(language)
+                && let Some(reason) = self.lsp.failure(kind)
+            {
+                self.show_toast(format!("{}：{reason}", kind.display_name()));
+            } else {
+                self.show_toast("未检测到该语言的语言服务器");
+            }
         }
 
         let id = self.next_tab_id;
@@ -4011,6 +4184,10 @@ impl AppShell {
         } else {
             None
         };
+        // 记住非 UTF-8 文件的字符集：纯 ASCII 文件两种解码都成立，重开时靠记录保持一致
+        if !detect_encoding.eq_ignore_ascii_case("UTF-8") {
+            self.remember_encoding_for(&path, &detect_encoding);
+        }
         let tab = Tab {
             id,
             title,
@@ -4021,6 +4198,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: detect_encoding,
+            eol: detect_eol,
+            tab_size: self.effective_tab_size(),
             content: TabContent::Editor { state, language },
         };
         match replaced {
@@ -4134,7 +4314,6 @@ impl AppShell {
             };
             let relative = target.relative.clone();
             let workspace = session.workspace.clone();
-            let title = tab.title.clone();
             let task = cx
                 .background_executor()
                 .spawn(async move { workspace.write_file(&relative, &text) });
@@ -4146,7 +4325,6 @@ impl AppShell {
                             if let Some(tab) = shell.tabs.get_mut(index) {
                                 tab.dirty = false;
                             }
-                            shell.show_toast(format!("已保存远端 {title}"));
                         }
                         Err(err) => shell.show_toast(format!("保存失败：{err}")),
                     }
@@ -4156,13 +4334,14 @@ impl AppShell {
             .detach();
             return;
         }
-        match std::fs::write(&path, text) {
+        let encoding = tab.encoding.clone();
+        let crlf = tab.eol == "CRLF";
+        match crate::text_io::write_text(&path, &text, &encoding, crlf) {
             Ok(()) => {
                 tab.dirty = false;
                 if let Some(name) = path.file_name() {
                     tab.title = name.to_string_lossy().into_owned();
                 }
-                self.show_toast(format!("已保存 {}", path.display()));
             }
             Err(err) => self.show_toast(format!("保存失败：{err}")),
         }
@@ -4285,6 +4464,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Preview,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Preview {
                 view,
                 kind,
@@ -4315,7 +4497,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
-        let configured_shell = self.settings.terminal.shell.trim().to_owned();
+        let configured_shell = self.effective_terminal_shell();
         let view = cx.new(|cx| {
             let view = if configured_shell.is_empty() {
                 TerminalView::new(110, 30)
@@ -4363,6 +4545,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Terminal {
                 sessions: vec![view],
                 active: 0,
@@ -4415,6 +4600,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::Settings,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -4447,6 +4635,9 @@ impl AppShell {
             md_preview: None,
             md_mode: MdMode::Source,
             word_wrap: None,
+            encoding: "UTF-8".to_owned(),
+            eol: "LF".to_owned(),
+            tab_size: 4,
             content: TabContent::GitCommit,
         });
         self.active_tab = self.tabs.len() - 1;
@@ -4808,10 +4999,17 @@ impl AppShell {
                 .map(ToOwned::to_owned)
                 .collect()
         };
-        (
-            parse(self.search_include.read(cx).value().to_string()),
-            parse(self.search_exclude.read(cx).value().to_string()),
-        )
+        let mut include = parse(self.search_include.read(cx).value().to_string());
+        let mut exclude = parse(self.search_exclude.read(cx).value().to_string());
+        // 工作区项目配置里的搜索过滤在输入框为空时作为默认
+        let config = self.workspace.config();
+        if include.is_empty() && !config.search_include.is_empty() {
+            include = config.search_include.clone();
+        }
+        if exclude.is_empty() && !config.search_exclude.is_empty() {
+            exclude = config.search_exclude.clone();
+        }
+        (include, exclude)
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -5052,6 +5250,338 @@ impl AppShell {
         }
     }
 
+    /// 内存详细查看器：列出占用最高的进程。
+    fn render_memory_panel(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let total: f32 = self.memory_processes.iter().map(|(_, mb)| *mb).sum();
+        let mut list = div()
+            .id("memory-panel-list")
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .max_h(px(320.))
+            .overflow_y_scroll();
+        for (index, (name, mb)) in self.memory_processes.iter().enumerate().take(40) {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(p.fg2)
+                            .child(SharedString::from(format!("{name}#{index}"))),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(if *mb >= 512. { p.fg } else { p.fg_muted })
+                            .child(format!("{mb:.0} M")),
+                    ),
+            );
+        }
+        div()
+            .id("memory-panel")
+            .absolute()
+            .bottom(px(STATUS_HEIGHT + 4.))
+            .right(px(12.))
+            .w(px(320.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!(
+                                "内存占用 · 共 {} 个进程 · {:.0} M",
+                                self.memory_processes.len(),
+                                total
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("memory-panel-close")
+                            .size(px(18.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(p.fg_muted)
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.memory_panel_open = false;
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::X).with_size(px(11.))),
+                    ),
+            )
+            .child(list)
+    }
+
+    /// 状态栏下拉触发器：`kind` 为 0 缩进 / 1 字符集 / 2 换行符。
+    fn render_status_dropdown_trigger(
+        &mut self,
+        id: &'static str,
+        label: String,
+        kind: u8,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open = self.status_dropdown == Some(kind);
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .rounded(px(4.))
+            .px(px(3.))
+            .cursor_pointer()
+            .text_color(if open { p.fg } else { p.fg2 })
+            .when(open, |this| this.bg(p.surface3))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.status_dropdown = if this.status_dropdown == Some(kind) {
+                    None
+                } else {
+                    Some(kind)
+                };
+                this.memory_panel_open = false;
+                cx.notify();
+            }))
+            .child(label)
+            .child(Icon::new(IconName::ChevronDown).with_size(px(11.)))
+    }
+
+    /// 状态栏下拉弹层（在根容器绘制，位于内容与预览之上）。
+    fn render_status_dropdown(
+        &self,
+        p: Palette,
+        kind: u8,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (items, active) = match kind {
+            0 => (
+                vec!["2", "4", "8"],
+                self.tabs
+                    .get(self.active_tab)
+                    .map(|tab| tab.tab_size)
+                    .unwrap_or(self.effective_tab_size())
+                    .to_string(),
+            ),
+            1 => (
+                vec!["UTF-8", "GBK", "UTF-16LE"],
+                self.status_encoding.clone(),
+            ),
+            _ => (
+                vec!["LF · Linux", "CRLF · Windows"],
+                if self.status_eol == "CRLF" {
+                    "CRLF · Windows".to_owned()
+                } else {
+                    "LF · Linux".to_owned()
+                },
+            ),
+        };
+        let mut menu = div()
+            .id("status-dropdown")
+            .absolute()
+            .bottom(px(STATUS_HEIGHT + 4.))
+            .right(px(if kind == 2 {
+                150.
+            } else if kind == 1 {
+                210.
+            } else {
+                270.
+            }))
+            .min_w(px(120.))
+            .p(px(4.))
+            .rounded(px(10.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude();
+        for item in items {
+            let selected = item == active;
+            let value = item.to_owned();
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("status-option-{kind}-{item}")))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .text_size(ui_px(12.))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .text_color(if selected { p.fg } else { p.fg2 })
+                    .when(selected, |this| this.bg(p.surface3))
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_status_choice(kind, &value);
+                        this.status_dropdown = None;
+                        cx.notify();
+                    }))
+                    .child(item),
+            );
+        }
+        menu
+    }
+
+    /// 应用状态栏选择（仅当前文件，立即生效）。
+    fn apply_status_choice(&mut self, kind: u8, value: &str) {
+        // 换行符下拉带平台标注，落库时还原为 LF / CRLF
+        let value = if kind == 2 {
+            if value.starts_with("CRLF") {
+                "CRLF"
+            } else {
+                "LF"
+            }
+        } else {
+            value
+        };
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        match kind {
+            0 => tab.tab_size = value.parse().unwrap_or(4),
+            1 => {
+                // 重新按新字符集解码磁盘内容，纠正乱码显示
+                tab.encoding = value.to_owned();
+                if let Some(path) = tab.path.clone()
+                    && !tab.dirty
+                    && tab.remote.is_none()
+                    && let Ok(decoded) = crate::text_io::read_text(&path, value)
+                {
+                    tab.eol = decoded.eol;
+                    self.pending_reload_text = Some(decoded.text);
+                }
+                // 记住该文件使用的字符集，重开时沿用
+                if let Some(path) = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|tab| tab.path.clone())
+                {
+                    self.remember_encoding_for(&path, value);
+                }
+            }
+            _ => tab.eol = value.to_owned(),
+        }
+    }
+
+    /// 生效的缩进宽度：工作区配置优先，否则全局默认。
+    fn effective_tab_size(&self) -> usize {
+        let config_tab = self.workspace.config().tab_size;
+        if config_tab > 0 {
+            config_tab.clamp(1, 8)
+        } else {
+            self.settings.editor.tab_size
+        }
+    }
+
+    /// 生效的 LSP 覆盖：工作区非空项优先，其余沿用全局。
+    fn effective_lsp(&self) -> crate::settings::LspSettings {
+        self.workspace.config().merged_lsp(&self.settings.lsp)
+    }
+
+    /// 生效的终端 shell：工作区配置优先，否则全局。
+    fn effective_terminal_shell(&self) -> String {
+        let config_shell = self.workspace.config().terminal_shell.trim();
+        if config_shell.is_empty() {
+            self.settings.terminal.shell.trim().to_owned()
+        } else {
+            config_shell.to_owned()
+        }
+    }
+
+    /// 新建文件 / 打开未知编码文件时的默认字符集与换行符（工作区配置优先）。
+    fn default_file_encoding(&self) -> (String, String) {
+        let config = self.workspace.config();
+        let encoding = if config.encoding.trim().is_empty() {
+            "UTF-8".to_owned()
+        } else {
+            config.encoding.trim().to_owned()
+        };
+        let eol = if config.eol.trim().is_empty() {
+            "LF".to_owned()
+        } else {
+            config.eol.trim().to_owned()
+        };
+        (encoding, eol)
+    }
+
+    /// 文件使用的字符集：工作区内查工作区状态（相对路径），工作区外查全局兜底。
+    fn encoding_hint_for(&self, path: &Path) -> String {
+        if let Some(root) = self.workspace.root()
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            let key = relative.to_string_lossy().replace('\\', "/");
+            if let Some(encoding) = self.workspace.state().file_encodings.get(&key) {
+                return encoding.clone();
+            }
+        }
+        self.session
+            .file_encodings
+            .get(&path.to_string_lossy().replace('\\', "/"))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// 记住文件字符集：工作区内写 `.openstark/state.toml`，工作区外写全局 session 兜底。
+    fn remember_encoding_for(&mut self, path: &Path, encoding: &str) {
+        if let Some(root) = self.workspace.root()
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            let key = relative.to_string_lossy().replace('\\', "/");
+            self.workspace
+                .state_mut()
+                .file_encodings
+                .insert(key, encoding.to_owned());
+            self.workspace.save_encoding_state();
+            return;
+        }
+        self.session.file_encodings.insert(
+            path.to_string_lossy().replace('\\', "/"),
+            encoding.to_owned(),
+        );
+        self.persist_session();
+    }
+
+    /// 提示缺少语言服务器：同一语言只提示一次。
+    fn notify_lsp_missing(&mut self, language: LanguageKind) {
+        if self.lsp_missing_notified.contains(&language) {
+            return;
+        }
+        self.lsp_missing_notified.push(language);
+        self.show_toast("未检测到该语言的语言服务器");
+    }
+
     /// 查找引用：请求 LSP `textDocument/references` 并以弹出列表展示。
     fn lsp_find_references(&mut self, cx: &mut Context<Self>) {
         let Some((state, language, path, offset, remote)) = self.active_editor(cx) else {
@@ -5061,7 +5591,7 @@ impl AppShell {
         };
         let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
-            self.show_toast("未检测到该语言的语言服务器");
+            self.notify_lsp_missing(language);
             cx.notify();
             return;
         };
@@ -5107,14 +5637,14 @@ impl AppShell {
         };
         let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
-            self.show_toast("未检测到该语言的语言服务器");
+            self.notify_lsp_missing(language);
             cx.notify();
             return;
         };
         let params = serde_json::json!({
             "textDocument": { "uri": uri },
             "options": {
-                "tabSize": self.settings.editor.tab_size.max(1),
+                "tabSize": self.effective_tab_size().max(1),
                 "insertSpaces": true,
             },
         });
@@ -5179,7 +5709,7 @@ impl AppShell {
         };
         let Some((client, ready, uri)) = self.active_lsp_endpoint(language, &path, remote.as_ref())
         else {
-            self.show_toast("未检测到该语言的语言服务器");
+            self.notify_lsp_missing(language);
             return;
         };
         let params = serde_json::json!({
@@ -5323,7 +5853,7 @@ impl AppShell {
                 state.update(cx, |state, cx| {
                     state.set_tab_size(
                         TabSize {
-                            tab_size: settings.editor.tab_size.max(1),
+                            tab_size: self.effective_tab_size().max(1),
                             hard_tabs: false,
                         },
                         cx,
@@ -5360,15 +5890,151 @@ const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
 ];
 const TABBAR_HEIGHT: f32 = 44.;
 
-/// 编辑器可选等宽字体（按本机常见安装顺序列出）。
-const EDITOR_FONT_OPTIONS: [&str; 6] = [
+/// 界面字号基准（百分之一像素），由设置里的「界面字号」更新。
+static UI_FONT_SIZE_CENTI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1300);
+
+/// 按界面基准字号换算界面字号：以 13px 为基准做等量偏移，保持原有层级关系。
+fn ui_px(design_px: f32) -> gpui::Pixels {
+    let base = UI_FONT_SIZE_CENTI.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
+    px(design_px + (base - 13.).clamp(-2., 3.))
+}
+
+/// 标签标题的最大宽度（超出省略）。
+const TAB_MAX_TITLE_WIDTH: f32 = 200.;
+
+/// 标签在标签栏中占用的宽度：实测标题宽度（上限 200px）+ 关闭按钮与内边距。
+fn tab_occupancy(window: &mut Window, title: &str, dirty: bool, font_size: gpui::Pixels) -> f32 {
+    let label = if dirty {
+        format!("● {title}")
+    } else {
+        title.to_owned()
+    };
+    let font = gpui::Font::default();
+    let run = gpui::TextRun {
+        len: label.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let measured = f32::from(
+        window
+            .text_system()
+            .layout_line(label, font_size, &[run], None)
+            .width,
+    );
+    // 标题上限 200px + 左 10 / 右 4 内边距 + 间距 6 + 关闭按钮区 2 / 20
+    measured.min(TAB_MAX_TITLE_WIDTH) + 10. + 4. + 6. + 2. + 20.
+}
+
+/// 字体下拉的种类。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FontDropdown {
+    /// 编辑器字体（等宽）。
+    Editor,
+    /// 界面字体（无衬线）。
+    Ui,
+}
+
+/// 常见等宽字体家族名（用于从本机字体里筛出候选并与首选顺序对齐）。
+const KNOWN_MONO_FAMILIES: [&str; 8] = [
     "JetBrains Mono",
     "Cascadia Code",
     "Cascadia Mono",
     "Consolas",
     "Fira Code",
     "Source Code Pro",
+    "Courier New",
+    "Lucida Console",
 ];
+
+/// 默认等宽字体回退链：首选到兜底，按本机已安装顺序取第一个。
+const DEFAULT_MONO_FALLBACKS: [&str; 3] = ["JetBrains Mono", "Cascadia Mono", "Consolas"];
+
+/// 探测本机已安装的等宽字体：按 `KNOWN_MONO_FAMILIES` 的首选顺序排列，
+/// 其余含 Mono/Code 的家族追加在后。所有名字都保证本机可解析。
+fn detect_mono_fonts(cx: &App) -> Vec<String> {
+    let installed = cx.text_system().all_font_names();
+    let has = |family: &str| {
+        installed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(family))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for family in KNOWN_MONO_FAMILIES {
+        if has(family) && !out.iter().any(|item| item.eq_ignore_ascii_case(family)) {
+            out.push(family.to_owned());
+        }
+    }
+    for name in &installed {
+        let lower = name.to_ascii_lowercase();
+        let looks_mono = lower.contains("mono") || lower.contains("code");
+        // 排除可变字体变体与带字重后缀的家族，保持候选可读
+        let is_variant = lower.contains("light")
+            || lower.contains("semibold")
+            || lower.contains("semilight")
+            || lower.contains("extralight")
+            || lower.contains("extrabold")
+            || lower.contains("thin")
+            || lower.contains("medium")
+            || lower.contains(" italic")
+            || lower.contains(" bold");
+        if looks_mono && !is_variant && !out.iter().any(|item| item.eq_ignore_ascii_case(name)) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// 常见界面（无衬线）字体家族名，顺序即候选顺序（首项为系统默认的占位）。
+const KNOWN_UI_FAMILIES: [&str; 7] = [
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "PingFang SC",
+    "Arial",
+    "Tahoma",
+];
+
+/// 探测本机已安装的界面字体候选（保留顺序）。
+fn detect_ui_fonts(cx: &App) -> Vec<String> {
+    let installed = cx.text_system().all_font_names();
+    KNOWN_UI_FAMILIES
+        .iter()
+        .filter(|family| {
+            installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(family))
+        })
+        .map(|family| (*family).to_owned())
+        .collect()
+}
+
+/// 本机首个可用默认等宽字体（未安装首选时回退到已安装字体）。
+fn default_mono_font(cx: &App) -> String {
+    let installed = cx.text_system().all_font_names();
+    DEFAULT_MONO_FALLBACKS
+        .iter()
+        .find(|family| {
+            installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(family))
+        })
+        .map(|family| (*family).to_owned())
+        .or_else(|| {
+            KNOWN_MONO_FAMILIES
+                .iter()
+                .find(|family| {
+                    installed
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(family))
+                })
+                .map(|family| (*family).to_owned())
+        })
+        .unwrap_or_else(|| ".SystemUIFont".to_owned())
+}
 const STATUS_HEIGHT: f32 = 30.;
 
 fn window_button(
@@ -5445,6 +6111,7 @@ impl AppShell {
                 this.focus_handle.focus(window, cx);
                 cx.notify();
             }))
+            .tooltip(|window, cx| Tooltip::new("进入专注模式").build(window, cx))
             .child(gpui::img(app_icon_image(dark)).size(px(32.)));
 
         let mut column = div()
@@ -5491,6 +6158,7 @@ impl AppShell {
                         this.notifications_open = false;
                         this.handle_toggle_panel(panel, window, cx)
                     }))
+                    .tooltip(move |window, cx| Tooltip::new(panel.title()).build(window, cx))
                     .child(Icon::new(panel.icon()).with_size(px(24.))),
             );
         }
@@ -5515,6 +6183,7 @@ impl AppShell {
                     this.notifications_open = false;
                     this.open_terminal(window, cx)
                 }))
+                .tooltip(|window, cx| Tooltip::new("终端").build(window, cx))
                 .child(Icon::new(IconName::SquareTerminal).with_size(px(24.))),
         );
 
@@ -5541,6 +6210,7 @@ impl AppShell {
                     this.sync_preview_visibility(cx);
                     cx.notify();
                 }))
+                .tooltip(|window, cx| Tooltip::new("通知").build(window, cx))
                 .child(Icon::new(IconName::Bell).with_size(px(24.)))
                 .when(notification_count > 0, |this| {
                     this.child(
@@ -5554,7 +6224,7 @@ impl AppShell {
                             .rounded(px(8.))
                             .bg(p.danger)
                             .text_color(p.bg)
-                            .text_size(px(10.))
+                            .text_size(ui_px(10.))
                             .font_weight(FontWeight::BOLD)
                             .flex()
                             .items_center()
@@ -5584,6 +6254,7 @@ impl AppShell {
                     this.notifications_open = false;
                     this.open_overlay(OverlayMode::Command, window, cx)
                 }))
+                .tooltip(|window, cx| Tooltip::new("命令面板").build(window, cx))
                 .child(Icon::new(IconName::Command).with_size(px(24.))),
         );
         // 菜单与设置
@@ -5609,6 +6280,7 @@ impl AppShell {
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }))
+                .tooltip(|window, cx| Tooltip::new("菜单与设置").build(window, cx))
                 .child(Icon::new(IconName::Settings).with_size(px(24.))),
         );
 
@@ -5629,7 +6301,7 @@ impl AppShell {
                 div()
                     .py(px(24.))
                     .text_center()
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_color(p.fg_muted)
                     .child("暂无通知"),
             );
@@ -5655,13 +6327,13 @@ impl AppShell {
                             .min_w(px(0.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(p.fg)
                                     .child(entry.text.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .text_color(p.fg_muted)
                                     .child(entry.time.clone()),
                             ),
@@ -5706,19 +6378,14 @@ impl AppShell {
                     .py(px(10.))
                     .border_b_1()
                     .border_color(p.border)
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("通知"),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("通知"))
                     .child(
                         div()
                             .id("notifications-clear")
                             .px(px(6.))
                             .py(px(2.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .hover(move |style| style.bg(p.surface3))
@@ -5785,6 +6452,30 @@ impl AppShell {
                         }),
                     ));
                 }
+                if *is_dir {
+                    let collapse_path = path.clone();
+                    items.push(self.context_menu_item(
+                        "ctx-collapse-folder",
+                        "折叠此文件夹",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.workspace.collapse_dir(&collapse_path);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                items.push(self.context_menu_item(
+                    "ctx-collapse-all",
+                    "折叠全部文件夹",
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.workspace.collapse_all();
+                        this.explorer_selected = None;
+                        cx.notify();
+                    }),
+                ));
                 items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
                 let rename_path = path.clone();
                 let rename_relative = base.clone();
@@ -5902,7 +6593,7 @@ impl AppShell {
             .px(px(10.))
             .py(px(6.))
             .rounded(px(6.))
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .text_color(p.fg)
             .cursor_pointer()
             .hover(move |style| style.bg(p.surface3))
@@ -6098,7 +6789,7 @@ impl AppShell {
                 div()
                     .px(px(8.))
                     .py(px(4.))
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_color(p.fg_muted)
                     .child(group),
             );
@@ -6111,7 +6802,6 @@ impl AppShell {
                     .px(px(8.))
                     .py(px(5.))
                     .rounded(px(6.))
-                    .text_size(px(13.))
                     .text_color(p.fg2)
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
@@ -6133,7 +6823,7 @@ impl AppShell {
             .px(px(16.))
             .justify_between()
             .text_color(p.fg)
-            .text_size(px(15.))
+            .text_size(ui_px(15.))
             .font_weight(FontWeight::SEMIBOLD)
             .window_control_area(WindowControlArea::Drag)
             .child(
@@ -6281,7 +6971,7 @@ impl AppShell {
             .gap(px(6.))
             .items_center()
             .text_color(p.fg)
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().flex_1().child(root_name));
         root_row = root_row
@@ -6305,6 +6995,17 @@ impl AppShell {
                 "新建文件夹",
                 p,
                 cx.listener(|this, _, window, cx| this.prompt_new_folder(window, cx)),
+            ))
+            .child(tool_button_with_tip(
+                "files-collapse",
+                IconName::ListCollapse,
+                "折叠全部文件夹",
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.workspace.collapse_all();
+                    this.explorer_selected = None;
+                    cx.notify();
+                }),
             ))
             .child(tool_button_with_tip(
                 "files-refresh",
@@ -6346,6 +7047,10 @@ impl AppShell {
                         this.tab_overflow_open = false;
                         cx.notify();
                     }
+                    if this.font_dropdown.is_some() {
+                        this.font_dropdown = None;
+                        cx.notify();
+                    }
                     if this.menu_open {
                         this.menu_open = false;
                         this.menu_sub = None;
@@ -6372,7 +7077,6 @@ impl AppShell {
                     .px(px(16.))
                     .py(px(8.))
                     .text_color(p.fg_muted)
-                    .text_size(px(13.))
                     .child("尚未打开文件夹"),
             );
         }
@@ -6422,7 +7126,6 @@ impl AppShell {
                 .items_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
                 .text_color(p.fg2)
                 .when(selected, |this| this.bg(p.surface3))
                 .when(opened && !selected, |this| this.bg(p.surface2))
@@ -6512,7 +7215,7 @@ impl AppShell {
             if let Some(letter) = status_letter {
                 row_el = row_el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(git_status_color(letter, p))
                         .child(letter.to_string()),
@@ -6650,39 +7353,13 @@ impl AppShell {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
                 shell.upgrade_download = None;
-                match result {
-                    Ok(()) => shell.show_toast(format!("安装包已下载到 {}", dest.display())),
-                    Err(err) => shell.show_toast(format!("下载安装包失败：{err}")),
+                if let Err(err) = result {
+                    shell.show_toast(format!("下载安装包失败：{err}"));
                 }
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
-    }
-
-    /// 切换字符集（UTF-8 / GBK / UTF-16LE）。
-    fn cycle_encoding(&mut self, cx: &mut Context<Self>) {
-        const ENCODINGS: [&str; 3] = ["UTF-8", "GBK", "UTF-16LE"];
-        let index = ENCODINGS
-            .iter()
-            .position(|enc| *enc == self.status_encoding)
-            .unwrap_or(0);
-        self.status_encoding = ENCODINGS[(index + 1) % ENCODINGS.len()].to_owned();
-        let label = self.status_encoding.clone();
-        self.show_toast(format!("字符集已切换为 {label}（保存时按该编码写入）"));
-        cx.notify();
-    }
-
-    /// 切换换行符（LF / CRLF），保存时按该换行符写入。
-    fn cycle_eol(&mut self, cx: &mut Context<Self>) {
-        self.status_eol = if self.status_eol == "LF" {
-            "CRLF".to_owned()
-        } else {
-            "LF".to_owned()
-        };
-        let label = self.status_eol.clone();
-        self.show_toast(format!("换行符已切换为 {label}，保存时按该换行符写入"));
         cx.notify();
     }
 
@@ -6742,7 +7419,7 @@ impl AppShell {
             .child(Input::new(&self.search_exclude).small());
 
         // 选项行
-        let options = h_flex().gap(px(4.)).items_center().text_size(px(11.));
+        let options = h_flex().gap(px(4.)).items_center().text_size(ui_px(11.));
         let options = options
             .child(
                 div()
@@ -6851,7 +7528,7 @@ impl AppShell {
         if let Some(feedback) = &self.search.feedback {
             panel = panel.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(feedback.clone()),
             );
@@ -6860,7 +7537,7 @@ impl AppShell {
         let result_count = self.search.hits.len();
         panel = panel.child(
             div()
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .text_color(p.fg_muted)
                 .child(format!("{result_count} 个结果")),
         );
@@ -6899,13 +7576,13 @@ impl AppShell {
                     }))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .text_color(p.fg_muted)
                             .child(format!("{relative}:{line}")),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(p.fg2)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -6991,7 +7668,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_new_branch(window, cx);
@@ -7009,7 +7686,7 @@ impl AppShell {
                                 .py(px(4.))
                                 .rounded(px(6.))
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["pull"], cx);
@@ -7024,7 +7701,7 @@ impl AppShell {
                                 .py(px(4.))
                                 .rounded(px(6.))
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["push"], cx);
@@ -7039,7 +7716,7 @@ impl AppShell {
                                 .py(px(4.))
                                 .rounded(px(6.))
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git_cli_action(&["fetch"], cx);
@@ -7054,7 +7731,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.branch_popover = false;
@@ -7069,7 +7746,7 @@ impl AppShell {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.stash_save_action(cx);
@@ -7104,7 +7781,7 @@ impl AppShell {
                     div()
                         .px(px(8.))
                         .pt(px(4.))
-                        .text_size(px(10.))
+                        .text_size(ui_px(10.))
                         .text_color(p.fg_muted)
                         .child(section_label),
                 );
@@ -7124,7 +7801,7 @@ impl AppShell {
                             .py(px(4.))
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(if is_head { p.accent_text } else { p.fg2 })
                             .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -7191,7 +7868,7 @@ impl AppShell {
                         .px(px(8.))
                         .py(px(4.))
                         .rounded(px(6.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .cursor_pointer()
                         .bg(if sidebar_tab == 0 {
                             p.surface3
@@ -7213,7 +7890,7 @@ impl AppShell {
                         .px(px(8.))
                         .py(px(4.))
                         .rounded(px(6.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .cursor_pointer()
                         .bg(if sidebar_tab == 1 {
                             p.surface3
@@ -7246,7 +7923,7 @@ impl AppShell {
                     div()
                         .px(px(6.))
                         .py(px(4.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("暂无提交记录"),
                 );
@@ -7273,7 +7950,7 @@ impl AppShell {
                         .child(
                             div()
                                 .w(px(54.))
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(p.warn)
                                 .child(id),
                         )
@@ -7284,12 +7961,12 @@ impl AppShell {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .child(summary),
                         )
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(ui_px(10.))
                                 .text_color(p.fg_muted)
                                 .child(author),
                         ),
@@ -7301,7 +7978,7 @@ impl AppShell {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
+                    .child(div().text_size(ui_px(11.)).text_color(p.fg_muted).child(
                         if checked_count > 0 {
                             format!("已勾选 {checked_count}")
                         } else {
@@ -7315,7 +7992,7 @@ impl AppShell {
                             .py(px(2.))
                             .rounded(px(4.))
                             .bg(p.surface2)
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.git.checked.len() == this.git.changes.len() {
@@ -7367,7 +8044,7 @@ impl AppShell {
                         .items_center()
                         .justify_center()
                         .px(px(8.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("提交信息在提交窗口中填写")
                 })
@@ -7393,7 +8070,7 @@ impl AppShell {
                         .id(("git-commit-suggestion", index))
                         .px(px(8.))
                         .py(px(4.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -7416,7 +8093,7 @@ impl AppShell {
                         .rounded(px(8.))
                         .bg(p.accent)
                         .text_color(gpui::white())
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(
                             cx.listener(|this, _, window, cx| this.git_commit_action(window, cx)),
@@ -7430,7 +8107,7 @@ impl AppShell {
                         .py(px(6.))
                         .rounded(px(8.))
                         .bg(p.surface2)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.open_git_commit(cx)))
                         .child("提交窗口"),
@@ -7439,7 +8116,7 @@ impl AppShell {
         if let Some(feedback) = &self.git.feedback {
             panel = panel.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(feedback.clone()),
             );
@@ -7464,15 +8141,79 @@ impl AppShell {
         cx.notify();
     }
 
-    fn render_tabbar(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        // 标签栏可见容量：超出部分收进右侧下拉，保证中等窗口下标签栏不无限占宽
-        let visible_limit = if self.focus_mode { 8 } else { 6 };
+    /// 按窗口实际宽度计算标签栏能放下几个标签（至少 1 个），记录到 `visible_tab_count`。
+    fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool) {
+        let total = f32::from(window.viewport_size().width);
+        // 固定占用：首端留白 5 + 竖杠 11 + 窗口按钮组 88（3×24 + 2×8）+ 右边距 20
+        let mut reserved = 5. + 11. + 88. + 20.;
+        if !self.focus_mode {
+            reserved += ACTIVITY_WIDTH;
+            if self.side_open {
+                reserved += self.sidebar_width;
+            }
+        }
+        // 标签条内边距 3×2 与相邻标签间距 2
+        let base_overhead = 6. + 2.;
+        let font_size = ui_px(12.);
+        let widths: Vec<f32> = self
+            .tabs
+            .iter()
+            .map(|tab| tab_occupancy(window, &tab.title, tab.dirty, font_size))
+            .collect();
+        // 相邻标签间距与「更多标签」按钮预留（26px 按钮 + 16px 间距）
+        const GAP: f32 = 2.;
+        const MORE_RESERVE: f32 = 26. + 16.;
+        let available = (total - reserved - base_overhead).max(0.);
+        let required = widths.iter().map(|w| w + GAP).sum::<f32>();
+        let mut squeezes = false;
+        let count = if required <= available {
+            // 全部按自然宽度放得下，不需要「更多标签」按钮
+            self.tabs.len()
+        } else {
+            let room = (available - MORE_RESERVE).max(0.);
+            let mut used = 0f32;
+            let mut placed = 0usize;
+            for (index, width) in widths.iter().enumerate() {
+                let w = width + GAP;
+                let left = room - used;
+                if w <= left {
+                    used += w;
+                    placed += 1;
+                    continue;
+                }
+                // 剩余空间不足一个标签：够它的一半就压缩放入；不够则该标签进「更多标签」
+                if index + 1 < self.tabs.len() && left >= width * 0.5 {
+                    placed += 1;
+                    squeezes = true;
+                }
+                break;
+            }
+            placed.clamp(1, self.tabs.len())
+        };
+        let count = count.max(1).min(self.tabs.len().max(1));
+        self.visible_tab_count = count;
+        self.tab_squeeze = squeezes && count > 0;
+        (count, self.tab_squeeze)
+    }
+
+    fn render_tabbar(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // 标签栏可见容量：按窗口实际宽度与各标签宽度计算，尽量把标签铺满标签栏；
+        // 超出部分收进右侧「更多标签」下拉。
+        let (visible_limit, squeeze_last) = self.fit_tab_limit(window);
         let mut strip = h_flex()
+            .id("tab-strip")
+            .flex_none()
+            .min_w(px(0.))
             .items_center()
+            .justify_start()
             .gap(px(2.))
-            .pl(px(4.))
-            .pr(px(4.))
-            .py(px(1.))
+            .h(px(34.))
+            .p(px(3.))
             .rounded(px(8.))
             .bg(p.surface2);
 
@@ -7486,10 +8227,14 @@ impl AppShell {
                 self.tabs[index].title.clone()
             };
             let can_close = true;
+            let squeeze = squeeze_last && index + 1 == visible_limit;
             strip = strip.child(
                 div()
                     .id(("tab", index))
                     .flex()
+                    // 剩余空间够一半时，最后一个可见标签压缩到剩余宽度填满轨道
+                    .when(squeeze, |this| this.flex_1().min_w(px(0.)))
+                    .when(!squeeze, |this| this.flex_none())
                     .items_center()
                     .gap(px(6.))
                     .h(px(28.))
@@ -7531,8 +8276,6 @@ impl AppShell {
                                 && this.tabs.get(index).is_some_and(|tab| tab.transient)
                             {
                                 this.tabs[index].transient = false;
-                                let title = this.tabs[index].title.clone();
-                                this.show_toast(format!("已固定 {title}"));
                             }
                             cx.notify();
                         }),
@@ -7551,11 +8294,12 @@ impl AppShell {
                     }))
                     .child(
                         div()
-                            .max_w(px(150.))
+                            .when(squeeze, |this| this.flex_1().min_w(px(0.)))
+                            .when(!squeeze, |this| this.max_w(px(TAB_MAX_TITLE_WIDTH)))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .when(transient, |this| this.italic())
                             .child(title),
                     )
@@ -7592,7 +8336,6 @@ impl AppShell {
                     }),
             );
         }
-
         let dark = self.dark;
         let left = if self.focus_mode {
             Some(
@@ -7617,60 +8360,67 @@ impl AppShell {
             None
         };
 
+        // 首标签左边距 = 标签条上下边距（3px 内边距 + 5px 居中留白）；
+        // 末标签到「更多标签」图标 = 该边距的两倍（3 + 10 + 3）。
         h_flex()
+            .id("tabbar")
+            .relative()
+            .w_full()
             .h(px(TABBAR_HEIGHT))
             .flex_shrink_0()
-            .gap(px(8.))
-            .pl(px(if self.focus_mode { 6. } else { 8. }))
             .pr(px(20.))
             .bg(p.side_bg)
             .border_b_1()
             .border_color(p.border)
             .when_some(left, |this, left| this.child(left))
             .child(
-                // 标签栏左侧留白：可拖动窗口
+                // 标签栏首端留白：可拖动窗口
                 div()
-                    .w(px(10.))
+                    .w(px(5.))
                     .h_full()
                     .flex_shrink_0()
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(
+                // 标签条：可收缩，空间不足时由它让位，不挤压右侧按钮
                 div()
+                    .id("tab-strip-area")
+                    .flex_shrink(1.)
                     .min_w(px(0.))
-                    .flex_shrink(0.5)
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .overflow_hidden()
                     .child(strip),
             )
-            // 其余空间用于拖动，竖杠与溢出按钮固定靠右
+            // 「更多标签」：独立节点，永不收缩，不会被裁切
+            .when(self.tabs.len() > visible_limit, |this| {
+                this.child(
+                    div()
+                        .id("tab-overflow-wrap")
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(26.))
+                        .h_full()
+                        .occlude()
+                        .child(self.render_tab_overflow_button(p, cx)),
+                )
+            })
+            // 其余空间作为窗口拖动区，把窗口按钮固定在最右
             .child(
                 div()
+                    .id("tabbar-drag-space")
                     .flex_1()
-                    .min_w(px(16.))
+                    .min_w(px(11.))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
-            )
-            .when(self.tabs.len() > visible_limit, |this| {
-                this.child(self.render_tab_overflow(p, visible_limit, cx))
-            })
-            .child(
-                // 标签栏可显示宽度的边界：短而厚的竖杠，整块可拖动
-                div()
-                    .id("tab-width-divider")
-                    .w(px(2.))
-                    .h(px(18.))
-                    .flex_shrink_0()
-                    .mx(px(8.))
-                    .rounded_full()
-                    .bg(p.border)
-                    .window_control_area(WindowControlArea::Drag)
-                    .tooltip(move |window, cx| {
-                        Tooltip::new("标签栏可显示的最大宽度").build(window, cx)
-                    }),
             )
             .child(
                 h_flex()
                     .gap(px(8.))
+                    .flex_shrink_0()
                     .child(window_button(
                         "win-min",
                         WindowControlArea::Min,
@@ -7698,27 +8448,52 @@ impl AppShell {
             )
     }
 
-    /// 标签溢出下拉：显示未在标签栏中呈现的标签页。
-    fn render_tab_overflow(
+    /// 标签溢出下拉按钮（弹层由根容器单独绘制，避免被 WebView2 覆盖）。
+    fn render_tab_overflow_button(
+        &mut self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open = self.tab_overflow_open;
+        div()
+            .id("tab-overflow-btn")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .occlude()
+            .text_color(if open { p.fg } else { p.fg2 })
+            .when(open, |this| this.bg(p.surface3))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tab_overflow_open = !this.tab_overflow_open;
+                this.sync_preview_visibility(cx);
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::ChevronDown).with_size(px(14.)))
+    }
+
+    /// 标签溢出下拉弹层：在根容器层绘制（位于所有内容与预览之上）。
+    fn render_tab_overflow_popup(
         &mut self,
         p: Palette,
         visible_limit: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hidden: Vec<(usize, String)> = self
+        let hidden: Vec<(usize, String, bool, bool)> = self
             .tabs
             .iter()
             .enumerate()
             .skip(visible_limit)
-            .map(|(index, tab)| (index, tab.title.clone()))
+            .map(|(index, tab)| (index, tab.title.clone(), tab.dirty, tab.transient))
             .collect();
-        let open = self.tab_overflow_open;
         let mut menu = div()
             .id("tab-overflow-menu")
             .absolute()
-            .top(px(34.))
-            .right(px(0.))
-            .occlude()
+            .top(px(TABBAR_HEIGHT + 2.))
+            .right(px(108.))
             .w(px(220.))
             .max_h(px(300.))
             .overflow_y_scroll()
@@ -7727,28 +8502,57 @@ impl AppShell {
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(1.))
             .occlude();
-        for (index, title) in hidden {
+        for (index, title, dirty, transient) in hidden {
             let active = index == self.active_tab;
+            let hovered = self.tab_overflow_hover == Some(index);
+            let label = if dirty { format!("● {title}") } else { title };
             menu = menu.child(
                 div()
                     .id(("tab-overflow-item", index))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .px(px(8.))
+                    .pl(px(8.))
+                    .pr(px(4.))
                     .py(px(5.))
                     .rounded(px(6.))
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .cursor_pointer()
                     .text_color(if active { p.fg } else { p.fg2 })
                     .when(active, |this| this.bg(p.surface3))
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            if this.tab_overflow_hover != Some(index) {
+                                this.tab_overflow_hover = Some(index);
+                                cx.notify();
+                            }
+                        } else if this.tab_overflow_hover == Some(index) {
+                            this.tab_overflow_hover = None;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            // 保留下拉（右键菜单仍能看到所在条目）
+                            this.context_menu = Some(ContextMenu {
+                                kind: ContextMenuKind::Tab { index },
+                                x: f32::from(event.position.x) + 2.,
+                                y: f32::from(event.position.y) + 16.,
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.tab_overflow_open = false;
+                        this.tab_overflow_hover = None;
                         this.switch_tab(index, window, cx);
                     }))
                     .child(
@@ -7758,35 +8562,43 @@ impl AppShell {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(title),
-                    ),
+                            .when(transient, |this| this.italic())
+                            .child(label),
+                    )
+                    .when(hovered, |this| {
+                        this.child(
+                            div()
+                                .id(("tab-overflow-close", index))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .ml(px(2.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .text_color(p.fg_muted)
+                                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        if event.click_count() > 1 {
+                                            return;
+                                        }
+                                        cx.stop_propagation();
+                                        this.tab_overflow_hover = None;
+                                        this.close_tab(index, window, cx);
+                                    },
+                                ))
+                                .child(Icon::new(IconName::X).with_size(px(11.))),
+                        )
+                    })
+                    .when(!hovered, |this| {
+                        // 预留关闭按钮位置，悬停时行宽不跳动
+                        this.child(div().size(px(20.)).ml(px(2.)).flex_shrink_0())
+                    }),
             );
         }
-        div()
-            .id("tab-overflow")
-            .relative()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("tab-overflow-btn")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .text_color(if open { p.fg } else { p.fg2 })
-                    .when(open, |this| this.bg(p.surface3))
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
-                    .tooltip(move |window, cx| Tooltip::new("显示更多标签页").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab_overflow_open = !this.tab_overflow_open;
-                        this.sync_preview_visibility(cx);
-                        cx.notify();
-                    }))
-                    .child(Icon::new(IconName::ChevronDown).with_size(px(14.))),
-            )
-            .when(open, |this| this.child(menu))
+        menu
     }
 
     fn render_breadcrumb_for(&self, path: &Path, title: &str, p: Palette) -> impl IntoElement {
@@ -7805,7 +8617,7 @@ impl AppShell {
             .border_b_1()
             .border_color(p.border)
             .text_color(p.fg_muted)
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
         let total = crumbs.len();
         for (index, crumb) in crumbs.into_iter().enumerate() {
             if index > 0 {
@@ -7845,7 +8657,7 @@ impl AppShell {
                 div()
                     .px(px(8.))
                     .pb(px(8.))
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .text_color(p.fg_muted)
                     .child("设置"),
             );
@@ -7860,23 +8672,35 @@ impl AppShell {
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(8.))
-                    .text_size(px(13.))
                     .cursor_pointer()
                     .bg(if active { p.surface3 } else { p.side_bg })
                     .text_color(if active { p.fg } else { p.fg2 })
                     .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        // 切换当前分类；同时切换该分类子项的展开状态（其他分类保持原状）
-                        this.settings_category = index;
-                        let expanded = this.settings_expanded[index];
-                        this.settings_expanded[index] = !expanded;
-                        if expanded {
-                            this.settings_subs[index] = None;
+                        // 点击当前分类：切换其子项展开/收起；点击其它分类：切换当前分类并展开
+                        if this.settings_category == index {
+                            this.settings_expanded[index] = !this.settings_expanded[index];
+                        } else {
+                            this.settings_category = index;
+                            this.settings_expanded[index] = true;
+                        }
+                        if !subs.is_empty() && this.settings_subs[index].is_none() {
+                            this.settings_subs[index] = Some(0);
                         }
                         cx.notify();
                     }))
                     .child(Icon::new(icon).with_size(px(16.)))
-                    .child(label),
+                    .child(label)
+                    .when(!subs.is_empty(), |this| {
+                        this.child(div().flex_1()).child(
+                            Icon::new(if self.settings_expanded[index] {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .with_size(px(12.)),
+                        )
+                    }),
             );
             // 二级分类：任一已展开的分类都显示子项（可多个分类同时展开）
             if self.settings_expanded[index] && !subs.is_empty() {
@@ -7888,20 +8712,17 @@ impl AppShell {
                     .pl(px(26.))
                     .pb(px(4.));
                 for (sub, sub_label) in subs.iter().enumerate() {
-                    let sub_active = self.settings_subs[index] == Some(sub);
+                    let sub_active = index == category && self.settings_subs[index] == Some(sub);
                     sub_nav = sub_nav.child(
                         div()
                             .id(SharedString::from(format!("settings-sub-{index}-{sub}")))
                             .px(px(8.))
                             .py(px(4.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .cursor_pointer()
-                            .text_color(if sub_active {
-                                p.accent_text
-                            } else {
-                                p.fg_muted
-                            })
+                            .text_color(if sub_active { p.fg } else { p.fg_muted })
+                            .when(sub_active, |this| this.bg(p.surface3))
                             .hover(move |style| style.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // 点击任意分类的子项：切换到该分类并定位该子分类
@@ -7943,14 +8764,14 @@ impl AppShell {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(ui_px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SETTINGS_CATEGORIES[category].0),
                     )
                     .when_some(selected_sub, |this, sub| {
                         this.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(p.fg_muted)
                                 .child(subs[sub]),
                         )
@@ -7975,7 +8796,7 @@ impl AppShell {
                             .px(px(10.))
                             .py(px(4.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .cursor_pointer()
                             .bg(if active { p.surface3 } else { p.surface2 })
                             .text_color(if active { p.fg } else { p.fg2 })
@@ -7994,36 +8815,56 @@ impl AppShell {
                 groups.push(group.into_any_element());
 
                 let mut ui_group = settings_group("界面字体与排版", p);
-                let mut ui_font_row = h_flex().items_center().gap(px(6.));
-                for (label, family) in [
-                    ("系统默认", ""),
-                    ("YaHei UI", "Microsoft YaHei UI"),
-                    ("PingFang", "PingFang SC"),
-                ] {
-                    let active = settings.appearance.ui_font_family == family;
-                    ui_font_row = ui_font_row.child(
-                        div()
-                            .id(SharedString::from(format!("ui-font-{label}")))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .bg(if active { p.surface3 } else { p.surface2 })
-                            .text_color(if active { p.fg } else { p.fg2 })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings.appearance.ui_font_family = family.to_owned();
-                                apply_editor_font(&this.settings, cx);
-                                this.persist_settings();
-                                cx.notify();
-                            }))
-                            .child(label),
+                let ui_current_family = ui_font_family(&settings, &self.available_ui_fonts);
+                let ui_current_label = if ui_current_family.is_empty() {
+                    "系统默认".to_owned()
+                } else {
+                    ui_current_family.clone()
+                };
+                let ui_open = self.font_dropdown == Some(FontDropdown::Ui);
+                let ui_anchor = self.ui_font_anchor.clone();
+                let ui_font_dropdown = div()
+                    .id("ui-font-dropdown")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .min_w(px(200.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(ui_px(12.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_prepaint(move |bounds, _, _| ui_anchor.set(Some(bounds)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.font_dropdown = if this.font_dropdown == Some(FontDropdown::Ui) {
+                                None
+                            } else {
+                                Some(FontDropdown::Ui)
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(ui_current_label)
+                    .child(
+                        Icon::new(if ui_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .with_size(px(12.)),
                     );
-                }
                 ui_group = ui_group.child(settings_row(
                     "界面字体",
-                    "标签、菜单与面板标题等界面文字",
-                    ui_font_row.into_any_element(),
+                    "标签、菜单与面板标题等界面文字；下拉选择本机已安装的字体",
+                    ui_font_dropdown.into_any_element(),
                     p,
                 ));
                 let mut ui_size_row = h_flex().items_center().gap(px(6.));
@@ -8035,7 +8876,7 @@ impl AppShell {
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .cursor_pointer()
                             .bg(if active { p.surface3 } else { p.surface2 })
                             .text_color(if active { p.fg } else { p.fg2 })
@@ -8058,35 +8899,33 @@ impl AppShell {
 
                 let mut explorer = settings_group("资源管理器", p);
                 let mut indent_stepper = h_flex().items_center().gap(px(8.));
-                indent_stepper =
-                    indent_stepper
-                        .child(settings_icon_button(
-                            "explorer-indent-dec",
-                            "−",
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.appearance.explorer_indent =
-                                    (this.settings.appearance.explorer_indent - 2.0)
-                                        .clamp(8.0, 28.0);
-                                this.persist_settings();
-                                cx.notify();
-                            }),
-                        ))
-                        .child(div().min_w(px(44.)).text_center().text_size(px(13.)).child(
-                            format!("{}px", settings.appearance.explorer_indent.round() as i32),
-                        ))
-                        .child(settings_icon_button(
-                            "explorer-indent-inc",
-                            "＋",
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.appearance.explorer_indent =
-                                    (this.settings.appearance.explorer_indent + 2.0)
-                                        .clamp(8.0, 28.0);
-                                this.persist_settings();
-                                cx.notify();
-                            }),
-                        ));
+                indent_stepper = indent_stepper
+                    .child(settings_icon_button(
+                        "explorer-indent-dec",
+                        "−",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.appearance.explorer_indent =
+                                (this.settings.appearance.explorer_indent - 2.0).clamp(8.0, 28.0);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().min_w(px(44.)).text_center().child(format!(
+                        "{}px",
+                        settings.appearance.explorer_indent.round() as i32
+                    )))
+                    .child(settings_icon_button(
+                        "explorer-indent-inc",
+                        "＋",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.appearance.explorer_indent =
+                                (this.settings.appearance.explorer_indent + 2.0).clamp(8.0, 28.0);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ));
                 explorer = explorer.child(settings_row(
                     "层级缩进",
                     "子级相对父级的水平缩进，范围 8–28px",
@@ -8094,38 +8933,35 @@ impl AppShell {
                     p,
                 ));
                 let mut row_stepper = h_flex().items_center().gap(px(8.));
-                row_stepper =
-                    row_stepper
-                        .child(settings_icon_button(
-                            "explorer-row-dec",
-                            "−",
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.appearance.explorer_row_height =
-                                    (this.settings.appearance.explorer_row_height - 2.0)
-                                        .clamp(20.0, 36.0);
-                                this.persist_settings();
-                                cx.notify();
-                            }),
-                        ))
-                        .child(div().min_w(px(44.)).text_center().text_size(px(13.)).child(
-                            format!(
-                                "{}px",
-                                settings.appearance.explorer_row_height.round() as i32
-                            ),
-                        ))
-                        .child(settings_icon_button(
-                            "explorer-row-inc",
-                            "＋",
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.appearance.explorer_row_height =
-                                    (this.settings.appearance.explorer_row_height + 2.0)
-                                        .clamp(20.0, 36.0);
-                                this.persist_settings();
-                                cx.notify();
-                            }),
-                        ));
+                row_stepper = row_stepper
+                    .child(settings_icon_button(
+                        "explorer-row-dec",
+                        "−",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.appearance.explorer_row_height =
+                                (this.settings.appearance.explorer_row_height - 2.0)
+                                    .clamp(20.0, 36.0);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().min_w(px(44.)).text_center().child(format!(
+                        "{}px",
+                        settings.appearance.explorer_row_height.round() as i32
+                    )))
+                    .child(settings_icon_button(
+                        "explorer-row-inc",
+                        "＋",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.appearance.explorer_row_height =
+                                (this.settings.appearance.explorer_row_height + 2.0)
+                                    .clamp(20.0, 36.0);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    ));
                 explorer = explorer.child(settings_row(
                     "行高",
                     "文件树每行最小高度，范围 20–36px",
@@ -8136,35 +8972,58 @@ impl AppShell {
             }
             1 => {
                 let mut group = settings_group("字体与排版", p);
-                // 编辑器字体：下拉选择常见等宽字体
-                let current_font = settings.editor.font_family.clone();
-                let mut font_row = h_flex().items_center().gap(px(6.)).flex_wrap();
-                for family in EDITOR_FONT_OPTIONS {
-                    let active = current_font == family;
-                    font_row = font_row.child(
-                        div()
-                            .id(SharedString::from(format!("editor-font-{family}")))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .bg(if active { p.surface3 } else { p.surface2 })
-                            .text_color(if active { p.fg } else { p.fg2 })
-                            .font_family(family)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings.editor.font_family = family.to_owned();
-                                apply_editor_font(&this.settings, cx);
-                                this.persist_settings();
-                                cx.notify();
-                            }))
-                            .child(family),
+                // 编辑器字体：下拉框（点击展开候选列表）
+                let current_font = editor_font_family(
+                    &settings,
+                    &self.available_mono_fonts,
+                    &default_mono_font(cx),
+                );
+                let editor_open = self.font_dropdown == Some(FontDropdown::Editor);
+                let editor_anchor = self.editor_font_anchor.clone();
+                let font_dropdown = div()
+                    .id("editor-font-dropdown")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .min_w(px(200.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(ui_px(12.))
+                    .cursor_pointer()
+                    .font_family(current_font.clone())
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_prepaint(move |bounds, _, _| editor_anchor.set(Some(bounds)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.font_dropdown = if this.font_dropdown == Some(FontDropdown::Editor)
+                            {
+                                None
+                            } else {
+                                Some(FontDropdown::Editor)
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(current_font)
+                    .child(
+                        Icon::new(if editor_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .with_size(px(12.)),
                     );
-                }
                 group = group.child(settings_row(
                     "编辑器字体",
-                    "默认 JetBrains Mono；下拉选择常见等宽字体",
-                    font_row.into_any_element(),
+                    "下拉选择本机已安装的等宽字体",
+                    font_dropdown.into_any_element(),
                     p,
                 ));
                 let mut font_stepper = h_flex().items_center().gap(px(8.));
@@ -8185,7 +9044,6 @@ impl AppShell {
                         div()
                             .min_w(px(44.))
                             .text_center()
-                            .text_size(px(13.))
                             .child(format!("{}", settings.editor.font_size as i32)),
                     )
                     .child(settings_icon_button(
@@ -8224,7 +9082,6 @@ impl AppShell {
                         div()
                             .min_w(px(44.))
                             .text_center()
-                            .text_size(px(13.))
                             .font_family("Cascadia Mono")
                             .child(format!("{:.2}", settings.editor.line_height)),
                     )
@@ -8264,7 +9121,6 @@ impl AppShell {
                         div()
                             .min_w(px(44.))
                             .text_center()
-                            .text_size(px(13.))
                             .child(format!("{} 空格", settings.editor.tab_size)),
                     )
                     .child(settings_icon_button(
@@ -8357,7 +9213,7 @@ impl AppShell {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .text_color(status_color)
                                 .child(
                                     div()
@@ -8403,7 +9259,7 @@ impl AppShell {
                         "知识库目录",
                         "data/knowledge，卸载时安装器会提示备份",
                         div()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(p.fg2)
                             .child(knowledge_root)
                             .into_any_element(),
@@ -8417,7 +9273,7 @@ impl AppShell {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(p.fg2)
                                     .child(last_backup),
                             )
@@ -8522,13 +9378,12 @@ impl AppShell {
                                 .p(px(10.))
                                 .rounded(px(10.))
                                 .bg(p.surface2)
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .text_color(p.fg2);
                             for block in parse_markdown_blocks(&check.notes) {
                                 notes = notes.child(match block {
                                     MarkdownBlock::Heading(text) => div()
                                         .mt(px(6.))
-                                        .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.fg)
                                         .child(text)
@@ -8552,7 +9407,7 @@ impl AppShell {
                                     .py(px(10.))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(ui_px(12.))
                                             .text_color(p.fg_muted)
                                             .child("更新说明"),
                                     )
@@ -8576,7 +9431,7 @@ impl AppShell {
                         div()
                             .px(px(12.))
                             .py(px(12.))
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(p.fg_muted)
                             .child("暂无最近项目"),
                     );
@@ -8609,10 +9464,10 @@ impl AppShell {
                                         .flex_col()
                                         .gap(px(2.))
                                         .min_w(px(0.))
-                                        .child(div().text_size(px(13.)).child(name))
+                                        .child(div().child(name))
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(ui_px(11.))
                                                 .text_color(p.fg_muted)
                                                 .child(project.clone()),
                                         ),
@@ -8623,7 +9478,7 @@ impl AppShell {
                                         .py(px(4.))
                                         .rounded(px(6.))
                                         .bg(p.surface2)
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .child("打开"),
                                 ),
                         );
@@ -8659,7 +9514,7 @@ impl AppShell {
                                 });
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(13.)).child(action.label()))
+                            .child(div().child(action.label()))
                             .child(
                                 div()
                                     .px(px(6.))
@@ -8668,7 +9523,7 @@ impl AppShell {
                                     .bg(p.surface2)
                                     .border_1()
                                     .border_color(p.border)
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .child(value),
                             ),
                     );
@@ -8719,7 +9574,7 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(5.))
                     .rounded(px(8.))
-                    .text_size(px(12.))
+                    .text_size(ui_px(12.))
                     .cursor_pointer()
                     .bg(if active { p.surface3 } else { p.surface2 })
                     .text_color(if active { p.fg } else { p.fg2 })
@@ -8736,7 +9591,7 @@ impl AppShell {
                 .py(px(4.))
                 .rounded(px(6.))
                 .bg(p.surface2)
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .child(format!("分支：{}", self.git.branch)),
         );
         page = page.child(toolbar);
@@ -8765,7 +9620,7 @@ impl AppShell {
                         .py(px(5.))
                         .rounded(px(8.))
                         .bg(p.surface2)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .text_color(if self.git.log_query.trim().is_empty() {
                             p.fg_muted
                         } else {
@@ -8796,7 +9651,7 @@ impl AppShell {
                             .py(px(4.))
                             .rounded(px(6.))
                             .bg(p.surface2)
-                            .text_size(px(11.))
+                            .text_size(ui_px(11.))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.git.log_query.clear();
@@ -8822,7 +9677,7 @@ impl AppShell {
                     div()
                         .p(px(8.))
                         .text_color(p.fg_muted)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .child("没有匹配的提交"),
                 );
             }
@@ -8848,19 +9703,19 @@ impl AppShell {
                             div()
                                 .w(px(64.))
                                 .text_color(p.warn)
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .child(commit.id.clone()),
                         )
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .child(commit.summary.clone()),
                         )
                         .child(
                             div()
                                 .text_color(p.fg_muted)
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .child(commit.author.clone()),
                         )
                         .when(!remote, |this| {
@@ -8880,7 +9735,7 @@ impl AppShell {
             if let Some(feedback) = &self.git.feedback {
                 log_page = log_page.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child(feedback.clone()),
                 );
@@ -8905,7 +9760,7 @@ impl AppShell {
             h_flex()
                 .items_center()
                 .gap(px(6.))
-                .text_size(px(11.))
+                .text_size(ui_px(11.))
                 .text_color(p.fg_muted)
                 .child(
                     div()
@@ -8919,7 +9774,7 @@ impl AppShell {
                         .border_color(if checked_all { p.accent } else { p.border })
                         .when(checked_all, |this| this.bg(p.accent))
                         .cursor_pointer()
-                        .text_size(px(10.))
+                        .text_size(ui_px(10.))
                         .text_color(gpui::white())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.git.checked.len() == this.git.changes.len() {
@@ -8981,7 +9836,7 @@ impl AppShell {
                             .border_color(if checked { p.accent } else { p.border })
                             .when(checked, |this| this.bg(p.accent))
                             .cursor_pointer()
-                            .text_size(px(10.))
+                            .text_size(ui_px(10.))
                             .text_color(gpui::white())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -9003,7 +9858,7 @@ impl AppShell {
                             })
                             .child(letter.to_string()),
                     )
-                    .child(div().text_size(px(12.)).child(file)),
+                    .child(div().text_size(ui_px(12.)).child(file)),
             );
         }
         let amend = self.git.amend;
@@ -9035,7 +9890,7 @@ impl AppShell {
                         .id(("git-window-suggestion", index))
                         .px(px(8.))
                         .py(px(4.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -9054,7 +9909,7 @@ impl AppShell {
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(if amend { p.fg } else { p.fg2 })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.git.amend = !this.git.amend;
@@ -9094,7 +9949,7 @@ impl AppShell {
                             } else {
                                 p.fg_muted
                             })
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .when(checked_count > 0, |this| this.cursor_pointer())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.git.checked.is_empty() {
@@ -9119,7 +9974,7 @@ impl AppShell {
                                 p.surface3
                             })
                             .text_color(if checked_count > 0 { p.fg } else { p.fg_muted })
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .when(checked_count > 0, |this| this.cursor_pointer())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.git.checked.is_empty() {
@@ -9132,7 +9987,7 @@ impl AppShell {
         if let Some(feedback) = &self.git.feedback {
             left = left.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(feedback.clone()),
             );
@@ -9151,20 +10006,19 @@ impl AppShell {
             header = header
                 .child(
                     div()
-                        .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(diff.path.to_string_lossy().to_string()),
                 )
                 .child(
                     div()
                         .text_color(p.success)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .child(format!("+{}", diff.additions)),
                 )
                 .child(
                     div()
                         .text_color(p.danger)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .child(format!("−{}", diff.deletions)),
                 )
                 .child(div().flex_1())
@@ -9177,7 +10031,7 @@ impl AppShell {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(6.))
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .cursor_pointer()
                                 .bg(if self.git.side_by_side {
                                     p.surface2
@@ -9196,7 +10050,7 @@ impl AppShell {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(6.))
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .cursor_pointer()
                                 .bg(if self.git.side_by_side {
                                     p.surface3
@@ -9215,7 +10069,7 @@ impl AppShell {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(6.))
-                                .text_size(px(11.))
+                                .text_size(ui_px(11.))
                                 .cursor_pointer()
                                 .bg(if self.git.ignore_whitespace {
                                     p.surface3
@@ -9298,7 +10152,7 @@ impl AppShell {
                     let mut row = h_flex()
                         .id(("diff-pair", index))
                         .gap(px(1.))
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .items_start();
                     for (side, line) in [(0, left_line), (1, right_line)] {
                         let (bg, prefix, content, old_no, new_no) = match line {
@@ -9370,7 +10224,7 @@ impl AppShell {
                             .items_center()
                             .when_some(bg, |this, bg| this.bg(bg))
                             .text_color(fg)
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .child(div().w(px(28.)).text_color(p.fg_muted).child(old_no))
                             .child(div().w(px(28.)).text_color(p.fg_muted).child(new_no))
                             .child(div().w(px(10.)).child(prefix))
@@ -9436,7 +10290,7 @@ impl AppShell {
             .border_l_1()
             .border_color(p.border)
             .bg(p.surface)
-            .text_size(px(11.))
+            .text_size(ui_px(11.))
             .child(
                 h_flex()
                     .h(px(28.))
@@ -9528,13 +10382,12 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(ui_px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("OpenStark"),
             )
             .child(
                 div()
-                    .text_size(px(13.))
                     .text_color(p.fg_muted)
                     .child("打开文件夹开始编辑，或按 Ctrl+P 快速打开文件"),
             )
@@ -9549,7 +10402,6 @@ impl AppShell {
                             .rounded(px(8.))
                             .bg(p.accent)
                             .text_color(gpui::white())
-                            .text_size(px(13.))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.prompt_open_folder(cx)))
                             .child("打开文件夹"),
@@ -9561,7 +10413,6 @@ impl AppShell {
                             .py(px(7.))
                             .rounded(px(8.))
                             .bg(p.surface2)
-                            .text_size(px(13.))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_overlay(OverlayMode::QuickOpen, window, cx)
@@ -9588,7 +10439,7 @@ impl AppShell {
                 .child(
                     div()
                         .px(px(4.))
-                        .text_size(px(11.))
+                        .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
                         .child("最近项目"),
                 );
@@ -9608,7 +10459,7 @@ impl AppShell {
                         .py(px(6.))
                         .rounded(px(8.))
                         .bg(p.surface)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -9618,7 +10469,7 @@ impl AppShell {
                         .child(div().flex_1().child(name))
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(ui_px(10.))
                                 .text_color(p.fg_muted)
                                 .child(path.clone()),
                         ),
@@ -9675,7 +10526,6 @@ impl AppShell {
                             .py(px(6.))
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .text_size(px(13.))
                             .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let split = this.overlay == OverlayMode::SplitOpen;
@@ -9714,7 +10564,6 @@ impl AppShell {
                             .py(px(6.))
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .text_size(px(13.))
                             .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.overlay = OverlayMode::None;
@@ -9723,7 +10572,7 @@ impl AppShell {
                             .child(div().flex_1().child(entry.label))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .text_color(p.fg_muted)
                                     .child(entry.shortcut),
                             ),
@@ -9850,7 +10699,7 @@ fn git_folder_elements(
             .py(px(3.))
             .rounded(px(6.))
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .text_color(p.fg2)
             .hover(move |style| style.bg(p.surface3))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -9879,7 +10728,7 @@ fn git_folder_elements(
             .child(div().flex_1().child(folder.name.clone()))
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(ui_px(10.))
                     .text_color(p.fg_muted)
                     .child(count.to_string()),
             )
@@ -9955,7 +10804,7 @@ fn git_change_row(
                 .border_color(if is_checked { p.accent } else { p.border })
                 .when(is_checked, |this| this.bg(p.accent))
                 .cursor_pointer()
-                .text_size(px(10.))
+                .text_size(ui_px(10.))
                 .text_color(gpui::white())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -9974,7 +10823,7 @@ fn git_change_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .text_color(color)
                 .child(name),
         )
@@ -9982,7 +10831,7 @@ fn git_change_row(
             div()
                 .w(px(10.))
                 .text_color(color)
-                .text_size(px(11.))
+                .text_size(ui_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(letter.to_string()),
         )
@@ -10111,48 +10960,59 @@ fn bracket_match_ranges(
 fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
     let lower = name.to_ascii_lowercase();
     let extension = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
-    // 类型图标按扩展名归类：文档、代码、数据、图片、媒体、压缩包、字体、数据库等
+    // 类型图标按扩展名归类（Ant Design 图标集）：文档、代码、配置、图片、音视频、压缩包、数据库等
+    let ant = |name: &'static str| {
+        Icon::empty().path(SharedString::from(format!("icons/ant/{name}.svg")))
+    };
+    let builtin = |icon: IconName| Icon::new(icon);
     let icon = match extension {
-        "java" | "kt" | "kts" | "scala" | "groovy" | "clj" => IconName::FileCode,
+        "java" | "kt" | "kts" | "scala" | "groovy" | "clj" => builtin(IconName::FileCode),
         "rs" | "go" | "py" | "pyi" | "rb" | "php" | "cs" | "swift" | "lua" | "dart" | "m"
         | "mm" | "pl" | "r" | "jl" | "hs" | "ex" | "exs" | "erl" | "zig" | "nim" => {
-            IconName::FileCode
+            builtin(IconName::FileCode)
         }
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "svelte" => IconName::FileCode,
-        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => IconName::FileCode,
-        "css" | "scss" | "sass" | "less" | "styl" | "pcss" => IconName::FileCode,
-        "html" | "htm" | "xhtml" | "vue" | "ejs" | "hbs" | "pug" | "twig" => IconName::Code,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "svelte" => builtin(IconName::FileCode),
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => builtin(IconName::FileCode),
+        "css" | "scss" | "sass" | "less" | "styl" | "pcss" => builtin(IconName::FileCode),
+        "html" | "htm" | "xhtml" | "vue" | "ejs" | "hbs" | "pug" | "twig" => ant("file-html"),
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "bat" | "cmd" | "awk" => {
-            IconName::SquareTerminal
+            builtin(IconName::SquareTerminal)
         }
-        "md" | "markdown" | "mdx" | "rst" | "adoc" | "org" | "tex" | "latex" | "txt" | "text"
-        | "log" | "csv" | "tsv" | "rtf" => IconName::FileText,
+        "md" | "markdown" | "mdx" => ant("file-markdown"),
+        "rst" | "adoc" | "org" | "tex" | "latex" | "txt" | "text" | "log" | "csv" | "tsv"
+        | "rtf" => builtin(IconName::FileText),
+        "pdf" => ant("file-pdf"),
+        "doc" | "docx" | "dot" | "odt" => ant("file-word"),
+        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => ant("file-excel"),
+        "ppt" | "pptx" | "odp" | "keynote" => ant("file-ppt"),
         "json" | "jsonc" | "json5" | "xml" | "xsd" | "plist" | "toml" | "ini" | "cfg" | "conf"
-        | "properties" | "yml" | "yaml" | "env" | "lock" => IconName::Braces,
-        "sql" | "db" | "sqlite" | "sqlite3" | "mdb" => IconName::Database,
+        | "properties" | "yml" | "yaml" | "env" | "lock" => builtin(IconName::Braces),
+        "sql" | "db" | "sqlite" | "sqlite3" | "mdb" => builtin(IconName::Database),
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "tif" | "tiff"
-        | "heic" | "avif" | "psd" | "ai" | "eps" | "raw" => IconName::FileImage,
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" => IconName::FileHeadphone,
-        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" => IconName::FilePlay,
-        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => IconName::FileArchive,
-        "pdf" => IconName::FileText,
-        "doc" | "docx" | "dot" | "odt" => IconName::FileText,
-        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" => IconName::FileChartColumn,
-        "ppt" | "pptx" | "odp" | "keynote" => IconName::FileChartPie,
-        "ttf" | "otf" | "woff" | "woff2" | "eot" => IconName::FileText,
-        "dll" | "exe" | "so" | "dylib" | "bin" | "a" | "lib" | "o" | "obj" => IconName::FileCog,
-        "gradle" | "mvn" | "cmake" | "mk" | "make" | "ninja" => IconName::FileCog,
+        | "heic" | "avif" | "psd" | "ai" | "eps" | "raw" => builtin(IconName::FileImage),
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" => builtin(IconName::FileHeadphone),
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" => {
+            builtin(IconName::FilePlay)
+        }
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => {
+            builtin(IconName::FileArchive)
+        }
+        "ttf" | "otf" | "woff" | "woff2" | "eot" => ant("font-size"),
+        "dll" | "exe" | "so" | "dylib" | "bin" | "a" | "lib" | "o" | "obj" => {
+            builtin(IconName::FileCog)
+        }
+        "gradle" | "mvn" | "cmake" | "mk" | "make" | "ninja" => builtin(IconName::FileCog),
         "gitignore" | "gitattributes" | "gitmodules" | "editorconfig" | "dockerignore"
-        | "npmrc" | "nvmrc" => IconName::FileKey,
-        "pem" | "crt" | "cer" | "key" | "p12" | "pfx" | "asc" | "gpg" => IconName::FileKey,
-        "patch" | "diff" => IconName::FileDiff,
+        | "npmrc" | "nvmrc" => ant("file-protect"),
+        "pem" | "crt" | "cer" | "key" | "p12" | "pfx" | "asc" | "gpg" => ant("file-protect"),
+        "patch" | "diff" => builtin(IconName::FileDiff),
         _ => {
             if lower.ends_with("dockerfile") || lower.ends_with("makefile") {
-                IconName::FileCog
+                builtin(IconName::FileCog)
             } else if lower.ends_with("license") || lower.ends_with("readme") {
-                IconName::FileText
+                builtin(IconName::FileText)
             } else {
-                IconName::File
+                builtin(IconName::File)
             }
         }
     };
@@ -10160,7 +11020,7 @@ fn file_type_icon(name: &str, p: Palette) -> gpui::Div {
         .flex()
         .items_center()
         .text_color(p.fg_muted)
-        .child(Icon::new(icon).with_size(px(14.)))
+        .child(icon.with_size(px(14.)))
 }
 
 fn md_mode_button(
@@ -10175,7 +11035,7 @@ fn md_mode_button(
         .px(px(8.))
         .py(px(2.))
         .rounded(px(6.))
-        .text_size(px(12.))
+        .text_size(ui_px(12.))
         .cursor_pointer()
         .bg(if active { p.surface3 } else { p.surface2 })
         .text_color(if active { p.fg } else { p.fg2 })
@@ -10199,7 +11059,7 @@ fn settings_group(title: &str, p: Palette) -> gpui::Div {
                 .py(px(8.))
                 .border_b_1()
                 .border_color(p.border)
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .text_color(p.fg_muted)
                 .child(title.to_owned()),
         )
@@ -10220,11 +11080,11 @@ fn settings_row(label: &str, desc: &str, control: gpui::AnyElement, p: Palette) 
                 .gap(px(2.))
                 .w(px(210.))
                 .flex_shrink_0()
-                .child(div().text_size(px(13.)).child(label.to_owned()))
+                .child(div().child(label.to_owned()))
                 .when(!desc.is_empty(), |this| {
                     this.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .text_color(p.fg_muted)
                             .child(desc.to_owned()),
                     )
@@ -10257,7 +11117,7 @@ fn settings_icon_button(
         .border_1()
         .border_color(p.border)
         .text_color(p.fg2)
-        .text_size(px(12.))
+        .text_size(ui_px(12.))
         .cursor_pointer()
         .hover(move |style| style.bg(p.surface3).text_color(p.fg))
         .on_click(on_click)
@@ -10278,7 +11138,7 @@ fn settings_action_button(
         .bg(p.surface2)
         .border_1()
         .border_color(p.border)
-        .text_size(px(12.))
+        .text_size(ui_px(12.))
         .cursor_pointer()
         .hover(move |style| style.bg(p.surface3).text_color(p.fg))
         .on_click(on_click)
@@ -10496,6 +11356,9 @@ impl AppShell {
                 };
                 match self.workspace.create_file(&relative) {
                     Ok(path) => {
+                        // 工作区配置可指定新文件的默认字符集与换行符（非 UTF-8 时写入 BOM / 编码）
+                        let (encoding, eol) = self.default_file_encoding();
+                        let _ = crate::text_io::write_text(&path, "", &encoding, eol == "CRLF");
                         self.workspace.refresh_file_index();
                         self.pending_open = Some(path);
                     }
@@ -10566,7 +11429,6 @@ impl AppShell {
                     *self.settings.shortcuts.get_mut(action) = normalized;
                     self.persist_settings();
                     crate::actions::rebind_shortcuts(&self.settings.shortcuts, cx);
-                    self.show_toast(format!("已更新 {} 快捷键", action.label()));
                 }
             }
             PromptAction::KnowledgeNewNote => {
@@ -10986,15 +11848,6 @@ impl AppShell {
                 shell.upgrade_checking = false;
                 match result {
                     Ok(check) => {
-                        if check.available {
-                            shell.show_toast(format!(
-                                "发现新版本 {}（当前 {}）",
-                                check.latest,
-                                upgrade::current_version()
-                            ));
-                        } else {
-                            shell.show_toast("已是最新版本");
-                        }
                         shell.upgrade_check = Some(check);
                     }
                     Err(err) => shell.show_toast(format!("检查更新失败：{err}")),
@@ -11042,7 +11895,7 @@ impl AppShell {
             .min_h(px(0.))
             .p(px(12.))
             .gap(px(4.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
         let symbols = self.outline_symbols.clone();
         if symbols.is_empty() {
             body = body.child(
@@ -11050,7 +11903,7 @@ impl AppShell {
                     .px(px(6.))
                     .py(px(4.))
                     .text_color(p.fg_muted)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .child("当前文件没有可提取的符号"),
             );
             return body;
@@ -11090,7 +11943,7 @@ impl AppShell {
                         div()
                             .w(px(12.))
                             .text_color(color)
-                            .text_size(px(10.))
+                            .text_size(ui_px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(symbol.kind.marker()),
                     )
@@ -11106,7 +11959,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(ui_px(10.))
                             .text_color(p.fg_muted)
                             .child(format!("{}", symbol.line + 1)),
                     ),
@@ -11208,7 +12061,7 @@ impl AppShell {
             .min_h(px(0.))
             .p(px(12.))
             .gap(px(4.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
         let errors = problems
             .iter()
             .filter(|problem| problem.severity == 1)
@@ -11220,7 +12073,7 @@ impl AppShell {
         body = body.child(
             div()
                 .px(px(6.))
-                .text_size(px(11.))
+                .text_size(ui_px(11.))
                 .text_color(p.fg_muted)
                 .child(format!("错误 {errors} · 警告 {warnings}")),
         );
@@ -11229,7 +12082,7 @@ impl AppShell {
                 div()
                     .px(px(6.))
                     .py(px(4.))
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child("当前没有诊断问题"),
             );
@@ -11252,47 +12105,46 @@ impl AppShell {
             let relative = problem.relative.clone();
             let line = problem.line;
             let remote = problem.remote;
-            list =
-                list.child(
-                    div()
-                        .id(("problem-item", index))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .px(px(6.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if remote {
-                                this.open_remote_file_at(relative.clone(), line, cx);
-                            } else {
-                                this.jump_to_location(path.clone(), line, window, cx);
-                            }
-                        }))
-                        .child(
-                            h_flex()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(Icon::new(icon).with_size(px(12.)).text_color(color))
-                                .child(div().text_size(px(11.)).text_color(p.fg_muted).child(
-                                    format!(
-                                        "{}:{}:{}",
-                                        problem.relative,
-                                        problem.line + 1,
-                                        problem.column + 1
-                                    ),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .pl(px(18.))
-                                .text_size(px(12.))
-                                .text_color(p.fg2)
-                                .child(problem.message),
-                        ),
-                );
+            list = list.child(
+                div()
+                    .id(("problem-item", index))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface3))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if remote {
+                            this.open_remote_file_at(relative.clone(), line, cx);
+                        } else {
+                            this.jump_to_location(path.clone(), line, window, cx);
+                        }
+                    }))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(Icon::new(icon).with_size(px(12.)).text_color(color))
+                            .child(div().text_size(ui_px(11.)).text_color(p.fg_muted).child(
+                                format!(
+                                    "{}:{}:{}",
+                                    problem.relative,
+                                    problem.line + 1,
+                                    problem.column + 1
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .pl(px(18.))
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg2)
+                            .child(problem.message),
+                    ),
+            );
         }
         body.child(list)
     }
@@ -11308,14 +12160,14 @@ impl AppShell {
             .min_h(px(0.))
             .p(px(12.))
             .gap(px(6.))
-            .text_size(px(12.));
+            .text_size(ui_px(12.));
         if self.workspace.root().is_none() {
             return body.child(
                 div()
                     .px(px(6.))
                     .py(px(4.))
                     .text_color(p.fg_muted)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .child("请先打开文件夹"),
             );
         }
@@ -11326,7 +12178,7 @@ impl AppShell {
                     .px(px(6.))
                     .py(px(4.))
                     .text_color(p.fg_muted)
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .child("未发现 Maven / Gradle / npm 任务；可在工作区根目录添加 tasks.toml 自定义任务"),
             );
         }
@@ -11372,7 +12224,7 @@ impl AppShell {
                     .when(task.custom, |this| {
                         this.child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(ui_px(10.))
                                 .text_color(p.fg_muted)
                                 .child("自定义"),
                         )
@@ -11383,7 +12235,7 @@ impl AppShell {
         if let Some(feedback) = &self.task_feedback {
             body = body.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(feedback.clone()),
             );
@@ -11743,10 +12595,9 @@ impl AppShell {
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
-            .text_size(px(13.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(ui_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("交互式变基（点击动作循环 pick / reword / drop / squash / fixup）"),
             );
@@ -11778,7 +12629,7 @@ impl AppShell {
                         div()
                             .w(px(56.))
                             .text_color(if is_drop { p.danger } else { p.accent_text })
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(todo.action.clone()),
                     )
@@ -11789,7 +12640,7 @@ impl AppShell {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .child(todo.summary.clone()),
                     ),
             );
@@ -11805,7 +12656,7 @@ impl AppShell {
                         .py(px(5.))
                         .rounded(px(8.))
                         .bg(p.surface2)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.rebase_todos = None;
@@ -11821,7 +12672,7 @@ impl AppShell {
                         .py(px(5.))
                         .rounded(px(8.))
                         .bg(p.surface2)
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.rebase_abort_action(cx);
@@ -11836,7 +12687,7 @@ impl AppShell {
                         .rounded(px(8.))
                         .bg(p.accent)
                         .text_color(gpui::white())
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.apply_rebase(cx);
@@ -11892,15 +12743,25 @@ impl Render for AppShell {
             self.overlay = OverlayMode::None;
             self.open_file(path, window, cx);
         }
+        if let Some(text) = self.pending_reload_text.take()
+            && let Some(TabContent::Editor { state, .. }) =
+                self.tabs.get(self.active_tab).map(|tab| &tab.content)
+        {
+            let state = state.clone();
+            state.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+            });
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.dirty = false;
+            }
+        }
         if let Some((state, edits)) = self.pending_edits.take() {
-            let count = edits.len();
             state.update(cx, |state, cx| {
                 state.apply_lsp_edits(&edits, window, cx);
             });
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.dirty = true;
             }
-            self.show_toast(format!("已应用 {count} 处编辑"));
         }
         if self.pending_clear_commit_message {
             self.pending_clear_commit_message = false;
@@ -11937,7 +12798,7 @@ impl Render for AppShell {
             }
         }
         let p = self.palette();
-        let tabbar: gpui::AnyElement = self.render_tabbar(p, cx).into_any_element();
+        let tabbar: gpui::AnyElement = self.render_tabbar(p, window, cx).into_any_element();
         let active = self.active_tab;
         let tab_info = self.tabs.get(active).map(|tab| {
             (
@@ -11976,7 +12837,7 @@ impl Render for AppShell {
                 .border_b_1()
                 .border_color(p.border)
                 .text_color(p.fg_muted)
-                .text_size(px(12.));
+                .text_size(ui_px(12.));
             let total = crumbs.len();
             for (index, crumb) in crumbs.drain(..).enumerate() {
                 if index > 0 {
@@ -12042,7 +12903,7 @@ impl Render for AppShell {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(8.))
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .cursor_pointer()
                                 .text_color(if wrap_on { p.fg } else { p.fg2 })
                                 .when(wrap_on, |this| this.bg(p.surface3))
@@ -12053,9 +12914,8 @@ impl Render for AppShell {
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let global = this.settings.editor.word_wrap;
-                                    let mut next = global;
                                     if let Some(tab) = this.tabs.get_mut(cur_index) {
-                                        next = !tab.effective_word_wrap(global);
+                                        let next = !tab.effective_word_wrap(global);
                                         tab.word_wrap = Some(next);
                                         if next == global {
                                             tab.word_wrap = None;
@@ -12073,11 +12933,6 @@ impl Render for AppShell {
                                             });
                                         }
                                     }
-                                    this.show_toast(if next {
-                                        "本文件已开启自动换行"
-                                    } else {
-                                        "本文件已关闭自动换行"
-                                    });
                                     cx.notify();
                                 }))
                                 .child(Icon::new(IconName::TextWrap).with_size(px(14.)))
@@ -12131,11 +12986,18 @@ impl Render for AppShell {
                             .min_h(px(0.))
                             .child(header_row);
                         let blame = self.render_blame_column(p, cx);
-                        let editor_pane = div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .min_h(px(0.))
-                            .child(editor_element(&state, &self.settings, tab_path.as_deref()));
+                        let editor_pane =
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .min_h(px(0.))
+                                .child(editor_element(
+                                    &state,
+                                    &self.settings,
+                                    tab_path.as_deref(),
+                                    &self.available_mono_fonts,
+                                    &default_mono_font(cx),
+                                ));
                         let preview_pane: gpui::AnyElement = match (&md_preview, md_mode) {
                             (Some(view), MdMode::Preview) => div()
                                 .flex_1()
@@ -12178,7 +13040,7 @@ impl Render for AppShell {
                                     .border_t_1()
                                     .border_color(p.border)
                                     .bg(p.side_bg)
-                                    .text_size(px(11.))
+                                    .text_size(ui_px(11.))
                                     .cursor_pointer()
                                     .text_color(if errors > 0 { p.danger } else { p.warn })
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -12258,7 +13120,7 @@ impl Render for AppShell {
                                                     .gap(px(6.))
                                                     .border_b_1()
                                                     .border_color(p.border)
-                                                    .text_size(px(11.))
+                                                    .text_size(ui_px(11.))
                                                     .text_color(p.fg_muted)
                                                     .child(left_title)
                                                     .child(div().flex_1())
@@ -12283,7 +13145,7 @@ impl Render for AppShell {
                                                 div()
                                                     .flex_1()
                                                     .min_h(px(0.))
-                                                    .child(Editor::new(&left).size_full()),
+                                                    .child(editor_element(&left, &self.settings, tab_path.as_deref(), &self.available_mono_fonts, &default_mono_font(cx))),
                                             ),
                                     )
                                     .child(
@@ -12301,7 +13163,7 @@ impl Render for AppShell {
                                                     .gap(px(6.))
                                                     .border_b_1()
                                                     .border_color(p.border)
-                                                    .text_size(px(11.))
+                                                    .text_size(ui_px(11.))
                                                     .text_color(p.fg_muted)
                                                     .child(format!(
                                                         "右栏 · {}",
@@ -12335,7 +13197,7 @@ impl Render for AppShell {
                                                 div()
                                                     .flex_1()
                                                     .min_h(px(0.))
-                                                    .child(Editor::new(&right).size_full()),
+                                                    .child(editor_element(&right, &self.settings, tab_path.as_deref(), &self.available_mono_fonts, &default_mono_font(cx))),
                                             ),
                                     ),
                             )
@@ -12402,12 +13264,12 @@ impl Render for AppShell {
                                         .border_b_1()
                                         .border_color(p.border)
                                         .text_color(p.fg_muted)
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .child("图片预览")
                                         .when(!meta_label.is_empty(), |this| {
                                             this.child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(ui_px(11.))
                                                     .text_color(p.fg_muted)
                                                     .child(meta_label),
                                             )
@@ -12423,7 +13285,7 @@ impl Render for AppShell {
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(ui_px(12.))
                                                 .text_color(p.fg)
                                                 .child(zoom_label),
                                         )
@@ -12439,7 +13301,7 @@ impl Render for AppShell {
                                             h_flex()
                                                 .gap(px(6.))
                                                 .items_center()
-                                                .text_size(px(11.))
+                                                .text_size(ui_px(11.))
                                                 .child(
                                                     div()
                                                         .id("image-zoom-reset")
@@ -12567,7 +13429,7 @@ impl Render for AppShell {
                                 .border_b_1()
                                 .border_color(p.border)
                                 .text_color(p.fg_muted)
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .child("HTML 源码")
                                 .child(div().flex_1())
                                 .child(
@@ -12592,7 +13454,7 @@ impl Render for AppShell {
                                 .overflow_y_scroll()
                                 .bg(p.surface)
                                 .p(px(14.))
-                                .child(div().text_size(px(12.)).text_color(p.fg2).child(source)),
+                                .child(div().text_size(ui_px(12.)).text_color(p.fg2).child(source)),
                         )
                         .into_any_element()
                 } else {
@@ -12616,12 +13478,7 @@ impl Render for AppShell {
                                     .bg(p.bg)
                                     .px(px(20.))
                                     .pb(px(16.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .text_color(p.fg2)
-                                            .child(source_text.clone()),
-                                    )
+                                    .child(div().text_color(p.fg2).child(source_text.clone()))
                                     .into_any_element()
                             } else if kind == PreviewKind::Markdown && md_mode == MdMode::Split {
                                 h_flex()
@@ -12641,7 +13498,7 @@ impl Render for AppShell {
                                             .px(px(14.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(ui_px(12.))
                                                     .text_color(p.fg2)
                                                     .child(source_text.clone()),
                                             ),
@@ -12681,7 +13538,7 @@ impl Render for AppShell {
                                 .border_b_1()
                                 .border_color(p.border)
                                 .text_color(p.fg_muted)
-                                .text_size(px(12.))
+                                .text_size(ui_px(12.))
                                 .child(match kind {
                                     PreviewKind::Markdown => "Markdown 预览 · WebView2",
                                     PreviewKind::Html => "HTML 预览 · WebView2",
@@ -12870,7 +13727,7 @@ impl Render for AppShell {
                                     .bg(p.surface)
                                     .border_1()
                                     .border_color(p.border)
-                                    .text_size(px(12.))
+                                    .text_size(ui_px(12.))
                                     .text_color(p.fg)
                                     .cursor_pointer()
                                     .overflow_hidden()
@@ -12909,7 +13766,6 @@ impl Render for AppShell {
                                     {
                                         view.read(cx).open_devtools();
                                     }
-                                    this.show_toast("已打开开发人员工具");
                                     cx.notify();
                                 }),
                             )),
@@ -12955,7 +13811,7 @@ impl Render for AppShell {
                             .py(px(5.))
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
                             .hover(move |style| style.bg(p.surface3))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -12997,7 +13853,7 @@ impl Render for AppShell {
                             .border_b_1()
                             .border_color(p.border)
                             .text_color(p.fg_muted)
-                            .text_size(px(12.))
+                            .text_size(ui_px(12.))
                             .child(active_title)
                             .child(div().flex_1())
                             .child(
@@ -13106,7 +13962,15 @@ impl Render for AppShell {
                 })
                 .unwrap_or((0, 0))
         };
-        let space_width = self.settings.editor.tab_size;
+        // 状态栏三项取当前文件的局部设置（无文件时用全局默认）
+        let current_tab = self.tabs.get(self.active_tab);
+        let space_width = current_tab
+            .map(|tab| tab.tab_size)
+            .unwrap_or(self.effective_tab_size());
+        if let Some(tab) = current_tab {
+            self.status_encoding = tab.encoding.clone();
+            self.status_eol = tab.eol.clone();
+        }
         // 文件信息：大小 / 行数 / 字数
         let file_info = self.active_file_info(cx);
         // 应用内存占用
@@ -13128,7 +13992,7 @@ impl Render for AppShell {
             .border_t_1()
             .border_color(p.border)
             .text_color(p.fg2)
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .child(
                 div()
                     .id("status-diagnostics")
@@ -13152,43 +14016,31 @@ impl Render for AppShell {
             })
             .child(remote_label)
             .when(!file_info.is_empty(), |this| this.child(file_info))
-            .child(
-                div()
-                    .id("status-tab-size")
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(p.fg))
-                    .tooltip(move |window, cx| Tooltip::new("点击修改缩进宽度").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let sizes = [2usize, 4, 8];
-                        let next = sizes
-                            .iter()
-                            .copied()
-                            .find(|size| *size > this.settings.editor.tab_size)
-                            .unwrap_or(sizes[0]);
-                        this.settings.editor.tab_size = next;
-                        this.persist_settings();
-                        cx.notify();
-                    }))
-                    .child(format!("空格: {space_width}")),
-            )
-            .child(
-                div()
-                    .id("status-encoding")
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(p.fg))
-                    .tooltip(move |window, cx| Tooltip::new("点击切换字符集").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_encoding(cx)))
-                    .child(self.status_encoding.clone()),
-            )
-            .child(
-                div()
-                    .id("status-eol")
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(p.fg))
-                    .tooltip(move |window, cx| Tooltip::new("点击切换换行符").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_eol(cx)))
-                    .child(self.status_eol.clone()),
-            )
+            .child(self.render_status_dropdown_trigger(
+                "status-tab-size",
+                format!("空格: {space_width}"),
+                0,
+                p,
+                cx,
+            ))
+            .child(self.render_status_dropdown_trigger(
+                "status-encoding",
+                self.status_encoding.clone(),
+                1,
+                p,
+                cx,
+            ))
+            .child(self.render_status_dropdown_trigger(
+                "status-eol",
+                if self.status_eol == "CRLF" {
+                    "CRLF · Windows".to_owned()
+                } else {
+                    "LF · Linux".to_owned()
+                },
+                2,
+                p,
+                cx,
+            ))
             .when(!language.is_empty(), |this| {
                 this.child(
                     div()
@@ -13202,9 +14054,18 @@ impl Render for AppShell {
             .child(
                 div()
                     .id("status-memory")
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.fg))
                     .tooltip(move |window, cx| {
-                        Tooltip::new("当前应用进程内存占用").build(window, cx)
+                        Tooltip::new("点击查看内存占用详情").build(window, cx)
                     })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.memory_panel_open = !this.memory_panel_open;
+                        if this.memory_panel_open {
+                            this.memory_processes = process_memory_snapshot();
+                        }
+                        cx.notify();
+                    }))
                     .child(memory_label),
             );
 
@@ -13219,6 +14080,8 @@ impl Render for AppShell {
             .child(content)
             .child(status_bar);
 
+        let ui_font_size = self.settings.appearance.ui_font_size.clamp(11.0, 16.0);
+        let ui_family = ui_font_family(&self.settings, &self.available_ui_fonts);
         let mut root = div()
             .id("app-root")
             .relative()
@@ -13226,7 +14089,8 @@ impl Render for AppShell {
             .size_full()
             .bg(p.bg)
             .text_color(p.fg)
-            .text_size(px(13.))
+            .font(ui_font(&ui_family))
+            .text_size(px(ui_font_size))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key_down(event, window, cx);
@@ -13285,7 +14149,10 @@ impl Render for AppShell {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    // 标签栏内的点击（标签、更多标签按钮）不在这里关闭下拉，
+                    // 否则会在按钮 on_click 之前把刚打开的下拉立刻复位。
+                    let in_tabbar = f32::from(event.position.y) <= TABBAR_HEIGHT;
                     if this.notifications_open {
                         this.notifications_open = false;
                         this.sync_preview_visibility(cx);
@@ -13295,8 +14162,20 @@ impl Render for AppShell {
                         this.context_menu = None;
                         cx.notify();
                     }
-                    if this.tab_overflow_open {
+                    if this.tab_overflow_open && !in_tabbar {
                         this.tab_overflow_open = false;
+                        cx.notify();
+                    }
+                    if this.status_dropdown.is_some() {
+                        this.status_dropdown = None;
+                        cx.notify();
+                    }
+                    if this.memory_panel_open {
+                        this.memory_panel_open = false;
+                        cx.notify();
+                    }
+                    if this.font_dropdown.is_some() {
+                        this.font_dropdown = None;
                         cx.notify();
                     }
                     if this.menu_open {
@@ -13321,6 +14200,118 @@ impl Render for AppShell {
             root = root.child(self.render_sidebar_resizer(p, cx));
         }
 
+        // 字体下拉候选（编辑器字体 / 界面字体）：按触发器 bounds 定位在下方，避让窗口边缘
+        if let Some(kind) = self.font_dropdown
+            && self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|tab| matches!(tab.content, TabContent::Settings))
+        {
+            let anchor = match kind {
+                FontDropdown::Editor => self.editor_font_anchor.get(),
+                FontDropdown::Ui => self.ui_font_anchor.get(),
+            };
+            if let Some(anchor) = anchor {
+                let (options, current, is_editor) = match kind {
+                    FontDropdown::Editor => {
+                        let default_family = default_mono_font(cx);
+                        let current = editor_font_family(
+                            &self.settings,
+                            &self.available_mono_fonts,
+                            &default_family,
+                        );
+                        let mut options = self.available_mono_fonts.clone();
+                        if options.is_empty() {
+                            options.push(current.clone());
+                        }
+                        (options, current, true)
+                    }
+                    FontDropdown::Ui => {
+                        let current = ui_font_family(&self.settings, &self.available_ui_fonts);
+                        let mut options = vec![String::new()];
+                        options.extend(self.available_ui_fonts.iter().cloned());
+                        (options, current, false)
+                    }
+                };
+                let width = f32::from(anchor.size.width).max(200.);
+                let window_width = f32::from(window.viewport_size().width);
+                let left = f32::from(anchor.left()).min((window_width - width - 8.).max(8.));
+                let top = f32::from(anchor.bottom()) + 4.;
+                let mut list = div()
+                    .id("font-menu")
+                    .absolute()
+                    .top(px(top))
+                    .left(px(left))
+                    .w(px(width))
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p(px(4.))
+                    .rounded(px(12.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for family in options.iter().cloned() {
+                    let active = current == family;
+                    let label = if family.is_empty() {
+                        "系统默认".to_owned()
+                    } else {
+                        family.clone()
+                    };
+                    let family_for_click = family.clone();
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "font-option-{}",
+                                if family.is_empty() { "system" } else { &family }
+                            )))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .text_size(ui_px(12.))
+                            .font_family(if family.is_empty() {
+                                ".SystemUIFont".into()
+                            } else {
+                                family.clone()
+                            })
+                            .cursor_pointer()
+                            .text_color(if active { p.fg } else { p.fg2 })
+                            .when(active, |this| this.bg(p.surface3))
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if is_editor {
+                                    this.settings.editor.font_family = family_for_click.clone();
+                                } else {
+                                    this.settings.appearance.ui_font_family =
+                                        family_for_click.clone();
+                                }
+                                this.font_dropdown = None;
+                                apply_editor_font(&this.settings, cx);
+                                this.persist_settings();
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+                root = root.child(list);
+            }
+        }
+        // 状态栏下拉与内存查看器（位于最上层，盖住内容与预览）
+        if let Some(kind) = self.status_dropdown {
+            root = root.child(self.render_status_dropdown(p, kind, cx));
+        }
+        if self.memory_panel_open {
+            root = root.child(self.render_memory_panel(p, cx));
+        }
+        // 标签溢出下拉在根容器最后绘制，盖在主区内容之上
+        if self.tab_overflow_open && self.tabs.len() > self.visible_tab_count {
+            root = root.child(self.render_tab_overflow_popup(p, self.visible_tab_count, cx));
+        }
         if self.context_menu.is_some() {
             root = root.child(self.render_context_menu(p, cx));
         }
@@ -13364,7 +14355,7 @@ impl Render for AppShell {
                         .py(px(5.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(ui_px(12.))
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.references = None;
@@ -13420,7 +14411,6 @@ impl Render for AppShell {
                         .border_color(p.border)
                         .child(
                             div()
-                                .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("查找引用（{}）", locations.len())),
                         )
@@ -13471,12 +14461,7 @@ impl Render for AppShell {
                         .bg(p.surface)
                         .border_1()
                         .border_color(p.border)
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(Input::new(&self.prompt_input))
                         .child(
                             h_flex()
@@ -13489,7 +14474,7 @@ impl Render for AppShell {
                                         .py(px(5.))
                                         .rounded(px(8.))
                                         .bg(p.surface2)
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_prompt(window, cx)
@@ -13504,7 +14489,7 @@ impl Render for AppShell {
                                         .rounded(px(8.))
                                         .bg(p.accent)
                                         .text_color(gpui::white())
-                                        .text_size(px(12.))
+                                        .text_size(ui_px(12.))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.confirm_prompt(cx);
@@ -13533,7 +14518,7 @@ impl Render for AppShell {
                 .border_1()
                 .border_color(p.border)
                 .text_color(p.fg)
-                .text_size(px(12.))
+                .text_size(ui_px(12.))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -13696,6 +14681,106 @@ fn current_process_memory_bytes() -> u64 {
     }
 }
 
+/// 本应用的进程映像名。
+const APP_PROCESS_NAME: &str = "OpenStark.exe";
+
+/// 本应用进程及其子进程（WebView2 渲染/GPU 进程、语言服务器等）的内存明细，
+/// 返回（进程名 + PID, 工作集 MB），按占用降序。
+fn process_memory_snapshot() -> Vec<(String, f32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::collections::HashSet;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        let mut out = Vec::new();
+        // SAFETY: 快照句柄在函数结束前关闭，进程句柄逐个关闭。
+        unsafe {
+            let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                Ok(handle) => handle,
+                Err(_) => return out,
+            };
+            // 第一遍：收集进程树（pid, ppid, 名称），用于筛出本应用及其子孙进程
+            let mut entries: Vec<(u32, u32, String)> = Vec::new();
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    entries.push((
+                        entry.th32ProcessID,
+                        entry.th32ParentProcessID,
+                        String::from_utf16_lossy(&entry.szExeFile)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                    ));
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+
+            // 从当前进程向子进程扩散，得到本应用的进程集合
+            let root_pid = {
+                use windows::Win32::System::Threading::GetProcessId;
+                GetProcessId(GetCurrentProcess())
+            };
+            let mut in_app: HashSet<u32> = HashSet::new();
+            in_app.insert(root_pid);
+            // 映像名匹配的也算（覆盖更新器/多实例）
+            for (pid, _, name) in &entries {
+                if name.eq_ignore_ascii_case(APP_PROCESS_NAME) {
+                    in_app.insert(*pid);
+                }
+            }
+            // 多层扩散
+            for _ in 0..6 {
+                for (pid, ppid, _) in &entries {
+                    if in_app.contains(ppid) {
+                        in_app.insert(*pid);
+                    }
+                }
+            }
+
+            for (pid, _, name) in &entries {
+                if !in_app.contains(pid) {
+                    continue;
+                }
+                if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) {
+                    let mut counters = PROCESS_MEMORY_COUNTERS {
+                        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                        ..Default::default()
+                    };
+                    if K32GetProcessMemoryInfo(process, &mut counters, counters.cb).as_bool() {
+                        let mb = counters.WorkingSetSize as f32 / (1024. * 1024.);
+                        if mb >= 0.1 {
+                            out.push((format!("{name} · PID {pid}"), mb));
+                        }
+                    }
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
 /// 当前本地时间（HH:MM）。
 fn local_time_hm() -> String {
     #[cfg(target_os = "windows")]
@@ -13762,7 +14847,7 @@ impl Render for TabDragPreview {
             .bg(cx.theme().background)
             .border_1()
             .border_color(cx.theme().border)
-            .text_size(px(12.))
+            .text_size(ui_px(12.))
             .text_color(cx.theme().foreground)
             .opacity(0.85)
             .child(self.label.clone())
@@ -13870,8 +14955,6 @@ impl AppShell {
             && let TabContent::Preview { locked, .. } = &mut tab.content
         {
             *locked = !*locked;
-            let state = if *locked { "已锁定" } else { "已解锁" };
-            self.show_toast(format!("预览滚动{state}"));
             cx.notify();
         }
     }

@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/liuzz-plus/OpenStark"
@@ -44,11 +44,13 @@ serde_json = "1.0"
 thiserror = "2.0"
 toml = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+encoding_rs = "0.8"
 notify = "9"
 tree-sitter = "0.27"
 tree-sitter-xml = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rust-embed = "8.7.2"
 
 # 编辑器核心
 ropey = "1.6"
