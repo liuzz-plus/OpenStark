@@ -4,6 +4,7 @@
 //! 左侧 60px 应用工具栏 + 248px 侧栏 + 主区（标签栏 / 面包屑 / 编辑区 / 状态栏）。
 
 pub mod actions;
+pub mod assets;
 pub mod editor;
 pub mod knowledge;
 pub mod lsp_bridge;
@@ -17,8 +18,10 @@ pub mod shell;
 pub mod syntax;
 pub mod tasks;
 pub mod terminal;
+pub mod text_io;
 pub mod theme;
 pub mod upgrade;
 pub mod workspace;
+pub mod workspace_config;
 
 pub use shell::AppShell;

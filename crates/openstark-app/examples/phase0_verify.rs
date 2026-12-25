@@ -209,7 +209,7 @@ impl Render for VerifyApp {
 
 fn main() {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(openstark_ui::assets::OpenStarkAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);

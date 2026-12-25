@@ -21,6 +21,9 @@ pub struct SessionState {
     pub active_file: Option<String>,
     /// 最近打开的项目（最新在前）。
     pub recent_projects: Vec<String>,
+    /// 按文件的字符集记忆（绝对路径 → 字符集），重开同一文件时沿用。
+    /// 与打开过的工作区/文件一样属于本机状态，不进 `settings.toml`。
+    pub file_encodings: std::collections::HashMap<String, String>,
 }
 
 impl SessionState {

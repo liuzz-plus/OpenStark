@@ -79,7 +79,7 @@ fn run() -> anyhow::Result<()> {
 
     let startup_settings = Settings::load(&data);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(openstark_ui::assets::OpenStarkAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
