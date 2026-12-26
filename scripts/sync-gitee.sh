@@ -35,4 +35,4 @@ else
 fi
 
 echo "已同步到 Gitee 镜像：https://gitee.com/PlusLZZ/OpenStark"
-echo "提示：发行版（MSI / SHA256SUMS.txt）需在 Gitee 仓库「发行版」页面创建并上传附件。"
+echo "提示：运行 bash scripts/release-gitee.sh 自动创建 Gitee 发行版并上传 MSI 与 SHA256SUMS.txt。"
