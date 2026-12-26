@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Fixed
+
+- 应用内下载安装包进度条中途消失、下载完成后无状态反馈：下载状态改为按字节记录并在结束后保留「已下载 / 失败」行，提供「打开安装包」「打开所在文件夹」「重新下载」
+- 应用内下载安装包改存到 `data/cache/updates`（不再写入启动时清空的 `data/tmp`），下载进度按 Content-Length 计算并在响应不完整时判定失败、切换备用地址
+
 ## [0.0.9] - 2026-12-26
 
 ### Changed
