@@ -236,7 +236,7 @@ input, textarea { font: inherit; color: inherit; }
 .win[data-focus="on"] .tab-left .proto { display: none; }
 .tab-scroll::-webkit-scrollbar { display: none; }
 .tab {
-  display: flex; align-items: center; gap: 6px; padding: 0 4px 0 10px; height: 28px;
+  display: flex; align-items: center; gap: 2px; padding: 0 4px 0 10px; height: 28px;
   color: var(--fg-2); white-space: nowrap; position: relative; flex: none; max-width: 190px;
   border-radius: var(--r-md); transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
   font-size: 12px;
@@ -249,7 +249,7 @@ input, textarea { font: inherit; color: inherit; }
 .tab .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-2); flex: none; display: none; }
 .tab[data-dirty] .tab-dot { display: block; }
 .tab[data-dirty]:hover .tab-dot { display: none; }
-.tab .tab-x { width: 20px; height: 20px; margin-left: 2px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
+.tab .tab-x { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-muted); flex: none; visibility: hidden; }
 .tab:hover .tab-x { visibility: visible; }
 .tab .tab-x:hover { background: var(--surface-2); color: var(--fg); }
 .breadcrumb { display: flex; align-items: center; gap: var(--sp-2); height: 36px; padding: 0 var(--sp-5); color: var(--fg-muted); font-size: 12px; border-bottom: 1px solid var(--border); flex: none; white-space: nowrap; overflow: hidden; }
