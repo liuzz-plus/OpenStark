@@ -8286,7 +8286,7 @@ impl AppShell {
                     .when(squeeze, |this| this.flex_1().min_w(px(0.)))
                     .when(!squeeze, |this| this.flex_none())
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(2.))
                     .h(px(28.))
                     .pl(px(10.))
                     .pr(px(4.))
@@ -8363,7 +8363,6 @@ impl AppShell {
                                     .items_center()
                                     .justify_center()
                                     .size(px(20.))
-                                    .ml(px(2.))
                                     .rounded_full()
                                     .cursor_pointer()
                                     .text_color(p.fg_muted)
@@ -8382,7 +8381,7 @@ impl AppShell {
                             )
                         } else {
                             // 预留关闭按钮位置，悬停时标签宽度不跳动
-                            this.child(div().size(px(20.)).ml(px(2.)))
+                            this.child(div().size(px(20.)))
                         }
                     }),
             );
