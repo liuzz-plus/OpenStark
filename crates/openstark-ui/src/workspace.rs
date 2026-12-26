@@ -1,4 +1,6 @@
 //! 工作区：文件夹打开、文件树、文件操作、模糊匹配与文件监听。
+//!
+//! 工作区配置与状态保存在应用数据目录 `data/workspaces/<工作区标识>/`，不写入工作区文件夹。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -47,9 +49,11 @@ pub struct Workspace {
     version: u64,
     /// 是否已排队一次防抖刷新。
     refresh_scheduled: bool,
-    /// 工作区项目配置（`.openstark/workspace.toml`）。
+    /// 应用数据目录（工作区配置与状态保存在 `<data>/workspaces/<工作区标识>/`）。
+    data_dir: Option<PathBuf>,
+    /// 工作区项目配置（`<data>/workspaces/<工作区标识>/workspace.toml`）。
     config: crate::workspace_config::WorkspaceConfig,
-    /// 工作区本机状态（`.openstark/state.toml`）：展开目录与字符集记忆。
+    /// 工作区本机状态（`<data>/workspaces/<工作区标识>/state.toml`）：展开目录与字符集记忆。
     state: crate::workspace_config::WorkspaceState,
 }
 
@@ -64,6 +68,7 @@ impl Workspace {
     pub fn new() -> Self {
         Self {
             root: None,
+            data_dir: None,
             expanded: HashSet::new(),
             all_files: Vec::new(),
             watcher: None,
@@ -75,13 +80,24 @@ impl Workspace {
         }
     }
 
-    /// 打开文件夹并按默认展开根目录。
+    /// 打开文件夹并按默认展开根目录（不指定应用数据目录，仅用于测试/无持久化场景）。
     pub fn open(root: impl Into<PathBuf>) -> Self {
+        Self::open_in(None, root)
+    }
+
+    /// 打开文件夹并读取应用数据目录中的工作区配置与状态。
+    ///
+    /// 旧版 `<工作区>/.openstark/` 会自动迁移到应用数据目录并清理，避免污染工作区文件夹。
+    pub fn open_in(data_dir: Option<&Path>, root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         let mut workspace = Self::new();
         workspace.root = Some(root.clone());
-        workspace.config = crate::workspace_config::WorkspaceConfig::load(&root);
-        workspace.state = crate::workspace_config::WorkspaceState::load(&root);
+        workspace.data_dir = data_dir.map(Path::to_path_buf);
+        if let Some(data_dir) = data_dir {
+            crate::workspace_config::migrate_legacy(data_dir, &root);
+        }
+        workspace.config = crate::workspace_config::WorkspaceConfig::load(data_dir, &root);
+        workspace.state = crate::workspace_config::WorkspaceState::load(data_dir, &root);
         // 根目录始终展开；其余已展开目录从工作区状态恢复
         workspace.expanded.insert(root.clone());
         for rel in &workspace.state.expanded_dirs {
@@ -111,24 +127,12 @@ impl Workspace {
         &mut self.state
     }
 
-    /// 把字符集记忆写入 `.openstark/state.toml`（保留已展开目录）。
+    /// 把字符集记忆写入应用数据目录的 `state.toml`（保留已展开目录）。
     pub fn save_encoding_state(&self) {
-        let Some(root) = self.root.as_deref() else {
-            return;
-        };
-        let mut state = self.state.clone();
-        state.expanded_dirs = self
-            .expanded
-            .iter()
-            .filter(|path| path.as_path() != root)
-            .filter_map(|path| path.strip_prefix(root).ok())
-            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            .collect();
-        state.expanded_dirs.sort();
-        let _ = state.save(root);
+        self.save_state();
     }
 
-    /// 把当前展开目录写入 `.openstark/state.toml`。
+    /// 把当前展开目录写入应用数据目录的 `state.toml`。
     pub fn save_state(&self) {
         let Some(root) = self.root.as_deref() else {
             return;
@@ -142,7 +146,7 @@ impl Workspace {
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
             .collect();
         state.expanded_dirs.sort();
-        let _ = state.save(root);
+        let _ = state.save(self.data_dir.as_deref(), root);
     }
 
     /// 工作区根目录。

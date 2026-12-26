@@ -1705,9 +1705,9 @@ input, textarea { font: inherit; color: inherit; }
           <span class="spacer"></span>
           <button class="sb-btn" data-side-target="remote" id="remote-status">本地 · order-service</button>
           <button class="sb-btn sb-size-info" title="文件大小 / 行数 / 字数">12.4 KB · 36 行 · 1,204 字</button>
-          <button class="sb-btn" title="缩进宽度（选择后仅作用于当前文件）" data-sb="tab">空格: 4 ▾</button>
-          <button class="sb-btn" title="字符集（选择后仅作用于当前文件）" data-sb="encoding">UTF-8 ▾</button>
-          <button class="sb-btn" title="换行符（选择后仅作用于当前文件）" data-sb="eol">LF · Linux/macOS ▾</button>
+          <button class="sb-btn" title="缩进宽度（选择后仅作用于当前文件）" data-sb="tab">空格: 4</button>
+          <button class="sb-btn" title="字符集（选择后仅作用于当前文件）" data-sb="encoding">UTF-8</button>
+          <button class="sb-btn" title="换行符（选择后仅作用于当前文件）" data-sb="eol">LF · Linux/macOS</button>
           <button class="sb-btn sb-secondary" title="语言模式">Java</button>
           <button class="sb-btn sb-secondary" title="点击查看内存占用详情" id="sb-memory">128.4 M</button>
         </div>
@@ -2594,7 +2594,7 @@ input, textarea { font: inherit; color: inherit; }
       state.sbMenu = b;
       var kind = b.dataset.sb;
       var options = kind === 'tab' ? ['2', '4', '8'] : kind === 'encoding' ? ['UTF-8', 'GBK', 'UTF-16LE'] : ['LF（Linux / macOS）', 'CRLF（Windows）'];
-      var current = b.textContent.replace('空格: ', '').replace(' ▾', '').trim();
+      var current = b.textContent.replace('空格: ', '').trim();
       var pop = document.createElement('div');
       pop.className = 'sb-pop';
       pop.id = 'sb-pop';
@@ -2610,9 +2610,9 @@ input, textarea { font: inherit; color: inherit; }
         item.textContent = opt;
         item.addEventListener('click', function (ev) {
           ev.stopPropagation();
-          if (kind === 'tab') { state.tabSize = parseInt(opt, 10); b.textContent = '空格: ' + opt + ' ▾'; }
-          else if (kind === 'encoding') { b.textContent = opt + ' ▾'; }
-          else { b.textContent = (opt.indexOf('CRLF') === 0 ? 'CRLF · Windows' : 'LF · Linux/macOS') + ' ▾'; }
+          if (kind === 'tab') { state.tabSize = parseInt(opt, 10); b.textContent = '空格: ' + opt; }
+          else if (kind === 'encoding') { b.textContent = opt; }
+          else { b.textContent = (opt.indexOf('CRLF') === 0 ? 'CRLF · Windows' : 'LF · Linux/macOS'); }
           closeSbPop();
         });
         pop.appendChild(item);
