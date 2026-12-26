@@ -1659,6 +1659,18 @@ input, textarea { font: inherit; color: inherit; }
                       <div><label>发现新版本 1.3.0</label><div class="set-desc">Gitee 镜像 · 2026-12-20</div></div>
                       <div class="set-actions"><button class="btn" type="button">打开发布页</button><button class="btn" type="button">下载安装包</button></div>
                     </div>
+                    <div class="set-row" id="update-download-row" hidden>
+                      <div>
+                        <label id="update-download-title">正在下载安装包</label>
+                        <div class="set-desc" id="update-download-desc">从 Gitee 镜像下载到 data/cache/updates（失败自动切换 GitHub）</div>
+                      </div>
+                      <div class="set-control" id="update-download-control">
+                        <div class="update-progress">
+                          <div class="track"><div class="bar" id="update-bar" style="width:0%"></div></div>
+                          <span id="update-label">0 B / 14.2 MB · 0%</span>
+                        </div>
+                      </div>
+                    </div>
                     <div class="set-row" style="grid-template-columns:1fr">
                       <div>
                         <label>更新说明</label>
@@ -1668,10 +1680,6 @@ input, textarea { font: inherit; color: inherit; }
                           <ul><li>安装向导支持自动追加 OpenStark 文件夹</li><li>通知中心与右上角浮动通知</li><li>设置页按类别重新分组</li></ul>
                           <h4>修复</h4>
                           <ul><li>标签左对齐与关闭按钮防误触</li></ul>
-                        </div>
-                        <div class="update-progress" id="update-progress" hidden>
-                          <div class="track"><div class="bar" id="update-bar" style="width:0%"></div></div>
-                          <span id="update-label">0%</span>
                         </div>
                       </div>
                       <div class="set-actions">
@@ -2508,19 +2516,44 @@ input, textarea { font: inherit; color: inherit; }
     });
   });
 
-  // 应用内下载安装包：显示进度（演示）
+  // 应用内下载安装包：显示已下载字节/总字节，完成后保留结果与打开入口（演示）
   var dlBtn = $('#download-update');
   if (dlBtn) dlBtn.addEventListener('click', function () {
-    var wrap = $('#update-progress');
+    var row = $('#update-download-row');
+    var title = $('#update-download-title');
+    var desc = $('#update-download-desc');
+    var control = $('#update-download-control');
     var bar = $('#update-bar');
     var label = $('#update-label');
-    wrap.hidden = false;
-    var pct = 0;
+    var total = 14.2 * 1024 * 1024;
+    var received = 0;
+    var running = true;
+    dlBtn.disabled = true;
+    row.hidden = false;
+    title.textContent = '正在下载安装包';
+    desc.textContent = '从 Gitee 镜像下载到 data/cache/updates（失败自动切换 GitHub）';
+    control.innerHTML = '<div class="update-progress"><div class="track"><div class="bar" id="update-bar" style="width:0%"></div></div><span id="update-label">0 B / 14.2 MB · 0%</span></div>';
+    bar = $('#update-bar');
+    label = $('#update-label');
+    var fmt = function (bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    };
     var timer = setInterval(function () {
-      pct += Math.round(Math.random() * 14 + 6);
-      if (pct >= 100) { pct = 100; clearInterval(timer); toast('安装包已下载到 data/tmp（演示）'); }
+      received = Math.min(total, received + total * (0.06 + Math.random() * 0.12));
+      var pct = Math.floor(received / total * 100);
       bar.style.width = pct + '%';
-      label.textContent = pct + '%';
+      label.textContent = fmt(received) + ' / 14.2 MB · ' + pct + '%';
+      if (received >= total) {
+        clearInterval(timer);
+        running = false;
+        title.textContent = '安装包已下载';
+        desc.textContent = '已保存到 C:\\Users\\demo\\AppData\\Local\\OpenStark\\data\\cache\\updates\\OpenStark-0.0.9-x64.msi';
+        control.innerHTML = '<div class="set-actions"><button class="btn btn-primary" type="button">打开安装包</button><button class="btn" type="button">打开所在文件夹</button></div>';
+        dlBtn.disabled = false;
+        dlBtn.textContent = '重新下载';
+      }
     }, 320);
   });
 

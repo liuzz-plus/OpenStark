@@ -251,20 +251,51 @@ pub fn download_candidates(primary: &str) -> Vec<String> {
 }
 
 /// 按候选地址依次下载安装包，失败时自动切换到下一个地址；返回实际成功的地址。
+///
+/// 下载先写入同目录的 `.part` 临时文件，全部字节完整落盘后才替换目标文件；
+/// 全部地址失败时清理 `.part` 并保留已有的目标文件（重试失败不会删掉上次下好的安装包）。
 pub fn download_with_fallback(
     urls: &[String],
     dest: &std::path::Path,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> anyhow::Result<String> {
+    download_with_fallback_with(urls, dest, &|url, path| download_file(url, path, progress))
+}
+
+/// `download_with_fallback` 的通用实现：`download` 把地址内容写入给定路径并返回是否成功。
+fn download_with_fallback_with(
+    urls: &[String],
+    dest: &std::path::Path,
+    download: &dyn Fn(&str, &std::path::Path) -> anyhow::Result<()>,
+) -> anyhow::Result<String> {
+    if urls.is_empty() {
+        anyhow::bail!("没有可用的安装包下载地址");
+    }
+    let file_name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "OpenStark-x64.msi".to_owned());
+    let part = dest.with_file_name(format!("{file_name}.part"));
     let mut last_err = None;
     for url in urls {
-        if dest.exists() {
-            let _ = std::fs::remove_file(dest);
+        if part.exists() {
+            let _ = std::fs::remove_file(&part);
         }
-        match download_file(url, dest, progress) {
-            Ok(()) => return Ok(url.clone()),
+        match download(url, &part) {
+            Ok(()) => {
+                if dest.exists() {
+                    let _ = std::fs::remove_file(dest);
+                }
+                match std::fs::rename(&part, dest) {
+                    Ok(()) => return Ok(url.clone()),
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&part);
+                        return Err(anyhow::anyhow!("保存安装包失败: {err}"));
+                    }
+                }
+            }
             Err(err) => {
-                let _ = std::fs::remove_file(dest);
+                let _ = std::fs::remove_file(&part);
                 last_err = Some(err);
             }
         }
@@ -459,7 +490,17 @@ fn http_get(url: &str) -> anyhow::Result<String> {
     }
 }
 
-/// 下载二进制文件到 `dest`，按已读字节调用 `progress`（总大小未知时传入 0）。
+/// 下载进度百分比（0–100）；总大小未知时返回 `None`。
+pub fn progress_percent(received: u64, total: u64) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    Some(((received.min(total) * 100 / total) as u8).min(100))
+}
+
+/// 下载二进制文件到 `dest`，按已读字节与 Content-Length 总大小调用 `progress`（总大小未知时为 0）。
+///
+/// 响应提前结束、实际字节少于 Content-Length 时按失败返回，交由调用方切换备用地址。
 #[cfg(target_os = "windows")]
 pub fn download_file(
     url: &str,
@@ -469,10 +510,11 @@ pub fn download_file(
     use std::io::Write as _;
 
     use windows::Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-        WinHttpReceiveResponse, WinHttpSendRequest,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest,
     };
     use windows::core::PCWSTR;
 
@@ -553,6 +595,17 @@ pub fn download_file(
             }
         }
         if result.is_ok() {
+            let mut expected: u64 = 0;
+            let mut expected_size = std::mem::size_of::<u64>() as u32;
+            let _ = WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                PCWSTR::null(),
+                Some(&mut expected as *mut u64 as *mut core::ffi::c_void),
+                &mut expected_size,
+                std::ptr::null_mut(),
+            );
+            progress(0, expected);
             let mut total: u64 = 0;
             loop {
                 let mut available: u32 = 0;
@@ -585,7 +638,10 @@ pub fn download_file(
                     break;
                 }
                 total += read as u64;
-                progress(total, 0);
+                progress(total, expected);
+            }
+            if result.is_ok() && expected > 0 && total < expected {
+                result = Err(anyhow::anyhow!("下载不完整（{total} / {expected} 字节）"));
             }
         }
         let _ = WinHttpCloseHandle(request);
@@ -593,7 +649,6 @@ pub fn download_file(
         let _ = WinHttpCloseHandle(session);
         result?;
     }
-    progress(0, 0);
     Ok(())
 }
 
@@ -731,6 +786,46 @@ mod tests {
             "## 变更
 - A"
         );
+    }
+
+    #[test]
+    fn download_falls_back_and_keeps_partial_cleanup() {
+        let dir = std::env::temp_dir().join(format!("openstark-dl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("OpenStark-x64.msi");
+        let urls = vec!["https://a/first".to_owned(), "https://b/second".to_owned()];
+        let used = super::download_with_fallback_with(&urls, &dest, &|url, path| {
+            if url.ends_with("first") {
+                std::fs::write(path, b"partial")?;
+                anyhow::bail!("连接中断");
+            }
+            std::fs::write(path, b"complete")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(used, "https://b/second");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete");
+        assert!(!dir.join("OpenStark-x64.msi.part").exists());
+
+        // 全部失败时保留已下载的完整文件
+        let err = super::download_with_fallback_with(&urls, &dest, &|_, path| {
+            std::fs::write(path, b"broken")?;
+            anyhow::bail!("网络失败")
+        });
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete");
+        assert!(!dir.join("OpenStark-x64.msi.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_percent_handles_known_and_unknown_total() {
+        assert_eq!(super::progress_percent(0, 100), Some(0));
+        assert_eq!(super::progress_percent(50, 100), Some(50));
+        assert_eq!(super::progress_percent(100, 100), Some(100));
+        assert_eq!(super::progress_percent(150, 100), Some(100));
+        assert_eq!(super::progress_percent(10, 0), None);
     }
 
     #[test]

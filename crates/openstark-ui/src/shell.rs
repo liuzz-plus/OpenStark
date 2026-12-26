@@ -616,8 +616,8 @@ pub struct AppShell {
     status_encoding: String,
     /// 底栏显示的换行符（点击可切换）。
     status_eol: String,
-    /// 应用内下载进度（0–100，None 表示未在下载）。
-    upgrade_download: Option<u8>,
+    /// 应用内安装包下载状态（进行中或最近一次结果）。
+    upgrade_download: Option<UpgradeDownloadState>,
     /// 主菜单当前展开的二级分组（None 表示只显示一级）。
     menu_sub: Option<&'static str>,
     /// 设置页语言服务器路径输入框（顺序同 `ServerKind::ALL`）。
@@ -7335,13 +7335,17 @@ impl AppShell {
         )
     }
 
-    /// 应用内下载安装包到 `data/tmp`，完成后提示路径。
+    /// 应用内下载安装包到 `data/cache/updates`，完成后在设置页保留结果与打开入口。
     fn download_upgrade(&mut self, url: String, cx: &mut Context<Self>) {
         let Some(data_dir) = self.data_dir.clone() else {
             self.show_toast("缺少数据目录，无法下载安装包");
             return;
         };
-        if self.upgrade_download.is_some() {
+        if self
+            .upgrade_download
+            .as_ref()
+            .is_some_and(|state| state.running)
+        {
             return;
         }
         let urls = upgrade::download_candidates(&url);
@@ -7350,28 +7354,55 @@ impl AppShell {
             .map(|url| url.rsplit('/').next().unwrap_or("OpenStark-x64.msi"))
             .unwrap_or("OpenStark-x64.msi")
             .to_owned();
-        let dest = data_dir.join("tmp").join(&file_name);
-        self.upgrade_download = Some(0);
+        // 保存到 cache/updates：不像 data/tmp 那样在启动时被清理
+        let dest = data_dir.join("cache").join("updates").join(&file_name);
+        self.upgrade_download = Some(UpgradeDownloadState {
+            dest: dest.clone(),
+            received: 0,
+            total: 0,
+            running: true,
+            outcome: None,
+        });
         let dest_bg = dest.clone();
-        let (tx, rx) = async_channel::unbounded::<u8>();
+        let (tx, rx) = async_channel::unbounded::<(u64, u64)>();
         let task = cx.background_executor().spawn(async move {
-            upgrade::download_with_fallback(&urls, &dest_bg, &|read, _total| {
-                let pct = ((read / (1024 * 1024)) % 101) as u8;
-                let _ = tx.try_send(pct.min(99));
+            upgrade::download_with_fallback(&urls, &dest_bg, &|read, total| {
+                let _ = tx.try_send((read, total));
             })
+            .map(|_| dest_bg)
+            .map_err(|err| err.to_string())
         });
         cx.spawn(async move |this, cx| {
-            // 边下边读进度
-            while let Ok(pct) = rx.recv().await {
+            // 边下边读进度；按约 256 KB 或百分比变化节流刷新界面
+            let mut last_bucket: Option<(u64, Option<u8>)> = None;
+            while let Ok((received, total)) = rx.recv().await {
+                let bucket = received / (256 * 1024);
+                let pct = upgrade::progress_percent(received, total);
+                if last_bucket == Some((bucket, pct)) {
+                    continue;
+                }
+                last_bucket = Some((bucket, pct));
                 let _ = this.update(cx, |shell, cx| {
-                    shell.upgrade_download = Some(pct);
-                    cx.notify();
+                    if let Some(state) = shell.upgrade_download.as_mut() {
+                        state.received = received;
+                        state.total = total;
+                        cx.notify();
+                    }
                 });
             }
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
-                shell.upgrade_download = None;
-                if let Err(err) = result {
+                if let Some(state) = shell.upgrade_download.as_mut() {
+                    state.running = false;
+                    match &result {
+                        Ok(path) => {
+                            state.received = state.total.max(state.received);
+                            state.outcome = Some(Ok(path.clone()));
+                        }
+                        Err(err) => state.outcome = Some(Err(err.clone())),
+                    }
+                }
+                if let Err(err) = &result {
                     shell.show_toast(format!("下载安装包失败：{err}"));
                 }
                 cx.notify();
@@ -9309,6 +9340,28 @@ impl AppShell {
                 groups.push(group.into_any_element());
             }
             5 => {
+                // 之前下载好的安装包已在 cache/updates 中时，恢复「已下载」状态与打开入口
+                if self.upgrade_download.is_none()
+                    && let Some(data_dir) = self.data_dir.clone()
+                    && let Some(check) = self.upgrade_check.clone()
+                    && check.available
+                    && !check.download_url.is_empty()
+                    && let Some(file_name) = check.download_url.rsplit('/').next()
+                {
+                    let path = data_dir.join("cache").join("updates").join(file_name);
+                    if let Ok(meta) = std::fs::metadata(&path)
+                        && meta.is_file()
+                    {
+                        let size = meta.len();
+                        self.upgrade_download = Some(UpgradeDownloadState {
+                            dest: path.clone(),
+                            received: size,
+                            total: size,
+                            running: false,
+                            outcome: Some(Ok(path)),
+                        });
+                    }
+                }
                 let mut upgrade_group = settings_group("版本更新", p);
                 let current = crate::upgrade::current_version();
                 let mut version_control = h_flex().items_center().gap(px(8.)).flex_wrap();
@@ -9329,6 +9382,113 @@ impl AppShell {
                         .into_any_element(),
                     p,
                 ));
+                if let Some(state) = self.upgrade_download.clone() {
+                    let (label, desc, control): (&str, String, gpui::AnyElement) = if state.running
+                    {
+                        let pct = upgrade::progress_percent(state.received, state.total);
+                        let detail = match pct {
+                            Some(pct) => format!(
+                                "{} / {} · {}%",
+                                human_size(state.received),
+                                human_size(state.total),
+                                pct
+                            ),
+                            None => format!("已下载 {}", human_size(state.received)),
+                        };
+                        let ratio = pct.map(|pct| pct as f32 / 100.).unwrap_or(0.);
+                        (
+                            "正在下载安装包",
+                            "从 Gitee 镜像下载到 data/cache/updates（失败自动切换 GitHub）"
+                                .to_owned(),
+                            h_flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .w(px(180.))
+                                        .h(px(6.))
+                                        .rounded(px(3.))
+                                        .bg(p.surface2)
+                                        .child(
+                                            div()
+                                                .h(px(6.))
+                                                .rounded(px(3.))
+                                                .bg(p.accent)
+                                                .w(px(180. * ratio)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_px(12.))
+                                        .text_color(p.fg_muted)
+                                        .child(detail),
+                                )
+                                .into_any_element(),
+                        )
+                    } else {
+                        match state.outcome {
+                            Some(Ok(path)) => {
+                                let open_path = path.clone();
+                                let reveal_path = path.clone();
+                                (
+                                    "安装包已下载",
+                                    format!("已保存到 {}", path.display()),
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .flex_wrap()
+                                        .child(settings_action_button(
+                                            "run-installer",
+                                            "打开安装包",
+                                            p,
+                                            move |_, _, cx| cx.open_with_system(&open_path),
+                                        ))
+                                        .child(settings_action_button(
+                                            "reveal-installer",
+                                            "打开所在文件夹",
+                                            p,
+                                            move |_, _, cx| cx.reveal_path(&reveal_path),
+                                        ))
+                                        .into_any_element(),
+                                )
+                            }
+                            Some(Err(err)) => {
+                                let mut control = h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .flex_wrap()
+                                    .text_color(p.danger);
+                                if state.dest.is_file() {
+                                    let open_path = state.dest.clone();
+                                    let reveal_path = state.dest.clone();
+                                    control = control
+                                        .child(format!("{}（已保留上次下载）", err))
+                                        .child(settings_action_button(
+                                            "run-installer",
+                                            "打开安装包",
+                                            p,
+                                            move |_, _, cx| cx.open_with_system(&open_path),
+                                        ))
+                                        .child(settings_action_button(
+                                            "reveal-installer",
+                                            "打开所在文件夹",
+                                            p,
+                                            move |_, _, cx| cx.reveal_path(&reveal_path),
+                                        ));
+                                } else {
+                                    control = control.child(err);
+                                }
+                                (
+                                    "下载安装包失败",
+                                    "已保留上次下载，可重新下载".to_owned(),
+                                    control.into_any_element(),
+                                )
+                            }
+                            None => ("下载安装包", String::new(), div().into_any_element()),
+                        }
+                    };
+                    upgrade_group = upgrade_group.child(settings_row(label, &desc, control, p));
+                }
                 if let Some(check) = self.upgrade_check.clone() {
                     if check.available {
                         let mut actions = h_flex().gap(px(6.)).flex_wrap();
@@ -9341,31 +9501,24 @@ impl AppShell {
                                 move |_, _, cx| cx.open_url(&url),
                             ));
                         }
-                        if let Some(pct) = self.upgrade_download {
-                            upgrade_group = upgrade_group.child(settings_row(
-                                "下载进度",
-                                "从 Gitee 镜像下载安装包到 data/tmp（失败自动切换 GitHub）",
-                                div()
-                                    .w(px(180.))
-                                    .h(px(6.))
-                                    .rounded(px(3.))
-                                    .bg(p.surface2)
-                                    .child(
-                                        div()
-                                            .h(px(6.))
-                                            .rounded(px(3.))
-                                            .bg(p.accent)
-                                            .w(px(180. * pct as f32 / 100.)),
-                                    )
-                                    .into_any_element(),
-                                p,
-                            ));
-                        }
-                        if !check.download_url.is_empty() {
+                        let downloading = self
+                            .upgrade_download
+                            .as_ref()
+                            .is_some_and(|state| state.running);
+                        if !check.download_url.is_empty() && !downloading {
                             let url = check.download_url.clone();
+                            let label = if self
+                                .upgrade_download
+                                .as_ref()
+                                .is_some_and(|state| state.outcome.is_some())
+                            {
+                                "重新下载"
+                            } else {
+                                "下载安装包"
+                            };
                             actions = actions.child(settings_action_button(
                                 "download-release",
-                                "下载安装包",
+                                label,
                                 p,
                                 cx.listener(move |this, _, _, cx| {
                                     this.download_upgrade(url.clone(), cx);
@@ -14565,6 +14718,21 @@ impl Render for AppShell {
         }
         root
     }
+}
+
+/// 应用内安装包下载状态。
+#[derive(Clone)]
+struct UpgradeDownloadState {
+    /// 目标安装包路径。
+    dest: PathBuf,
+    /// 已下载字节。
+    received: u64,
+    /// 总字节（Content-Length；未知时为 0）。
+    total: u64,
+    /// 是否仍在下载。
+    running: bool,
+    /// 结束后的结果：成功为目标路径，失败为错误信息。
+    outcome: Option<Result<PathBuf, String>>,
 }
 
 /// 右上角浮动通知状态。
