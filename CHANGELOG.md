@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [0.0.11] - 2026-12-26
+
+### Changed
+
+- 标签页文本与关闭按钮 X 之间的间距由 6px 缩至 2px
+
 ## [0.0.10] - 2026-12-26
 
 ### Fixed
