@@ -222,6 +222,18 @@ impl PreviewView {
         cx.notify();
     }
 
+    /// 当前是否处于显示状态。
+    pub fn is_active(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.active.get()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
     /// 设置 WebView2 是否显示（标签页切换时调用）。
     ///
     /// 未激活时隐藏子窗口，避免遮挡 gpui 绘制的其他标签页内容。

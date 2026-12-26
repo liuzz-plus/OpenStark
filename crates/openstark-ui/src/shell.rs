@@ -957,19 +957,39 @@ impl AppShell {
         Palette::for_dark(self.dark)
     }
 
-    /// 仅让当前激活标签的预览子窗口可见，避免 WebView2 遮挡其它标签内容。
-    /// 是否有需要盖在 WebView2 之上的浮层（通知、菜单、输入框、对话框、右键菜单）。
-    fn popover_closed(&self) -> bool {
+    /// 是否有浮层盖在主区内容之上。
+    ///
+    /// 浮层统一绘制在根容器的最后层，而 WebView2 是独立原生子窗口，gpui 元素无法盖住它；
+    /// 因此所有根层浮层都必须在 `sync_preview_visibility` 中触发隐藏预览窗口。
+    /// 新增根层浮层（绝对定位绘制在 `main` 之后）时，必须在这里登记。
+    fn floating_overlays_closed(&self) -> bool {
         !self.notifications_open
             && !self.menu_open
             && self.overlay == OverlayMode::None
             && self.prompt_state.is_none()
             && self.context_menu.is_none()
             && !self.tab_overflow_open
+            && self.font_dropdown.is_none()
+            && self.status_dropdown.is_none()
+            && !self.memory_panel_open
+            && self.remote.form.is_none()
+            && self.git.rebase_todos.is_none()
+            && self.references.is_none()
+            && self.toast.is_none()
     }
 
+    /// 仅让当前激活标签的预览子窗口可见，避免 WebView2 遮挡其它标签内容或根层浮层。
+    ///
+    /// 在每次 `render` 开头调用，由统一状态推导可见性，而不是依赖每个事件回调各自同步；
+    /// 这样右键菜单、下拉框等任何浮层出现时都会自动隐藏 WebView2。
     fn sync_preview_visibility(&self, cx: &mut Context<Self>) {
         let active = self.active_tab;
+        let overlays_closed = self.floating_overlays_closed();
+        let mut apply = |view: &Entity<PreviewView>, visible: bool| {
+            if view.read(cx).is_active() != visible {
+                view.update(cx, |view, _| view.set_active(visible));
+            }
+        };
         for (i, tab) in self.tabs.iter().enumerate() {
             if let TabContent::Preview {
                 view,
@@ -978,19 +998,17 @@ impl AppShell {
                 ..
             } = &tab.content
             {
-                let visible = i == active
-                    && !*show_source
-                    && *md_mode != MdMode::Source
-                    && self.popover_closed();
-                view.update(cx, |view, _| view.set_active(visible));
+                let visible =
+                    i == active && !*show_source && *md_mode != MdMode::Source && overlays_closed;
+                apply(view, visible);
             }
             if let TabContent::Browser { view, .. } = &tab.content {
-                let visible = i == active && self.popover_closed();
-                view.update(cx, |view, _| view.set_active(visible));
+                let visible = i == active && overlays_closed;
+                apply(view, visible);
             }
             if let Some(view) = &tab.md_preview {
-                let visible = i == active && tab.md_mode != MdMode::Source && self.popover_closed();
-                view.update(cx, |view, _| view.set_active(visible));
+                let visible = i == active && tab.md_mode != MdMode::Source && overlays_closed;
+                apply(view, visible);
             }
         }
     }
@@ -8226,6 +8244,7 @@ impl AppShell {
             } else {
                 self.tabs[index].title.clone()
             };
+            let tip_title = self.tabs[index].title.clone();
             let can_close = true;
             let squeeze = squeeze_last && index + 1 == visible_limit;
             strip = strip.child(
@@ -8245,6 +8264,7 @@ impl AppShell {
                     .text_color(if active { p.fg } else { p.fg2 })
                     .when(active, |this| this.bg(p.surface3))
                     .hover(move |style| style.text_color(p.fg))
+                    .tooltip(move |window, cx| Tooltip::new(tip_title.clone()).build(window, cx))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -8611,11 +8631,9 @@ impl AppShell {
         }
         let mut bar = h_flex()
             .gap(px(6.))
-            .px(px(20.))
-            .py(px(6.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(p.border)
+            .min_w(px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
             .text_color(p.fg_muted)
             .text_size(ui_px(12.));
         let total = crumbs.len();
@@ -12711,6 +12729,8 @@ fn upgrade_api_urls() -> Vec<String> {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 统一由当前状态推导预览窗口显隐（浮层出现/消失、标签切换都会在这里生效）
+        self.sync_preview_visibility(cx);
         if self.pending_split || self.pending_split_right.is_some() {
             self.apply_pending_split(window, cx);
         }
@@ -12807,11 +12827,9 @@ impl Render for AppShell {
                 target.relative.split('/').map(ToOwned::to_owned).collect();
             let mut bar = h_flex()
                 .gap(px(6.))
-                .px(px(20.))
-                .py(px(6.))
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(p.border)
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .text_color(p.fg_muted)
                 .text_size(ui_px(12.));
             let total = crumbs.len();
@@ -12858,7 +12876,16 @@ impl Render for AppShell {
                     .unwrap_or(false);
                 match state {
                     Some(state) => {
-                        let mut header_row = h_flex().items_center().flex_shrink_0();
+                        // 编辑器头部工具行：固定高度 + 整行下边框（面包屑、自动换行、模式切换共用）
+                        let mut header_row = h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(36.))
+                            .px(px(16.))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .border_b_1()
+                            .border_color(p.border);
                         header_row =
                             header_row.child(div().flex_1().min_w(px(0.)).child(breadcrumb));
                         // 自动换行开关：只作用于当前标签，不修改全局默认设置
@@ -12874,8 +12901,8 @@ impl Render for AppShell {
                                 .id("editor-word-wrap")
                                 .flex()
                                 .items_center()
+                                .flex_shrink_0()
                                 .gap(px(4.))
-                                .mr(px(10.))
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(8.))
@@ -12918,9 +12945,9 @@ impl Render for AppShell {
                             header_row = header_row.child(
                                 h_flex()
                                     .id("md-mode-switch")
+                                    .flex_shrink_0()
                                     .gap(px(2.))
                                     .p(px(2.))
-                                    .mr(px(16.))
                                     .rounded(px(10.))
                                     .bg(p.surface2)
                                     .border_1()
@@ -13074,7 +13101,16 @@ impl Render for AppShell {
                             .flex_col()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(breadcrumb)
+                            .child(
+                                h_flex()
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .border_b_1()
+                                    .border_color(p.border)
+                                    .child(breadcrumb),
+                            )
                             .child(
                                 h_flex()
                                     .flex_1()

@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Changed
+
+- 打包安装相关图标（exe、快捷方式、MSI 与安装向导位图）默认使用亮色主题版
+- 编辑器头部与 Markdown 预览工具栏统一为 36px 工具行并绘制整行下边框，面包屑、自动换行、模式选择器等控件不再遮挡下边框
+- 根层浮层（右键菜单、菜单、对话框、下拉框、通知、toast 等）统一驱动预览 WebView2 子窗口显隐，修复右键菜单被 Markdown/WebView2 预览遮挡的层级问题
+- 标签页悬停显示标题气泡提示
+
 ## [0.0.7] - 2026-12-26
 
 ### Changed
