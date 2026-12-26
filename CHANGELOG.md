@@ -10,6 +10,7 @@
 - 应用内检查更新优先请求 Gitee OpenAPI，失败时回退 GitHub Releases API；发布说明与下载地址兼容 Gitee 响应格式
 - 官网下载主按钮与校验文件指向 Gitee 发行版附件，保留 GitHub 备用下载
 - 新增 `scripts/sync-gitee.sh` 同步脚本：将 sha256 仓库转换为 sha1 镜像副本后推送 `main` 与全部标签
+- 新增 `scripts/gitee-release.py` 与 `scripts/release-gitee.sh`：通过 Gitee OpenAPI 自动创建/更新发行版并上传 MSI 与校验文件，支持 `--dry-run`、幂等跳过与大小变化替换
 
 ## [0.0.5] - 2026-12-25
 
