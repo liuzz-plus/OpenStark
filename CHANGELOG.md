@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Changed
+
+- 应用内「下载安装包」优先从 Gitee 镜像下载，失败时自动切换 GitHub；下载地址按镜像与主仓库互转补齐候选，缓存过的旧地址同样可用
+- 官网界面截图改用亮色主题（编辑器、Git 提交窗口、知识库、远端工作区、终端）
+
 ## [0.0.6] - 2026-12-26
 
 ### Changed

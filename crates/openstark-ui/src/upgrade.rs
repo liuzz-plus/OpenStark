@@ -217,6 +217,61 @@ pub fn fetch_latest_release_with_fallback(api_urls: &[String]) -> anyhow::Result
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有可用的更新源")))
 }
 
+/// 把 Gitee 镜像与 GitHub 主仓库的发行版下载地址互转。
+fn alternate_download_url(url: &str) -> Option<String> {
+    let gitee_prefix = "https://gitee.com/PlusLZZ/OpenStark/releases/download/";
+    let github_prefix = "https://github.com/liuzz-plus/OpenStark/releases/download/";
+    if let Some(rest) = url.strip_prefix(gitee_prefix) {
+        return Some(format!("{github_prefix}{rest}"));
+    }
+    if let Some(rest) = url.strip_prefix(github_prefix) {
+        return Some(format!("{gitee_prefix}{rest}"));
+    }
+    None
+}
+
+/// 安装包下载地址候选：Gitee 镜像优先，GitHub 主仓库备用。
+///
+/// 传入任一镜像/主仓库下载地址时都会补齐另一侧；已是 Gitee 地址则顺序为 Gitee → GitHub，
+/// 否则（如来自旧缓存或 GitHub API）顺序为对应 Gitee → 原地址。
+pub fn download_candidates(primary: &str) -> Vec<String> {
+    if primary.is_empty() {
+        return Vec::new();
+    }
+    let candidate = alternate_download_url(primary);
+    if primary.contains("github.com") {
+        let mut urls: Vec<String> = candidate.into_iter().collect();
+        urls.push(primary.to_owned());
+        urls
+    } else {
+        let mut urls = vec![primary.to_owned()];
+        urls.extend(candidate);
+        urls
+    }
+}
+
+/// 按候选地址依次下载安装包，失败时自动切换到下一个地址；返回实际成功的地址。
+pub fn download_with_fallback(
+    urls: &[String],
+    dest: &std::path::Path,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> anyhow::Result<String> {
+    let mut last_err = None;
+    for url in urls {
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        match download_file(url, dest, progress) {
+            Ok(()) => return Ok(url.clone()),
+            Err(err) => {
+                let _ = std::fs::remove_file(dest);
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有可用的安装包下载地址")))
+}
+
 /// 对比最新版本与当前版本，生成检查结果。
 pub fn evaluate(current: &str, tag: &str, url: &str, notes: &str) -> UpgradeCheck {
     evaluate_release(
@@ -676,6 +731,20 @@ mod tests {
             "## 变更
 - A"
         );
+    }
+
+    #[test]
+    fn download_candidates_prefer_gitee_and_keep_github_fallback() {
+        let gitee =
+            "https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.6/OpenStark-0.0.6-x64.msi";
+        let github = "https://github.com/liuzz-plus/OpenStark/releases/download/v0.0.6/OpenStark-0.0.6-x64.msi";
+        assert_eq!(super::download_candidates(gitee), vec![gitee, github]);
+        assert_eq!(
+            super::download_candidates(github),
+            vec![gitee.to_owned(), github.to_owned()]
+        );
+        assert!(super::download_candidates("https://example.com/x.msi").len() == 1);
+        assert!(super::download_candidates("").is_empty());
     }
 
     #[test]
