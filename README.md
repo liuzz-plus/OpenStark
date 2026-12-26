@@ -5,6 +5,7 @@
 ## 文档
 
 - [官网](https://liuzz-plus.github.io/OpenStark/) — 功能、界面截图、设计取舍与安装包下载（`site/`）
+- [Gitee 镜像](https://gitee.com/PlusLZZ/OpenStark) — 国内镜像仓库（代码、标签与 MSI 产物同步托管）
 - [产品定义](docs/产品定义.md) — 目标、功能范围、性能指标、知识库定义
 - [技术栈选型](docs/技术栈选型.md) — 技术栈决策、选型依据、性能关键点
 - [视觉设计](docs/视觉设计.md) — 色彩、字体、布局、组件规格与动效
