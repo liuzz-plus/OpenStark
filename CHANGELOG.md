@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [Unreleased]
+
+### Changed
+
+- 新增 Gitee 镜像仓库（`https://gitee.com/PlusLZZ/OpenStark`）：代码、标签与发行版产物同步托管，作为国内下载入口
+- 应用内检查更新优先请求 Gitee OpenAPI，失败时回退 GitHub Releases API；发布说明与下载地址兼容 Gitee 响应格式
+- 官网下载主按钮与校验文件指向 Gitee 发行版附件，保留 GitHub 备用下载
+- 新增 `scripts/sync-gitee.sh` 同步脚本：将 sha256 仓库转换为 sha1 镜像副本后推送 `main` 与全部标签
+
 ## [0.0.5] - 2026-12-25
 
 ### Changed

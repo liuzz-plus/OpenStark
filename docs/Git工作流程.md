@@ -71,7 +71,8 @@ docs: 补充 Git 工作流程
 7. 通过 PR 将 `release/<版本>` 以 Squash 方式合并到 `main`
 8. 在 `main` 合并提交上创建 annotated tag 并推送
 9. 创建 GitHub Release：标题 `vX.Y.Z`，正文取自 `CHANGELOG.md` 对应版本，附件为 `OpenStark-<版本>-x64.msi` 与 `SHA256SUMS.txt`；预发布勾选 Pre-release
-10. 删除 `release/<版本>` 分支
+10. 同步 Gitee 镜像：`bash scripts/sync-gitee.sh` 推送 `main` 与标签，并在 Gitee 仓库新建同名发行版上传 MSI 与 `SHA256SUMS.txt`（国内下载入口，步骤见 `docs/开发环境.md`）
+11. 删除 `release/<版本>` 分支
 
 ## Hotfix 流程
 
@@ -93,4 +94,5 @@ docs: 补充 Git 工作流程
 - Squash 提交标题取 PR 标题，正文取提交信息（PR 标题与提交规范一致）
 - Topics：`code-editor`、`rust`、`windows`、`gpui`、`ide`、`java`
 - Releases 附件统一 MSI + `SHA256SUMS.txt`，`openstark-agent` 随安装包内置
+- 国内镜像仓库 https://gitee.com/PlusLZZ/OpenStark （镜像仓库仅作分发，开发与 PR 仍在 GitHub）
 - 接入 CI 后开启合并前检查通过要求

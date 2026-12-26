@@ -1,4 +1,4 @@
-//! 内置升级检查：通过 WinHTTP 请求 GitHub Releases 最新版本并比较 SemVer。
+//! 内置升级检查：通过 WinHTTP 请求 Gitee 镜像 / GitHub Releases 最新版本并比较 SemVer。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -110,7 +110,7 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// 解析 GitHub Releases API 响应。
+/// 解析 Release API 响应（GitHub Releases 与 Gitee OpenAPI v5 字段兼容）。
 pub fn parse_release(body: &str) -> anyhow::Result<ReleaseInfo> {
     let value: serde_json::Value = serde_json::from_str(body)?;
     let tag = value
@@ -133,6 +133,7 @@ pub fn parse_release(body: &str) -> anyhow::Result<ReleaseInfo> {
         .to_owned();
     let published_at = value
         .get("published_at")
+        .or_else(|| value.get("created_at"))
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_owned();
@@ -166,12 +167,54 @@ pub fn parse_release(body: &str) -> anyhow::Result<ReleaseInfo> {
     })
 }
 
-/// 请求 GitHub Releases API 并解析最新版本。
+/// 请求 Release API 并解析最新版本。
 ///
-/// `api_url` 为 JSON 地址，例如 `https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest`。
+/// `api_url` 为 JSON 地址，例如 Gitee `/api/v5/repos/<owner>/<repo>/releases/latest`
+/// 或 GitHub `api.github.com/repos/<owner>/<repo>/releases/latest`。
+/// Gitee 响应没有 `html_url`，按 API 地址推导发布页地址。
 pub fn fetch_latest_release(api_url: &str) -> anyhow::Result<ReleaseInfo> {
     let body = http_get(api_url)?;
-    parse_release(&body)
+    let mut release = parse_release(&body)?;
+    if release.url.is_empty()
+        && let Some(url) = derive_release_page_url(api_url, &release.tag)
+    {
+        release.url = url;
+    }
+    Ok(release)
+}
+
+/// Gitee OpenAPI 响应不含发布页地址，按 API 地址推导：
+/// `https://gitee.com/api/v5/repos/owner/repo/releases/latest` → `https://gitee.com/owner/repo/releases/tag/<tag>`。
+fn derive_release_page_url(api_url: &str, tag: &str) -> Option<String> {
+    let (scheme, rest) = api_url.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let repo = path.strip_prefix("api/v5/repos/")?;
+    let mut parts = repo.split('/');
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{scheme}://{host}/{owner}/{name}/releases/tag/{tag}"
+    ))
+}
+
+/// 请求 Release API 并返回原始 JSON 文本（供检查流程注入使用）。
+pub fn fetch_release_body(api_url: &str) -> anyhow::Result<String> {
+    http_get(api_url)
+}
+
+/// 依次尝试多个 Release API 地址（Gitee 镜像优先，GitHub 备用），返回首个成功结果。
+pub fn fetch_latest_release_with_fallback(api_urls: &[String]) -> anyhow::Result<ReleaseInfo> {
+    let mut last_err = None;
+    for api_url in api_urls {
+        match fetch_latest_release(api_url) {
+            Ok(release) => return Ok(release),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有可用的更新源")))
 }
 
 /// 对比最新版本与当前版本，生成检查结果。
@@ -430,11 +473,9 @@ pub fn download_file(
             let _ = WinHttpCloseHandle(session);
             anyhow::bail!("WinHttpOpenRequest 失败");
         }
-        let headers: Vec<u16> = "Accept: application/octet-stream
-User-Agent: OpenStark
-"
-        .encode_utf16()
-        .collect();
+        let headers: Vec<u16> = "Accept: application/octet-stream\r\nUser-Agent: OpenStark\r\n"
+            .encode_utf16()
+            .collect();
         let mut result = Ok(());
         if WinHttpSendRequest(request, Some(&headers), None, 0, 0, 0).is_err() {
             result = Err(anyhow::anyhow!("WinHttpSendRequest 失败"));
@@ -543,7 +584,12 @@ pub fn check_with(
     fetcher: &(dyn Fn(&str) -> anyhow::Result<String> + Send + Sync),
 ) -> anyhow::Result<UpgradeCheck> {
     let body = fetcher(api_url)?;
-    let release = parse_release(&body)?;
+    let mut release = parse_release(&body)?;
+    if release.url.is_empty()
+        && let Some(url) = derive_release_page_url(api_url, &release.tag)
+    {
+        release.url = url;
+    }
     let check = evaluate_release(current_version(), &release);
     let state = UpgradeState {
         checked_at: now_secs(),
@@ -557,9 +603,27 @@ pub fn check_with(
     Ok(check)
 }
 
+/// 按优先级依次请求多个 Release API，首个成功的结果写入检查缓存。
+pub fn check_with_fallback(
+    data_dir: &std::path::Path,
+    api_urls: &[String],
+    fetcher: &(dyn Fn(&str) -> anyhow::Result<String> + Send + Sync),
+) -> anyhow::Result<UpgradeCheck> {
+    let mut last_err = None;
+    for api_url in api_urls {
+        match check_with(data_dir, api_url, fetcher) {
+            Ok(check) => return Ok(check),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有可用的更新源")))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{UpgradeState, check_with, compare_versions, evaluate, parse_version};
+    use super::{
+        UpgradeState, check_with, compare_versions, evaluate, parse_release, parse_version,
+    };
 
     #[test]
     fn parses_and_compares_versions() {
@@ -595,6 +659,23 @@ mod tests {
         let check = super::evaluate_release("1.2.1", &release);
         assert!(check.available);
         assert_eq!(check.download_url, release.asset_url);
+    }
+
+    #[test]
+    fn parses_gitee_release_and_derives_page_url() {
+        let body = r###"{"id":1,"tag_name":"v0.0.5","name":"v0.0.5","body":"## 变更\n- A","created_at":"2026-12-26T16:05:36+08:00","assets":[{"name":"v0.0.5.zip","browser_download_url":"https://gitee.com/PlusLZZ/OpenStark/archive/refs/tags/v0.0.5.zip"},{"name":"SHA256SUMS.txt","browser_download_url":"https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.5/SHA256SUMS.txt"},{"name":"OpenStark-0.0.5-x64.msi","browser_download_url":"https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.5/OpenStark-0.0.5-x64.msi"}]}"###;
+        let release = parse_release(body).unwrap();
+        assert_eq!(release.tag, "v0.0.5");
+        assert_eq!(
+            release.asset_url,
+            "https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.5/OpenStark-0.0.5-x64.msi"
+        );
+        assert_eq!(release.published_at, "2026-12-26T16:05:36+08:00");
+        assert_eq!(
+            release.notes,
+            "## 变更
+- A"
+        );
     }
 
     #[test]

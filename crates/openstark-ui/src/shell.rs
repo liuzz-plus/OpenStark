@@ -9302,7 +9302,7 @@ impl AppShell {
                 ));
                 upgrade_group = upgrade_group.child(settings_row(
                     "当前版本",
-                    "更新检查使用 GitHub Release 发布产物",
+                    "更新检查优先使用 Gitee 镜像，GitHub Release 备用",
                     h_flex()
                         .items_center()
                         .gap(px(10.))
@@ -9363,9 +9363,9 @@ impl AppShell {
                         upgrade_group = upgrade_group.child(settings_row(
                             format!("发现新版本 {}", check.latest).as_str(),
                             &if published.is_empty() {
-                                "GitHub Release".to_owned()
+                                "Gitee 镜像 / GitHub Release".to_owned()
                             } else {
-                                format!("GitHub Release · {published}")
+                                format!("Gitee 镜像 / GitHub Release · {published}")
                             },
                             actions.into_any_element(),
                             p,
@@ -11773,25 +11773,11 @@ impl AppShell {
             }
             return;
         }
-        let api_url = upgrade_api_url();
+        let api_urls = upgrade_api_urls();
         let data_dir_bg = data_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let fetcher = |url: &str| {
-                upgrade::fetch_latest_release(url).map(|release| {
-                    serde_json::json!({
-                        "tag_name": release.tag,
-                        "html_url": release.url,
-                        "body": release.notes,
-                        "published_at": release.published_at,
-                        "assets": [{
-                            "name": "OpenStark-x64.msi",
-                            "browser_download_url": release.asset_url,
-                        }],
-                    })
-                    .to_string()
-                })
-            };
-            upgrade::check_with(&data_dir_bg, &api_url, &fetcher)
+            let fetcher = |url: &str| upgrade::fetch_release_body(url);
+            upgrade::check_with_fallback(&data_dir_bg, &api_urls, &fetcher)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -11822,25 +11808,11 @@ impl AppShell {
             return;
         };
         self.upgrade_checking = true;
-        let api_url = upgrade_api_url();
+        let api_urls = upgrade_api_urls();
         let data_dir_bg = data_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            let fetcher = |url: &str| {
-                upgrade::fetch_latest_release(url).map(|release| {
-                    serde_json::json!({
-                        "tag_name": release.tag,
-                        "html_url": release.url,
-                        "body": release.notes,
-                        "published_at": release.published_at,
-                        "assets": [{
-                            "name": "OpenStark-x64.msi",
-                            "browser_download_url": release.asset_url,
-                        }],
-                    })
-                    .to_string()
-                })
-            };
-            upgrade::check_with(&data_dir_bg, &api_url, &fetcher)
+            let fetcher = |url: &str| upgrade::fetch_release_body(url);
+            upgrade::check_with_fallback(&data_dir_bg, &api_urls, &fetcher)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -12726,11 +12698,15 @@ fn settings_recent_is_empty(session: &SessionState) -> bool {
     session.recent_projects.is_empty()
 }
 
-/// 升级检查 API 地址（可通过环境变量覆盖）。
-fn upgrade_api_url() -> String {
-    std::env::var("OPENSTARK_UPGRADE_API").unwrap_or_else(|_| {
-        "https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest".to_owned()
-    })
+/// 升级检查 API 地址列表：Gitee 镜像优先（国内易访问），GitHub 备用；可用环境变量覆盖为单一地址。
+fn upgrade_api_urls() -> Vec<String> {
+    if let Ok(url) = std::env::var("OPENSTARK_UPGRADE_API") {
+        return vec![url];
+    }
+    vec![
+        "https://gitee.com/api/v5/repos/PlusLZZ/OpenStark/releases/latest".to_owned(),
+        "https://api.github.com/repos/liuzz-plus/OpenStark/releases/latest".to_owned(),
+    ]
 }
 
 impl Render for AppShell {
