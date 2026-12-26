@@ -7326,9 +7326,10 @@ impl AppShell {
         if self.upgrade_download.is_some() {
             return;
         }
-        let file_name = url
-            .rsplit('/')
-            .next()
+        let urls = upgrade::download_candidates(&url);
+        let file_name = urls
+            .first()
+            .map(|url| url.rsplit('/').next().unwrap_or("OpenStark-x64.msi"))
             .unwrap_or("OpenStark-x64.msi")
             .to_owned();
         let dest = data_dir.join("tmp").join(&file_name);
@@ -7336,7 +7337,7 @@ impl AppShell {
         let dest_bg = dest.clone();
         let (tx, rx) = async_channel::unbounded::<u8>();
         let task = cx.background_executor().spawn(async move {
-            upgrade::download_file(&url, &dest_bg, &|read, _total| {
+            upgrade::download_with_fallback(&urls, &dest_bg, &|read, _total| {
                 let pct = ((read / (1024 * 1024)) % 101) as u8;
                 let _ = tx.try_send(pct.min(99));
             })
@@ -9301,7 +9302,7 @@ impl AppShell {
                 ));
                 upgrade_group = upgrade_group.child(settings_row(
                     "当前版本",
-                    "更新检查优先使用 Gitee 镜像，GitHub Release 备用",
+                    "更新检查与安装包下载优先使用 Gitee 镜像，GitHub 备用",
                     h_flex()
                         .items_center()
                         .gap(px(10.))
@@ -9325,7 +9326,7 @@ impl AppShell {
                         if let Some(pct) = self.upgrade_download {
                             upgrade_group = upgrade_group.child(settings_row(
                                 "下载进度",
-                                "安装包下载到 data/tmp",
+                                "从 Gitee 镜像下载安装包到 data/tmp（失败自动切换 GitHub）",
                                 div()
                                     .w(px(180.))
                                     .h(px(6.))
