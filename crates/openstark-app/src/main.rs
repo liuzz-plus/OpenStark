@@ -18,7 +18,15 @@ use openstark_ui::settings::Settings;
 use openstark_ui::syntax::register_extra_languages;
 use tracing_subscriber::EnvFilter;
 
-const DATA_SUBDIRS: [&str; 6] = ["config", "cache", "tmp", "logs", "state", "knowledge"];
+const DATA_SUBDIRS: [&str; 7] = [
+    "config",
+    "cache",
+    "tmp",
+    "logs",
+    "state",
+    "knowledge",
+    "workspaces",
+];
 
 /// 数据目录路径（解析规则见 [`openstark_ui::shell::resolve_data_dir`]）。
 pub fn data_dir() -> PathBuf {

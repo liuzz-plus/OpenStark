@@ -6,6 +6,8 @@
 
 ### Changed
 
+- 状态栏缩进 / 字符集 / 换行符选择框去掉箭头图标（弹层仍在状态栏上方展开）
+- 工作区配置与状态改为保存在应用数据目录 `data/workspaces/<工作区标识>/`（`workspace.toml` 与 `state.toml`），不再在工作区文件夹内创建 `.openstark/`；旧版 `.openstark/` 在打开工作区时自动迁移并清理
 - 新增 Gitee 镜像仓库（`https://gitee.com/PlusLZZ/OpenStark`）：代码、标签与发行版产物同步托管，作为国内下载入口
 - 应用内检查更新优先请求 Gitee OpenAPI，失败时回退 GitHub Releases API；发布说明与下载地址兼容 Gitee 响应格式
 - 官网下载主按钮与校验文件指向 Gitee 发行版附件，保留 GitHub 备用下载

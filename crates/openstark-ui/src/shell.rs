@@ -937,7 +937,7 @@ impl AppShell {
         if self.remote.session.is_some() {
             self.disconnect_remote(cx);
         }
-        self.workspace = Workspace::open(&root);
+        self.workspace = Workspace::open_in(self.data_dir.as_deref(), &root);
         self.lsp.set_root(Some(root.clone()));
         self.git.root = Some(root.clone());
         self.git.loaded = false;
@@ -5374,7 +5374,6 @@ impl AppShell {
                 cx.notify();
             }))
             .child(label)
-            .child(Icon::new(IconName::ChevronDown).with_size(px(11.)))
     }
 
     /// 状态栏下拉弹层（在根容器绘制，位于内容与预览之上）。
@@ -5553,7 +5552,7 @@ impl AppShell {
             .unwrap_or_default()
     }
 
-    /// 记住文件字符集：工作区内写 `.openstark/state.toml`，工作区外写全局 session 兜底。
+    /// 记住文件字符集：工作区内写应用数据目录的 `workspaces/<工作区标识>/state.toml`，工作区外写全局 session 兜底。
     fn remember_encoding_for(&mut self, path: &Path, encoding: &str) {
         if let Some(root) = self.workspace.root()
             && let Ok(relative) = path.strip_prefix(root)
