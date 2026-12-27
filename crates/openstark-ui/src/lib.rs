@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod clipboard_files;
 pub mod editor;
 pub mod knowledge;
 pub mod lsp_bridge;

@@ -118,6 +118,9 @@ pub struct RemoteHit {
     pub line_number: u64,
     /// 整行文本。
     pub line: String,
+    /// 行内命中区间（UTF-8 字节范围，`[start, end]` 对）。
+    #[serde(default)]
+    pub ranges: Vec<(usize, usize)>,
 }
 
 /// 远端目录项。

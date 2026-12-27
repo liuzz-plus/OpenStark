@@ -523,6 +523,11 @@ fn dispatch_search(state: &ServerState, params: &Value, task_id: u64) -> Result<
                 path: relative,
                 line_number: hit.line_number,
                 line: hit.line,
+                ranges: hit
+                    .ranges
+                    .into_iter()
+                    .map(|range| (range.start, range.end))
+                    .collect(),
             }
         })
         .collect();

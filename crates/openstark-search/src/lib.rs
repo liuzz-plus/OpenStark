@@ -70,6 +70,18 @@ pub struct SearchHit {
     pub line_number: u64,
     /// 命中的整行文本（不含换行符）。
     pub line: String,
+    /// 行内命中区间（字节范围，相对 `line` 起点）。
+    pub ranges: Vec<std::ops::Range<usize>>,
+}
+
+/// 求 `line` 内所有不重叠命中区间；无匹配返回空。
+fn match_ranges(line: &str, matcher: &grep_regex::RegexMatcher) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let _ = matcher.find_iter(line.as_bytes(), |found| {
+        ranges.push(found.start()..found.end());
+        true
+    });
+    ranges
 }
 
 /// 取消令牌：搜索、替换过程中定期检查。
@@ -219,10 +231,13 @@ pub fn search_cancellable(
                     if cancel.is_cancelled() || existing + file_hits.len() >= MAX_HITS {
                         return Ok(false);
                     }
+                    let text = line.trim_end_matches(['\r', '\n']).to_owned();
+                    let ranges = match_ranges(&text, &matcher);
                     file_hits.push(SearchHit {
                         path: path.clone(),
                         line_number,
-                        line: line.trim_end_matches(['\r', '\n']).to_owned(),
+                        line: text,
+                        ranges,
                     });
                     Ok(true)
                 }),
@@ -235,6 +250,48 @@ pub fn search_cancellable(
         }
     }
     Ok(hits)
+}
+
+/// 单次文件名搜索最多返回的文件数。
+pub const MAX_NAME_HITS: usize = 1_000;
+
+/// 按文件名搜索：匹配文件名或工作区内的相对路径（正斜杠），遵循包含 / 排除规则与大小写、正则选项。
+pub fn search_file_names(
+    root: impl AsRef<Path>,
+    pattern: &str,
+    options: &SearchOptions,
+    cancel: &CancelFlag,
+) -> Result<Vec<PathBuf>, SearchError> {
+    if pattern.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matcher = build_matcher(pattern, options)?;
+    let root = root.as_ref();
+    let mut names = Vec::new();
+    for dir in search_roots(root, options) {
+        if cancel.is_cancelled() || names.len() >= MAX_NAME_HITS {
+            break;
+        }
+        for entry in build_walker(&dir, options)? {
+            if cancel.is_cancelled() || names.len() >= MAX_NAME_HITS {
+                break;
+            }
+            let entry = entry?;
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let path = entry.into_path();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if matcher.is_match(relative.as_bytes()).unwrap_or(false) {
+                names.push(path);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// 正则模式下按 `$1`、`${name}` 语法展开替换文本。
@@ -406,6 +463,7 @@ pub fn replace_all(
 mod tests {
     use super::{
         CancelFlag, SearchOptions, build_pattern, replace_all, search, search_cancellable,
+        search_file_names,
     };
     use std::path::PathBuf;
 
@@ -436,6 +494,30 @@ mod tests {
         .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line_number, 2);
+        assert_eq!(hits[0].ranges.len(), 1);
+        assert_eq!(&hits[0].line[hits[0].ranges[0].clone()], "Beta");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_names_match_name_and_relative_path() {
+        let dir = temp_dir("names");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/OrderService.java"), "x").unwrap();
+        std::fs::write(dir.join("src/other.txt"), "x").unwrap();
+
+        let options = SearchOptions::default();
+        let flag = CancelFlag::new();
+        let names = search_file_names(&dir, "service", &options, &flag).unwrap();
+        assert!(names.is_empty());
+
+        let names = search_file_names(&dir, "Service", &options, &flag).unwrap();
+        assert_eq!(names.len(), 1);
+        assert!(names[0].ends_with("OrderService.java"));
+
+        let names = search_file_names(&dir, "src/other", &options, &flag).unwrap();
+        assert_eq!(names.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

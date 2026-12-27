@@ -138,7 +138,7 @@ pub enum RemoteStatus {
     Local,
     /// 正在连接（显示目标名称）。
     Connecting(String),
-    /// 已连接（显示 `SSH host · 项目` 这类标识）。
+    /// 已连接（显示 `SSH host · 工作区` 这类标识）。
     Connected(String),
 }
 
@@ -435,6 +435,11 @@ pub fn to_search_hits(hits: Vec<RemoteHit>) -> Vec<openstark_search::SearchHit> 
             path: PathBuf::from(hit.path),
             line_number: hit.line_number,
             line: hit.line,
+            ranges: hit
+                .ranges
+                .into_iter()
+                .map(|(start, end)| start..end)
+                .collect(),
         })
         .collect()
 }

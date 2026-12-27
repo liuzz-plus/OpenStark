@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString, Stateful, Subscription,
-    Window, WindowAppearance, WindowControlArea, div, px, relative,
+    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString, Stateful,
+    StyledText, Subscription, Window, WindowAppearance, WindowControlArea, div, px, relative,
 };
 use gpui_component::input::{
-    Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState,
+    Editor, EditorState, Escape as InputEscape, Input, InputEvent, InputState,
+    Replace as InputReplace, Search as InputSearch, TabSize, Textarea, TextareaState,
 };
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
@@ -318,6 +319,21 @@ enum CommandAction {
     About,
 }
 
+/// 编辑器内查找条状态（Ctrl+F / Ctrl+H）。
+#[derive(Default)]
+struct FindBarState {
+    /// 查找条是否展开。
+    open: bool,
+    /// 是否展开替换行。
+    replace_open: bool,
+    /// 区分大小写（默认关闭，即不区分）。
+    case_sensitive: bool,
+    /// 全词匹配。
+    whole_word: bool,
+    /// 当前查找所作用的编辑器（活动标签的主编辑器）。
+    target: Option<Entity<EditorState>>,
+}
+
 /// 侧栏搜索状态。
 #[derive(Default)]
 pub struct SearchPanelState {
@@ -333,6 +349,45 @@ pub struct SearchPanelState {
     remote: bool,
     /// 进行中的远端搜索任务 id。
     remote_task: Option<u64>,
+    /// 结果是否按文件分组展示（默认按文件分组，可切换到平铺列表）。
+    tree: bool,
+    /// 树形显示时已折叠的文件。
+    collapsed: std::collections::HashSet<PathBuf>,
+    /// 搜索按钮 loading 动画的当前帧。
+    spinner: usize,
+    /// 是否展开「包含 / 排除文件」输入框。
+    more: bool,
+    /// 文件名或相对路径匹配查询的文件（仅本地工作区）。
+    name_hits: Vec<PathBuf>,
+    /// 「文件名匹配」分组是否折叠。
+    names_collapsed: bool,
+}
+
+impl SearchPanelState {
+    /// 新搜索面板默认按文件分组展示（与 VS Code 搜索结果一致）。
+    fn new() -> Self {
+        Self {
+            tree: true,
+            name_hits: Vec::new(),
+            ..Self::default()
+        }
+    }
+}
+
+/// 搜索按钮 loading 动画的帧序列。
+const SEARCH_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// 待确认的危险操作。
+#[derive(Clone)]
+struct ConfirmRequest {
+    title: &'static str,
+    message: String,
+    action: ConfirmAction,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ConfirmAction {
+    ReplaceAll,
 }
 
 /// Git 提交窗口状态。
@@ -492,6 +547,9 @@ pub struct AppShell {
     menu_open: bool,
     search_query: Entity<InputState>,
     search_replace: Entity<InputState>,
+    find_query: Entity<InputState>,
+    find_replace: Entity<InputState>,
+    find: FindBarState,
     search_include: Entity<InputState>,
     search_exclude: Entity<InputState>,
     search: SearchPanelState,
@@ -549,7 +607,7 @@ pub struct AppShell {
     outline_symbols: Vec<Symbol>,
     /// 大纲对应文件（用于点击跳转）。
     outline_path: Option<PathBuf>,
-    /// 会话与最近项目状态。
+    /// 会话与最近工作区状态。
     session: SessionState,
     /// 可选任务列表。
     tasks: Vec<Task>,
@@ -588,6 +646,8 @@ pub struct AppShell {
     sidebar_drag_origin: Option<(f32, f32)>,
     /// 资源管理器滚动位置（用于绘制常显滚动条）。
     explorer_scroll: gpui::ScrollHandle,
+    /// 搜索面板结果列表滚动位置（侧栏悬停时显示自定义滚动条）。
+    search_scroll: gpui::ScrollHandle,
     /// 待定位到文件树中的路径（渲染时滚动到该行）。
     reveal_target: Option<PathBuf>,
     /// 资源管理器当前选中的路径。
@@ -602,6 +662,14 @@ pub struct AppShell {
     visible_tab_count: usize,
     /// 最后一个可见标签是否压缩到剩余宽度（剩余空间够它一半时）。
     tab_squeeze: bool,
+    /// 压缩标签的宽度（px，仅 `tab_squeeze` 时有效）。
+    tab_squeeze_width: f32,
+    /// 待确认的切换工作区目标（确认后在此窗口替换或在新窗口打开）。
+    workspace_switch: Option<WorkspaceTarget>,
+    /// 待确认的危险操作（确认框显示期间为 `Some`）。
+    confirm: Option<ConfirmRequest>,
+    /// 最近一帧的窗口可视高度（px），用于让靠近底部的右键菜单向上展开。
+    viewport_height: f32,
     /// 图片预览平移偏移（px）。
     image_pan: (f32, f32),
     /// 图片拖动起点（鼠标坐标与起始偏移）。
@@ -702,11 +770,24 @@ impl AppShell {
                 .placeholder("包含文件（如 *.java, src/**）")
                 .clean_on_escape()
         });
+        // 查找框内回车直接搜索
+        cx.subscribe_in(
+            &search_query,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.run_search(cx);
+                }
+            },
+        )
+        .detach();
         let search_exclude = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("排除文件（如 target/**, *.min.js）")
                 .clean_on_escape()
         });
+        let find_query = cx.new(|cx| InputState::new(window, cx).placeholder("查找…"));
+        let find_replace = cx.new(|cx| InputState::new(window, cx).placeholder("替换为…"));
         let git_message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("提交信息")
@@ -785,9 +866,12 @@ impl AppShell {
             menu_open: false,
             search_query,
             search_replace,
+            find_query,
+            find_replace,
+            find: FindBarState::default(),
             search_include,
             search_exclude,
-            search: SearchPanelState::default(),
+            search: SearchPanelState::new(),
             git: GitCommitState::default(),
             git_message,
             git_branch_filter,
@@ -844,6 +928,7 @@ impl AppShell {
             },
             settings_scroll: gpui::ScrollHandle::new(),
             explorer_scroll: gpui::ScrollHandle::new(),
+            search_scroll: gpui::ScrollHandle::new(),
             reveal_target: None,
             explorer_selected: None,
             context_menu: None,
@@ -851,6 +936,10 @@ impl AppShell {
             tab_overflow_hover: None,
             visible_tab_count: 6,
             tab_squeeze: false,
+            tab_squeeze_width: 0.,
+            workspace_switch: None,
+            confirm: None,
+            viewport_height: 0.,
             image_pan: (0., 0.),
             image_pan_origin: None,
             image_dragging: false,
@@ -932,6 +1021,69 @@ impl AppShell {
         shell
     }
 
+    /// 当前是否已打开工作区（本地目录、远程会话或仍有标签页）。
+    fn has_open_workspace(&self) -> bool {
+        self.workspace.root().is_some() || self.remote.session.is_some() || !self.tabs.is_empty()
+    }
+
+    /// 请求打开本地工作区：当前没有打开任何工作区时直接打开；
+    /// 否则弹确认框，由用户选择在此窗口替换还是在新窗口打开。
+    fn request_open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.workspace.root() == Some(root.as_path()) {
+            return;
+        }
+        if !self.has_open_workspace() {
+            self.open_folder(root, cx);
+            return;
+        }
+        self.workspace_switch = Some(WorkspaceTarget::Local(root));
+        cx.notify();
+    }
+
+    /// 请求连接远程工作区：规则同 `request_open_folder`（远程工作区只支持在此窗口打开）。
+    fn request_connect_remote(&mut self, connection: RemoteConnection, cx: &mut Context<Self>) {
+        if !self.has_open_workspace() {
+            self.connect_remote(connection, cx);
+            return;
+        }
+        self.workspace_switch = Some(WorkspaceTarget::Remote(connection));
+        cx.notify();
+    }
+
+    fn cancel_workspace_switch(&mut self, cx: &mut Context<Self>) {
+        self.workspace_switch = None;
+        cx.notify();
+    }
+
+    /// 确认在此窗口打开：替换当前工作区。
+    fn open_workspace_here(&mut self, cx: &mut Context<Self>) {
+        match self.workspace_switch.take() {
+            Some(WorkspaceTarget::Local(root)) => self.open_folder(root, cx),
+            Some(WorkspaceTarget::Remote(connection)) => self.connect_remote(connection, cx),
+            None => (),
+        }
+    }
+
+    /// 确认在新窗口打开：启动新进程打开目标工作区，当前窗口保持不变。
+    fn open_workspace_in_new_window(&mut self, cx: &mut Context<Self>) {
+        let Some(WorkspaceTarget::Local(root)) = self.workspace_switch.take() else {
+            return;
+        };
+        let launched = std::env::current_exe()
+            .map_err(|err| err.to_string())
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(&root)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = launched {
+            self.show_toast(format!("打开新窗口失败：{err}"));
+        }
+        cx.notify();
+    }
+
     /// 设置工作区根目录并加载文件树。
     pub fn open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.remote.session.is_some() {
@@ -967,6 +1119,8 @@ impl AppShell {
             && !self.menu_open
             && self.overlay == OverlayMode::None
             && self.prompt_state.is_none()
+            && self.workspace_switch.is_none()
+            && self.confirm.is_none()
             && self.context_menu.is_none()
             && !self.tab_overflow_open
             && self.font_dropdown.is_none()
@@ -1013,7 +1167,7 @@ impl AppShell {
         }
     }
 
-    fn subscribe_inputs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn subscribe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe(
             &self.overlay_query,
             |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -1113,6 +1267,27 @@ impl AppShell {
             }
         });
         self.subscriptions.push(font_sub);
+        let find_sub = cx.subscribe(
+            &self.find_query,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => this.apply_find(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { -1 } else { 1 }, cx);
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(find_sub);
+        let find_replace_sub = cx.subscribe_in(
+            &self.find_replace,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.find_replace_one(window, cx);
+                }
+            },
+        );
+        self.subscriptions.push(find_replace_sub);
     }
 
     fn start_lsp_poll(&mut self, cx: &mut Context<Self>) {
@@ -1397,7 +1572,7 @@ impl AppShell {
                 CommandAction::ToggleBlame,
             ),
             CommandEntry::new("帮助：检查更新", "", CommandAction::CheckUpgrade),
-            CommandEntry::new("文件：最近项目", "", CommandAction::OpenRecent),
+            CommandEntry::new("文件：最近工作区", "", CommandAction::OpenRecent),
             CommandEntry::new("帮助：关于 OpenStark", "", CommandAction::About),
         ]
     }
@@ -1585,22 +1760,12 @@ impl AppShell {
             }
             CommandAction::ToggleSplit => self.toggle_split_editor(cx),
             CommandAction::ToggleBlame => self.toggle_blame(cx),
-            CommandAction::CheckUpgrade => self.check_upgrade_async(cx),
-            CommandAction::OpenRecent => {
-                let mut index = self.tabs.len();
-                while index > 0 {
-                    index -= 1;
-                    self.force_close_tab(index, cx);
-                }
-                cx.notify();
+            CommandAction::CheckUpgrade => {
+                self.open_settings_at(SETTINGS_UPDATES, cx);
+                self.check_upgrade_async(cx);
             }
-            CommandAction::About => {
-                self.show_toast(concat!(
-                    "OpenStark ",
-                    env!("CARGO_PKG_VERSION"),
-                    " — 个人自用 Windows 代码编辑器"
-                ));
-            }
+            CommandAction::OpenRecent => self.open_settings_at(SETTINGS_RECENT, cx),
+            CommandAction::About => self.open_settings_at(SETTINGS_ABOUT, cx),
         }
         cx.notify();
     }
@@ -2575,7 +2740,7 @@ impl AppShell {
                 self.remote.error = None;
                 self.remote.config.upsert(connection.clone());
                 self.remote.save(self.data_dir.as_deref());
-                self.connect_remote(connection, cx);
+                self.request_connect_remote(connection, cx);
             }
             Err(err) => {
                 self.remote.error = Some(err);
@@ -2939,7 +3104,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -3627,7 +3792,7 @@ impl AppShell {
                         .text_color(p.fg)
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.connect_remote(connection_click.clone(), cx);
+                            this.request_connect_remote(connection_click.clone(), cx);
                         }))
                         .child(
                             Icon::new(if connecting {
@@ -4057,7 +4222,7 @@ impl AppShell {
                 && let Some(root) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.open_folder(root, cx);
+                    shell.request_open_folder(root, cx);
                 });
             }
         })
@@ -4142,7 +4307,7 @@ impl AppShell {
                 .soft_wrap(wrap_default)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -4302,6 +4467,9 @@ impl AppShell {
         } else if self.active_tab > index {
             self.active_tab -= 1;
         }
+        if self.find.open {
+            self.sync_find_bar(cx);
+        }
         self.sync_preview_visibility(cx);
         self.persist_session();
         cx.notify();
@@ -4376,7 +4544,11 @@ impl AppShell {
             self.outline_path = None;
             self.refresh_outline(cx);
         }
-        self.focus_editor(window, cx);
+        if self.find.open {
+            self.sync_find_bar(cx);
+        } else {
+            self.focus_editor(window, cx);
+        }
         cx.notify();
     }
 
@@ -4531,6 +4703,8 @@ impl AppShell {
 
     /// 打开终端标签页；已存在终端标签时追加会话并切换过去。
     fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 终端不依赖文件树：打开时默认收起侧栏，给终端让出宽度
+        self.side_open = false;
         let view = self.new_terminal_session(window, cx);
         if let Some(index) = self
             .tabs
@@ -4594,8 +4768,18 @@ impl AppShell {
 
     // ---- 设置与 Git 提交标签 ----
 
+    /// 打开（或激活）设置标签并定位到指定分类。
+    fn open_settings_at(&mut self, category: usize, cx: &mut Context<Self>) {
+        self.open_settings_tab(cx);
+        self.settings_category = category;
+        self.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
         self.notifications_open = false;
+        // 设置页不依赖文件树：打开时默认收起侧栏，给设置内容让出宽度
+        self.side_open = false;
         if let Some(index) = self
             .tabs
             .iter()
@@ -5044,6 +5228,7 @@ impl AppShell {
             let task_id = handle.allocate_session_id();
             self.search.searching = true;
             self.search.remote = true;
+            self.start_search_spinner(cx);
             self.search.remote_task = Some(task_id);
             self.search.feedback = None;
             self.search.query = query.clone().into();
@@ -5098,19 +5283,33 @@ impl AppShell {
         let flag = CancelFlag::new();
         self.search.cancel = Some(flag.clone());
         self.search.searching = true;
+        self.start_search_spinner(cx);
         self.search.query = query.clone().into();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    openstark_search::search_cancellable(&root, &query, &options, &flag)
+                    let hits = openstark_search::search_cancellable(&root, &query, &options, &flag);
+                    let names = openstark_search::search_file_names(
+                        &root,
+                        query.trim(),
+                        &SearchOptions {
+                            whole_word: false,
+                            ..options
+                        },
+                        &flag,
+                    );
+                    Ok::<_, openstark_search::SearchError>((hits?, names.unwrap_or_default()))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.search.searching = false;
                 shell.search.feedback = None;
                 match result {
-                    Ok(hits) => shell.search.hits = hits,
+                    Ok((hits, names)) => {
+                        shell.search.hits = hits;
+                        shell.search.name_hits = names;
+                    }
                     Err(err) => shell.search.feedback = Some(format!("搜索失败：{err}")),
                 }
                 cx.notify();
@@ -5118,6 +5317,73 @@ impl AppShell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// 搜索进行期间驱动搜索按钮的 loading 动画（搜索结束后自动停止）。
+    fn start_search_spinner(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(110))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.search.searching {
+                            return false;
+                        }
+                        this.search.spinner =
+                            (this.search.spinner + 1) % SEARCH_SPINNER_FRAMES.len();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 「全部替换」先弹确认框，说明替换范围与数量。
+    fn request_replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_query.read(cx).value().trim().to_owned();
+        let replacement = self.search_replace.read(cx).value().to_string();
+        if query.is_empty() {
+            self.show_toast("请先输入要查找的内容");
+            return;
+        }
+        if replacement.is_empty() {
+            self.show_toast("请先输入「替换为」的内容");
+            return;
+        }
+        let count = self.search.hits.len();
+        let scope = if count == 0 {
+            "尚未搜索，将替换整个工作区中的所有匹配项".to_owned()
+        } else {
+            format!("共 {count} 处匹配，将替换整个工作区中的所有匹配项")
+        };
+        self.confirm = Some(ConfirmRequest {
+            title: "全部替换",
+            message: format!("将把 “{query}” 替换为 “{replacement}”。{scope}。此操作不可撤销。"),
+            action: ConfirmAction::ReplaceAll,
+        });
+        cx.notify();
+    }
+
+    fn confirm_dialog_close(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        cx.notify();
+    }
+
+    fn confirm_dialog_accept(&mut self, cx: &mut Context<Self>) {
+        match self.confirm.take() {
+            Some(ConfirmRequest {
+                action: ConfirmAction::ReplaceAll,
+                ..
+            }) => self.run_replace_all(cx),
+            None => {}
+        }
     }
 
     fn run_replace_all(&mut self, cx: &mut Context<Self>) {
@@ -5218,6 +5484,148 @@ impl AppShell {
                     cx,
                 );
             });
+        }
+    }
+
+    /// 活动标签的主编辑器实体（普通编辑器或分屏左栏）。
+    fn active_editor_entity(&self) -> Option<Entity<EditorState>> {
+        match &self.tabs.get(self.active_tab)?.content {
+            TabContent::Editor { state, .. } => Some(state.clone()),
+            TabContent::SplitEditor { left, .. } => Some(left.clone()),
+            _ => None,
+        }
+    }
+
+    /// 打开（或聚焦）编辑器查找条；`replace_mode` 为 true 时同时展开替换行。
+    fn open_find_bar(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor_entity() else {
+            return;
+        };
+        self.find.open = true;
+        self.find.replace_open = replace_mode;
+        self.find.target = Some(editor.clone());
+        // 有选区时以选区文本作为查找内容（单行）
+        let selected = editor.read(cx).selected_text().to_string();
+        if !selected.is_empty() && !selected.contains('\n') {
+            self.find_query.update(cx, |state, cx| {
+                state.set_value(selected, window, cx);
+            });
+        }
+        self.apply_find_to(editor, cx);
+        if replace_mode {
+            self.find_replace.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        } else {
+            self.find_query.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 把当前查找条内容应用到指定编辑器（无查询词时关闭高亮）。
+    fn apply_find_to(&mut self, editor: Entity<EditorState>, cx: &mut Context<Self>) {
+        let query = self.find_query.read(cx).value().to_string();
+        let case_insensitive = !self.find.case_sensitive;
+        let whole_word = self.find.whole_word;
+        editor.update(cx, |state, cx| {
+            state.set_search_whole_word(whole_word, cx);
+            if query.is_empty() {
+                state.close_search(cx);
+            } else {
+                state.set_search_query(query, case_insensitive, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// 查找词或选项变化：重新应用到目标编辑器。
+    fn apply_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.find.target.clone() {
+            self.apply_find_to(editor, cx);
+        }
+    }
+
+    /// 跳到下一个（`step > 0`）或上一个匹配项。
+    fn find_step(&mut self, step: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        editor.update(cx, |state, cx| {
+            if step >= 0 {
+                state.next_search_match(cx);
+            } else {
+                state.previous_search_match(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// 替换当前匹配项并跳到下一个。
+    fn find_replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        let replacement = self.find_replace.read(cx).value().to_string();
+        editor.update(cx, |state, cx| {
+            state.replace_current_search_match(&replacement, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 全部替换当前文件内的匹配项。
+    fn find_replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        let replacement = self.find_replace.read(cx).value().to_string();
+        editor.update(cx, |state, cx| {
+            state.replace_all_search_matches(&replacement, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 关闭查找条并清除编辑器内匹配高亮，焦点回到编辑器。
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = false;
+        self.find.replace_open = false;
+        if let Some(editor) = self.find.target.take() {
+            editor.update(cx, |state, cx| {
+                state.close_search(cx);
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 标签切换后让查找条跟随当前活动编辑器。
+    fn sync_find_bar(&mut self, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        let current = self.active_editor_entity();
+        let same = match (&self.find.target, &current) {
+            (Some(old), Some(new)) => old.entity_id() == new.entity_id(),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = self.find.target.take() {
+            old.update(cx, |state, cx| state.close_search(cx));
+        }
+        self.find.target = current.clone();
+        let Some(editor) = current else {
+            self.find.open = false;
+            self.find.replace_open = false;
+            return;
+        };
+        let query = self.find_query.read(cx).value().to_string();
+        if !query.is_empty() {
+            self.apply_find_to(editor, cx);
         }
     }
 
@@ -5819,6 +6227,15 @@ impl AppShell {
         if event.keystroke.key != "escape" {
             return;
         }
+        if self.confirm.is_some() {
+            self.confirm = None;
+            cx.notify();
+            return;
+        }
+        if self.workspace_switch.is_some() {
+            self.cancel_workspace_switch(cx);
+            return;
+        }
         if self.remote.form.is_some() {
             self.remote.form = None;
             cx.notify();
@@ -5847,6 +6264,10 @@ impl AppShell {
         if self.context_menu.is_some() {
             self.context_menu = None;
             cx.notify();
+            return;
+        }
+        if self.find.open {
+            self.close_find_bar(window, cx);
             return;
         }
         if self.focus_mode {
@@ -5888,7 +6309,7 @@ impl AppShell {
 const ACTIVITY_WIDTH: f32 = 52.;
 
 /// 设置页分类与二级子分类（标签, 图标, 子分类）。
-const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
+const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 9] = [
     (
         "外观",
         IconName::Palette,
@@ -5898,13 +6319,17 @@ const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
     ("语言服务器", IconName::Server, &[]),
     ("终端", IconName::SquareTerminal, &[]),
     ("知识库", IconName::BookOpen, &[]),
-    (
-        "更新与最近项目",
-        IconName::Download,
-        &["版本更新", "最近项目"],
-    ),
     ("快捷键", IconName::Keyboard, &[]),
+    ("更新", IconName::Download, &[]),
+    ("最近工作区", IconName::FolderOpen, &[]),
+    ("关于", IconName::Info, &[]),
 ];
+/// 「更新」分类下标（菜单「检查更新」跳转目标）。
+const SETTINGS_UPDATES: usize = 6;
+/// 「最近工作区」分类下标。
+const SETTINGS_RECENT: usize = 7;
+/// 「关于」分类下标（菜单「关于」跳转目标）。
+const SETTINGS_ABOUT: usize = 8;
 const TABBAR_HEIGHT: f32 = 44.;
 
 /// 界面字号基准（百分之一像素），由设置里的「界面字号」更新。
@@ -5919,6 +6344,81 @@ fn ui_px(design_px: f32) -> gpui::Pixels {
 /// 标签标题的最大宽度（超出省略）。
 const TAB_MAX_TITLE_WIDTH: f32 = 200.;
 
+/// 标签内除标题以外的固定宽度：左 10 / 右 4 内边距 + 间距 2 + 关闭按钮 20。
+const TAB_CHROME_WIDTH: f32 = 10. + 4. + 2. + 20.;
+
+/// 按界面字体实测单行文本宽度（px）。
+fn measure_ui_text(
+    window: &mut Window,
+    text: &str,
+    font: gpui::Font,
+    font_size: gpui::Pixels,
+) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, font_size, &[run], None)
+            .width,
+    )
+}
+
+/// 标签标题超出 `max_width` 时截断为「文件名前段…扩展名」：扩展名完整保留以便识别文件类型，
+/// 截断位置按实际渲染宽度逐字符收紧，使省略号紧贴可用宽度右缘；放得下时原样返回。
+fn fit_tab_title(
+    window: &mut Window,
+    label: &str,
+    max_width: f32,
+    font: gpui::Font,
+    font_size: gpui::Pixels,
+) -> String {
+    if measure_ui_text(window, label, font.clone(), font_size) <= max_width {
+        return label.to_owned();
+    }
+    let (stem, tail) = match label.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.is_empty()
+                && !ext.contains(['/', '\\', ' '])
+                && !stem.ends_with(['/', '\\']) =>
+        {
+            (stem, format!(".{ext}"))
+        }
+        _ => (label, "…".to_owned()),
+    };
+    let tail = format!("…{tail}");
+    if measure_ui_text(window, &tail, font.clone(), font_size) > max_width {
+        return tail;
+    }
+    let ends: Vec<usize> = stem
+        .char_indices()
+        .map(|(ix, ch)| ix + ch.len_utf8())
+        .collect();
+    // 二分找最长前缀：前缀 + 省略号 + 扩展名 不超过 max_width
+    let (mut lo, mut hi) = (0usize, ends.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate = format!("{}{}", &stem[..ends[mid - 1]], tail);
+        if measure_ui_text(window, &candidate, font.clone(), font_size) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    format!(
+        "{}{}",
+        &stem[..ends.get(lo.saturating_sub(1)).copied().unwrap_or(0)],
+        tail
+    )
+}
+
 /// 标签在标签栏中占用的宽度：实测标题宽度（上限 200px）+ 关闭按钮与内边距。
 fn tab_occupancy(window: &mut Window, title: &str, dirty: bool, font_size: gpui::Pixels) -> f32 {
     let label = if dirty {
@@ -5927,20 +6427,7 @@ fn tab_occupancy(window: &mut Window, title: &str, dirty: bool, font_size: gpui:
         title.to_owned()
     };
     let font = gpui::Font::default();
-    let run = gpui::TextRun {
-        len: label.len(),
-        font,
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let measured = f32::from(
-        window
-            .text_system()
-            .layout_line(label, font_size, &[run], None)
-            .width,
-    );
+    let measured = measure_ui_text(window, &label, font, font_size);
     // 标题上限 200px + 左 10 / 右 4 内边距 + 间距 6 + 关闭按钮区 2 / 20
     measured.min(TAB_MAX_TITLE_WIDTH) + 10. + 4. + 6. + 2. + 20.
 }
@@ -6422,42 +6909,145 @@ impl AppShell {
         };
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         match &menu.kind {
-            ContextMenuKind::Tree { path, is_dir } => {
-                let base = if *is_dir {
-                    path.strip_prefix(self.workspace.root().unwrap_or(path))
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default()
+            ContextMenuKind::Tree { .. } | ContextMenuKind::TreeRoot => {
+                // 空白处菜单作用于工作区根目录：不提供剪切/复制/折叠/重命名/删除，改为新建
+                let root_menu = matches!(&menu.kind, ContextMenuKind::TreeRoot);
+                let (path, is_dir): (PathBuf, bool) = match &menu.kind {
+                    ContextMenuKind::TreeRoot => (
+                        self.workspace.root().unwrap_or(Path::new("")).to_path_buf(),
+                        true,
+                    ),
+                    ContextMenuKind::Tree { path, is_dir } => (path.clone(), *is_dir),
+                    _ => unreachable!(),
+                };
+                let relative = if root_menu {
+                    ".".to_owned()
                 } else {
-                    path.parent()
-                        .and_then(|parent| {
-                            parent
-                                .strip_prefix(self.workspace.root().unwrap_or(path))
-                                .ok()
-                        })
+                    path.strip_prefix(self.workspace.root().unwrap_or(&path))
                         .map(|p| p.to_string_lossy().replace('\\', "/"))
                         .unwrap_or_default()
                 };
-                let base_file = base.clone();
+                // 新建类操作排在最前：空白处与文件夹行都在该目录下创建
+                if is_dir {
+                    items.push(self.context_menu_item(
+                        "ctx-root-new-file",
+                        "新建文件",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_new_file(window, cx);
+                        }),
+                    ));
+                    items.push(self.context_menu_item(
+                        "ctx-root-new-folder",
+                        "新建文件夹",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_new_folder(window, cx);
+                        }),
+                    ));
+                }
+                if is_dir {
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                }
+                // 文件在资源管理器中定位；文件夹直接打开
+                let reveal_path = path.to_path_buf();
                 items.push(self.context_menu_item(
-                    "ctx-new-file",
-                    "新建文件",
+                    "ctx-reveal",
+                    "在文件资源管理器中打开",
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_new_file_in(base_file.clone(), window, cx);
+                        cx.notify();
+                        if is_dir {
+                            cx.open_with_system(&reveal_path);
+                        } else {
+                            cx.reveal_path(&reveal_path);
+                        }
                     }),
                 ));
-                let base_folder = base.clone();
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                if !root_menu {
+                    let cut_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-cut",
+                        "剪切",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            if let Err(err) =
+                                crate::clipboard_files::write(std::slice::from_ref(&cut_path), true)
+                            {
+                                this.show_toast(format!("剪切失败：{err}"));
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                    let copy_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-copy",
+                        "复制",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            if let Err(err) = crate::clipboard_files::write(
+                                std::slice::from_ref(&copy_path),
+                                false,
+                            ) {
+                                this.show_toast(format!("复制失败：{err}"));
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                if is_dir {
+                    // 只有剪贴板里确有文件列表时「粘贴」才可用
+                    let can_paste = crate::clipboard_files::read().is_some();
+                    let paste_path = path.to_path_buf();
+                    items.push(if can_paste {
+                        self.context_menu_item(
+                            "ctx-paste",
+                            "粘贴",
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.paste_into(&paste_path);
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        self.context_menu_item_disabled("ctx-paste", "粘贴", p)
+                    });
+                }
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                let absolute_path = path.to_string_lossy().to_string();
                 items.push(self.context_menu_item(
-                    "ctx-new-folder",
-                    "新建文件夹",
+                    "ctx-copy-path",
+                    "复制路径",
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_new_folder_in(base_folder.clone(), window, cx);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            absolute_path.clone(),
+                        ));
+                        cx.notify();
                     }),
                 ));
-                if !*is_dir && let Some(kind) = openstark_preview::markdown::preview_kind(path) {
+                let relative_path = relative.clone();
+                items.push(self.context_menu_item(
+                    "ctx-copy-relative-path",
+                    "复制相对路径",
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            relative_path.clone(),
+                        ));
+                        cx.notify();
+                    }),
+                ));
+                if !is_dir && let Some(kind) = openstark_preview::markdown::preview_kind(&path) {
                     let preview_path = path.clone();
                     items.push(self.context_menu_item(
                         "ctx-open-preview",
@@ -6465,61 +7055,53 @@ impl AppShell {
                         p,
                         cx.listener(move |this, _, window, cx| {
                             this.context_menu = None;
-                            this.open_preview_for_path(preview_path.clone(), kind, window, cx);
+                            this.open_preview_for_path(
+                                preview_path.to_path_buf(),
+                                kind,
+                                window,
+                                cx,
+                            );
                         }),
                     ));
                 }
-                if *is_dir {
-                    let collapse_path = path.clone();
+                if is_dir {
+                    let collapse_path = path.to_path_buf();
+                    if !root_menu {
+                        items.push(self.context_menu_item(
+                            "ctx-collapse-folder",
+                            "折叠此文件夹",
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.workspace.collapse_dir(&collapse_path);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                if !root_menu {
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                    let rename_path = path.to_path_buf();
                     items.push(self.context_menu_item(
-                        "ctx-collapse-folder",
-                        "折叠此文件夹",
+                        "ctx-rename",
+                        "重命名",
                         p,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.context_menu = None;
-                            this.workspace.collapse_dir(&collapse_path);
-                            cx.notify();
+                            this.prompt_rename(rename_path.clone(), window, cx);
+                        }),
+                    ));
+                    let delete_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-delete",
+                        "删除",
+                        p,
+                        cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_delete(delete_path.clone(), window, cx);
                         }),
                     ));
                 }
-                items.push(self.context_menu_item(
-                    "ctx-collapse-all",
-                    "折叠全部文件夹",
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        this.workspace.collapse_all();
-                        this.explorer_selected = None;
-                        cx.notify();
-                    }),
-                ));
-                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
-                let rename_path = path.clone();
-                let rename_relative = base.clone();
-                items.push(self.context_menu_item(
-                    "ctx-rename",
-                    "重命名",
-                    p,
-                    cx.listener(move |this, _, window, cx| {
-                        this.context_menu = None;
-                        this.prompt_rename(
-                            rename_path.clone(),
-                            rename_relative.clone(),
-                            window,
-                            cx,
-                        );
-                    }),
-                ));
-                let delete_path = path.clone();
-                items.push(self.context_menu_item(
-                    "ctx-delete",
-                    "删除",
-                    p,
-                    cx.listener(move |this, _, window, cx| {
-                        this.context_menu = None;
-                        this.prompt_delete(delete_path.clone(), window, cx);
-                    }),
-                ));
             }
             ContextMenuKind::Tab { index } => {
                 let target = *index;
@@ -6578,11 +7160,18 @@ impl AppShell {
                 }
             }
         }
+        // 菜单底部超出窗口时改为在光标上方展开（高度按条目数估算）
+        let estimated_height = 12. + items.len() as f32 * 29.;
+        let top = if self.viewport_height > 0. && menu.y + estimated_height > self.viewport_height {
+            (menu.y - 16. - estimated_height).max(4.)
+        } else {
+            menu.y
+        };
         div()
             .id("context-menu")
             .absolute()
             .left(px(menu.x))
-            .top(px(menu.y))
+            .top(px(top))
             .w(px(190.))
             .p(px(6.))
             .rounded(px(12.))
@@ -6619,6 +7208,194 @@ impl AppShell {
             .into_any_element()
     }
 
+    /// 切换工作区确认框：说明目标工作区与影响，提供「取消 / 在新窗口打开 / 在此窗口打开」。
+    fn render_workspace_switch_dialog(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (name, detail, can_new_window) = match self.workspace_switch.as_ref() {
+            Some(WorkspaceTarget::Local(root)) => (
+                root.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| root.to_string_lossy().to_string()),
+                root.to_string_lossy().to_string(),
+                true,
+            ),
+            Some(WorkspaceTarget::Remote(connection)) => {
+                let kind = match connection.kind {
+                    openstark_remote::RemoteKind::Ssh => "SSH",
+                    openstark_remote::RemoteKind::Wsl => "WSL",
+                };
+                (
+                    connection.name.clone(),
+                    format!("{kind} · {}", connection.host),
+                    false,
+                )
+            }
+            None => return div().into_any_element(),
+        };
+        let current = self
+            .remote
+            .session
+            .as_ref()
+            .map(|session| session.connection.name.clone())
+            .unwrap_or_else(|| self.workspace.name());
+        let mut buttons = h_flex().gap(px(8.)).justify_end().child(
+            div()
+                .id("ws-switch-cancel")
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(8.))
+                .bg(p.surface2)
+                .text_size(ui_px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_workspace_switch(cx)))
+                .child("取消"),
+        );
+        if can_new_window {
+            buttons = buttons.child(
+                div()
+                    .id("ws-switch-new-window")
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .text_size(ui_px(12.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.open_workspace_in_new_window(cx)))
+                    .child("在新窗口打开"),
+            );
+        }
+        let buttons = buttons.child(
+            div()
+                .id("ws-switch-here")
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(8.))
+                .bg(p.accent)
+                .text_color(gpui::white())
+                .text_size(ui_px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_workspace_here(cx)))
+                .child("在此窗口打开"),
+        );
+        div()
+            .id("ws-switch-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(120.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.cancel_workspace_switch(cx)),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("切换工作区"))
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .child(format!("要打开工作区「{name}」")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(detail),
+                    )
+                    .child(div().text_size(ui_px(12.)).child(format!(
+                        "在此窗口打开会关闭当前工作区「{current}」的全部标签页{}。",
+                        if can_new_window {
+                            "；也可以在新窗口打开，保留当前窗口"
+                        } else {
+                            ""
+                        }
+                    )))
+                    .child(buttons),
+            )
+            .into_any_element()
+    }
+
+    /// 不可用的菜单项：灰字、无悬停反馈、不响应点击。
+    fn context_menu_item_disabled(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        p: Palette,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .text_size(ui_px(12.))
+            .text_color(p.fg_muted)
+            .child(label)
+            .into_any_element()
+    }
+
+    /// 把剪贴板里的文件列表粘贴到 `dest`：复制逐项拷贝，剪切拷贝后删除源；
+    /// 遇到同名目标或拷贝失败即停止并提示，剪切全部成功后清空剪贴板。
+    fn paste_into(&mut self, dest: &std::path::Path) {
+        let Some(list) = crate::clipboard_files::read() else {
+            self.show_toast("剪贴板中没有文件");
+            return;
+        };
+        let mut failure = None;
+        for source in &list.paths {
+            let Some(name) = source.file_name() else {
+                continue;
+            };
+            let target = dest.join(name);
+            let nested = source.is_dir() && target.starts_with(source);
+            if nested || target.exists() {
+                failure = Some(format!("目标已存在: {}", name.to_string_lossy()));
+                break;
+            }
+            let copied = if source.is_dir() {
+                crate::knowledge::copy_dir_all(source, &target)
+            } else {
+                std::fs::copy(source, &target).map(|_| ())
+            };
+            let outcome = copied.and_then(|()| {
+                if list.cut {
+                    if source.is_dir() {
+                        std::fs::remove_dir_all(source)
+                    } else {
+                        std::fs::remove_file(source)
+                    }
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(err) = outcome {
+                failure = Some(format!("{}: {err}", name.to_string_lossy()));
+                break;
+            }
+        }
+        self.workspace.refresh_file_index();
+        match failure {
+            Some(reason) => self.show_toast(format!("粘贴失败：{reason}")),
+            None if list.cut => crate::clipboard_files::clear(),
+            None => {}
+        }
+    }
+
     fn render_menu_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // 一级菜单：分组入口；每组展开二级菜单，功能增多时不会挤在一层
         let groups: Vec<(&'static str, Vec<(&'static str, CommandAction)>)> = vec![
@@ -6627,7 +7404,7 @@ impl AppShell {
                 vec![
                     ("打开文件夹…", CommandAction::OpenFolder),
                     ("保存", CommandAction::Save),
-                    ("最近项目", CommandAction::OpenRecent),
+                    ("最近工作区", CommandAction::OpenRecent),
                 ],
             ),
             (
@@ -6762,7 +7539,7 @@ impl AppShell {
             "文件" => &[
                 ("打开文件夹…", CommandAction::OpenFolder),
                 ("保存", CommandAction::Save),
-                ("最近项目", CommandAction::OpenRecent),
+                ("最近工作区", CommandAction::OpenRecent),
             ],
             "编辑" => &[
                 ("在文件中查找…", CommandAction::SearchPanel),
@@ -7076,6 +7853,22 @@ impl AppShell {
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.workspace.root().is_none() {
+                        return;
+                    }
+                    this.explorer_selected = None;
+                    this.context_menu = Some(ContextMenu {
+                        kind: ContextMenuKind::TreeRoot,
+                        x: f32::from(event.position.x) + 2.,
+                        y: f32::from(event.position.y) + 16.,
+                    });
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
             .on_drag_move::<SidebarDrag>(cx.listener(
                 |this, event: &gpui::DragMoveEvent<SidebarDrag>, _, cx| {
                     if let Some((origin_x, origin_width)) = this.sidebar_drag_origin {
@@ -7192,6 +7985,8 @@ impl AppShell {
                                 y: f32::from(event.position.y) + 16.,
                             });
                             cx.notify();
+                            // 行菜单不再冒泡到列表，避免被空白处菜单覆盖
+                            cx.stop_propagation();
                         }
                     }),
                 );
@@ -7237,25 +8032,6 @@ impl AppShell {
                         .text_color(git_status_color(letter, p))
                         .child(letter.to_string()),
                 );
-            }
-            // Markdown 的预览入口在编辑器内右上角模式选择器；HTML/图片保留行内预览按钮。
-            let preview_kind = if is_dir {
-                None
-            } else {
-                openstark_preview::markdown::preview_kind(&path)
-                    .filter(|kind| *kind != PreviewKind::Markdown)
-            };
-            if let Some(kind) = preview_kind {
-                let preview_path = path.clone();
-                row_el = row_el.child(tool_button(
-                    SharedString::from(format!("preview-{index}")),
-                    IconName::Eye,
-                    p,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_preview_for_path(preview_path.clone(), kind, window, cx);
-                    }),
-                ));
             }
             list = list.child(row_el);
         }
@@ -7452,6 +8228,487 @@ impl AppShell {
         self.jump_to_location(path, line, window, cx);
     }
 
+    /// 编辑器内查找条（Ctrl+F / Ctrl+H）：查找输入 + 选项 + 替换行，操作直接驱动活动编辑器搜索会话。
+    fn render_find_bar(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if !self.find.open {
+            return div().into_any_element();
+        }
+        let target_editor = self.find.target.clone();
+        let (count, has_match) = match &target_editor {
+            Some(editor) => {
+                let session = editor.read(cx).search_session();
+                let label = session.matcher.label();
+                (label, !session.matcher.is_empty())
+            }
+            None => ("0/0".to_owned(), false),
+        };
+        let case = self.find.case_sensitive;
+        let word = self.find.whole_word;
+        let replace_open = self.find.replace_open;
+
+        let case_btn = div()
+            .id("find-case")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(if case { p.accent_text } else { p.fg_muted })
+            .when(case, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("区分大小写").build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find.case_sensitive = !this.find.case_sensitive;
+                this.apply_find(cx);
+            }))
+            .child(Icon::new(IconName::CaseSensitive).with_size(px(15.)));
+        let word_btn = div()
+            .id("find-word")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(if word { p.accent_text } else { p.fg_muted })
+            .when(word, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("全词匹配").build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find.whole_word = !this.find.whole_word;
+                this.apply_find(cx);
+            }))
+            .child(Icon::new(IconName::WholeWord).with_size(px(15.)));
+        let replace_btn = div()
+            .id("find-replace-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(if replace_open {
+                p.accent_text
+            } else {
+                p.fg_muted
+            })
+            .when(replace_open, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("切换替换").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.find.replace_open = !this.find.replace_open;
+                let open = this.find.replace_open;
+                if open {
+                    this.find_replace.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.select_all(window, cx);
+                    });
+                } else {
+                    this.find_query.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.select_all(window, cx);
+                    });
+                }
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::Replace).with_size(px(14.)));
+        let prev_btn = div()
+            .id("find-prev")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .when(has_match, |el| el.cursor_pointer())
+            .when(!has_match, |el| el.opacity(0.45))
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("上一个匹配项 (Shift+Enter)").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if has_match {
+                    this.find_step(-1, cx);
+                }
+            }))
+            .child(Icon::new(IconName::ChevronLeft).with_size(px(14.)));
+        let next_btn = div()
+            .id("find-next")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .when(has_match, |el| el.cursor_pointer())
+            .when(!has_match, |el| el.opacity(0.45))
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("下一个匹配项 (Enter)").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if has_match {
+                    this.find_step(1, cx);
+                }
+            }))
+            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)));
+        let close_btn = div()
+            .id("find-close")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("关闭查找 (Esc)").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.close_find_bar(window, cx)))
+            .child(Icon::new(IconName::Close).with_size(px(14.)));
+
+        let query_input = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(2.))
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.fg_muted.opacity(0.55))
+            .bg(p.surface)
+            .child(
+                Input::new(&self.find_query)
+                    .appearance(false)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(0.)),
+            )
+            .child(case_btn)
+            .child(word_btn);
+
+        let mut bar = div()
+            .id("find-bar")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(p.surface)
+            .border_b_1()
+            .border_color(p.border)
+            .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                this.close_find_bar(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(query_input)
+                    .child(replace_btn)
+                    .child(prev_btn)
+                    .child(next_btn)
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(42.))
+                            .text_center()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(count),
+                    )
+                    .child(close_btn),
+            );
+        if replace_open {
+            bar = bar.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .items_center()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(p.fg_muted.opacity(0.55))
+                            .bg(p.surface)
+                            .child(
+                                Input::new(&self.find_replace)
+                                    .appearance(false)
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .px(px(0.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("find-replace-one")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface2)
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg2)
+                            .when(has_match, |el| el.cursor_pointer())
+                            .when(!has_match, |el| el.opacity(0.45))
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .tooltip(|window, cx| Tooltip::new("替换当前匹配项").build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if has_match {
+                                    this.find_replace_one(window, cx);
+                                }
+                            }))
+                            .child("替换"),
+                    )
+                    .child(
+                        div()
+                            .id("find-replace-all")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface2)
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg2)
+                            .when(has_match, |el| el.cursor_pointer())
+                            .when(!has_match, |el| el.opacity(0.45))
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .tooltip(|window, cx| Tooltip::new("全部替换").build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if has_match {
+                                    this.find_replace_all(window, cx);
+                                }
+                            }))
+                            .child("全部替换"),
+                    ),
+            );
+        }
+        let _ = window;
+        bar.into_any_element()
+    }
+
+    /// 搜索面板输入框：自绘边框容器包住无边框输入，边框比默认输入框更清晰、高度 32px。
+    fn search_field(&self, input: &Entity<InputState>, p: Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(32.))
+            .px(px(2.))
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.fg_muted.opacity(0.55))
+            // 左右内边距由内部输入框控制，外层容器不再额外留白
+            .child(Input::new(input).appearance(false).w_full().px(px(5.)))
+    }
+
+    /// 搜索选项开关（Aa 区分大小写 / ab 全词匹配 / .* 正则），带悬停气泡。
+    fn search_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette();
+        div()
+            .id(id)
+            .w(px(28.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(ui_px(11.))
+            .bg(if active { p.tint } else { p.surface2 })
+            .text_color(if active { p.accent_text } else { p.fg2 })
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))
+            .child(label)
+    }
+
+    /// 结果列表上方的小图标按钮（清除 / 树形 / 折叠），带悬停气泡。
+    fn search_tool(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        tip: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(if active { p.accent_text } else { p.fg2 })
+            .when(active, |this| this.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            .child(Icon::new(icon).with_size(px(14.)))
+    }
+
+    /// 面板内的小按钮（搜索 / 取消 / 全部替换）。
+    fn search_button(
+        &self,
+        id: &'static str,
+        label: gpui::AnyElement,
+        primary: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(ui_px(12.))
+            .bg(if primary { p.accent } else { p.surface2 })
+            .text_color(if primary { gpui::white() } else { p.fg })
+            .hover(move |style| style.bg(if primary { p.accent } else { p.surface3 }))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            .child(label)
+    }
+
+    /// 分组标题右侧的命中数徽标（圆角胶囊）。
+    fn search_count_badge(&self, count: usize, p: Palette) -> gpui::Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(18.))
+            .h(px(16.))
+            .px(px(5.))
+            .rounded(px(8.))
+            .bg(p.surface2)
+            .text_size(ui_px(11.))
+            .text_color(p.fg_muted)
+            .child(count.to_string())
+    }
+
+    /// 单条搜索结果：单行代码，命中字符用查找底色高亮。
+    fn search_hit_row(
+        &self,
+        index: usize,
+        relative: String,
+        indent: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let Some(hit) = self.search.hits.get(index) else {
+            return div().id(("search-hit", index));
+        };
+        let path = hit.path.clone();
+        let line = hit.line_number;
+        let raw = hit.line.as_str();
+        let trimmed = raw.trim();
+        let lead = raw.len() - raw.trim_start().len();
+        let tail = raw.trim_end().len();
+        let text = trimmed.to_owned();
+        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = hit
+            .ranges
+            .iter()
+            .filter_map(|range| {
+                let start = range.start.max(lead);
+                let end = range.end.min(tail);
+                if start < end {
+                    let style = HighlightStyle {
+                        background_color: Some(p.find_bg),
+                        color: Some(p.fg),
+                        ..Default::default()
+                    };
+                    Some(((start - lead)..(end - lead), style))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let tip: SharedString = format!(
+            "{relative}:{line}
+
+{text}"
+        )
+        .into();
+        let mono: SharedString = editor_font_family_from_app(&self.settings, cx).into();
+        div()
+            .id(("search-hit", index))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(8. + indent))
+            .pr(px(8.))
+            .py(px(2.))
+            // 树形下作为文件分组的子项：左侧竖线表示层级
+            .when(indent > 0., |el| el.border_l_1().border_color(p.border))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.surface3))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.search_hit_open(path.clone(), line as usize - 1, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .font_family(mono)
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg2)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(StyledText::new(text).with_highlights(highlights)),
+            )
+    }
+
+    /// 结果在工作区内的相对路径（远端工作区直接用远端路径）。
+    fn search_relative_path(&self, path: &Path) -> String {
+        if self.search.remote || self.remote.session.is_some() {
+            path.to_string_lossy().replace('\\', "/")
+        } else {
+            self.workspace
+                .root()
+                .map(|root| crate::workspace::relative_path(root, path))
+                .unwrap_or_else(|| path.display().to_string())
+        }
+    }
+
     fn render_search_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = div()
             .flex()
@@ -7461,134 +8718,228 @@ impl AppShell {
             .p(px(12.))
             .gap(px(8.));
 
-        panel = panel
-            .child(Input::new(&self.search_query).small())
-            .child(Input::new(&self.search_replace).small())
-            .child(Input::new(&self.search_include).small())
-            .child(Input::new(&self.search_exclude).small());
+        // 查找 / 替换输入框：常规高度并带边框
+        panel = panel.child(self.search_field(&self.search_query, p));
+        panel = panel.child(self.search_field(&self.search_replace, p));
 
-        // 选项行
-        let options = h_flex().gap(px(4.)).items_center().text_size(ui_px(11.));
-        let options = options
+        // 选项行：带悬停气泡的开关
+        let case = self.search.case_sensitive;
+        let regex = self.search.regex;
+        let word = self.search.whole_word;
+        let options = h_flex()
+            .gap(px(4.))
+            .items_center()
+            .text_size(ui_px(11.))
+            .child(self.search_toggle(
+                "search-case",
+                "Aa",
+                "区分大小写",
+                case,
+                cx,
+                |this, cx| {
+                    this.search.case_sensitive = !this.search.case_sensitive;
+                    cx.notify();
+                },
+            ))
             .child(
-                div()
-                    .id("search-case")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.case_sensitive {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.case_sensitive {
-                        p.fg
-                    } else {
-                        p.fg2
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.case_sensitive = !this.search.case_sensitive;
-                        cx.notify();
-                    }))
-                    .child("Aa"),
+                self.search_toggle("search-word", "ab", "全词匹配", word, cx, |this, cx| {
+                    this.search.whole_word = !this.search.whole_word;
+                    cx.notify();
+                }),
             )
-            .child(
-                div()
-                    .id("search-regex")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.regex {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.regex { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.regex = !this.search.regex;
-                        cx.notify();
-                    }))
-                    .child(".*"),
-            )
-            .child(
-                div()
-                    .id("search-word")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.whole_word {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.whole_word { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.whole_word = !this.search.whole_word;
-                        cx.notify();
-                    }))
-                    .child("ab"),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("search-run")
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(p.accent)
-                    .text_color(gpui::white())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
-                    .child(if self.search.searching {
-                        "搜索中…"
-                    } else {
-                        "搜索"
-                    }),
-            )
-            .when(self.search.searching, |this| {
-                this.child(
-                    div()
-                        .id("search-cancel")
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(p.surface2)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_search(cx)))
-                        .child("取消"),
-                )
-            })
-            .child(
-                div()
-                    .id("search-replace-all")
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(p.surface2)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.run_replace_all(cx)))
-                    .child("全部替换"),
-            );
+            .child(self.search_toggle(
+                "search-regex",
+                ".*",
+                "正则表达式",
+                regex,
+                cx,
+                |this, cx| {
+                    this.search.regex = !this.search.regex;
+                    cx.notify();
+                },
+            ));
         panel = panel.child(options);
 
-        if let Some(feedback) = &self.search.feedback {
-            panel = panel.child(
-                div()
-                    .text_size(ui_px(11.))
-                    .text_color(p.fg_muted)
-                    .child(feedback.clone()),
-            );
+        // 操作行：搜索（进行中显示 loading）/ 取消 / 全部替换（需确认）
+        let searching = self.search.searching;
+        let frame = SEARCH_SPINNER_FRAMES[self.search.spinner];
+        let run_label = if searching {
+            h_flex()
+                .gap(px(6.))
+                .text_color(gpui::white())
+                .child(frame)
+                .child("搜索中")
+                .into_any_element()
+        } else {
+            "搜索".to_owned().into_any_element()
+        };
+        let mut actions = h_flex().gap(px(6.)).items_center().child(
+            div()
+                .id("search-run")
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(12.))
+                .rounded(px(6.))
+                .text_size(ui_px(12.))
+                .bg(p.accent)
+                .text_color(gpui::white())
+                .when(searching, |this| this.opacity(0.75))
+                .when(!searching, |this| this.cursor_pointer())
+                .hover(move |style| {
+                    if searching {
+                        style
+                    } else {
+                        style.bg(p.accent).opacity(0.9)
+                    }
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.search.searching {
+                        return;
+                    }
+                    this.run_search(cx);
+                }))
+                .child(run_label),
+        );
+        if searching {
+            actions = actions.child(self.search_button(
+                "search-cancel",
+                "取消".to_owned().into_any_element(),
+                false,
+                p,
+                cx,
+                |this, cx| this.cancel_search(cx),
+            ));
         }
+        actions = actions.child(self.search_button(
+            "search-replace-all",
+            "全部替换".to_owned().into_any_element(),
+            false,
+            p,
+            cx,
+            |this, cx| this.request_replace_all(cx),
+        ));
+        panel = panel.child(actions);
 
-        let result_count = self.search.hits.len();
+        // 包含 / 排除文件（可展开）
+        let more_open = self.search.more;
         panel = panel.child(
             div()
+                .id("search-more")
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .text_size(ui_px(11.))
+                .text_color(p.fg_muted)
+                .hover(move |style| style.text_color(p.fg))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.search.more = !this.search.more;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if more_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .with_size(px(12.)),
+                )
+                .child("包含与排除的文件"),
+        );
+        if self.search.more {
+            panel = panel
+                .child(self.search_field(&self.search_include, p))
+                .child(self.search_field(&self.search_exclude, p));
+        }
+
+        // 结果统计 + 工具（清除 / 树形 / 全部折叠）
+        let result_count = self.search.hits.len();
+        let file_count = self
+            .search
+            .hits
+            .iter()
+            .map(|hit| &hit.path)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let tree = self.search.tree;
+        let name_count = self.search.name_hits.len();
+        let summary = match (result_count, name_count) {
+            (0, 0) => "无结果".to_owned(),
+            (0, _) => format!("{name_count} 个文件名匹配"),
+            (_, 0) => format!("{result_count} 个结果，来自 {file_count} 个文件"),
+            (_, _) => {
+                format!("{result_count} 个结果，来自 {file_count} 个文件 · {name_count} 个文件名")
+            }
+        };
+        let feedback = self.search.feedback.clone();
+        panel = panel.child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
                 .text_size(ui_px(12.))
                 .text_color(p.fg_muted)
-                .child(format!("{result_count} 个结果")),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if let Some(text) = feedback {
+                            text
+                        } else {
+                            summary
+                        }),
+                )
+                .child(self.search_tool(
+                    "search-clear",
+                    IconName::X,
+                    "清除搜索结果",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.search.hits.clear();
+                        this.search.name_hits.clear();
+                        this.search.feedback = None;
+                        this.search.collapsed.clear();
+                        cx.notify();
+                    },
+                ))
+                .child(self.search_tool(
+                    "search-view",
+                    IconName::ListTree,
+                    if tree {
+                        "以列表查看"
+                    } else {
+                        "以树形式查看"
+                    },
+                    tree,
+                    cx,
+                    |this, cx| {
+                        this.search.tree = !this.search.tree;
+                        cx.notify();
+                    },
+                ))
+                .child(self.search_tool(
+                    "search-collapse",
+                    IconName::ChevronUp,
+                    "全部折叠",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.search.tree = true;
+                        this.search.names_collapsed = true;
+                        this.search.collapsed = this
+                            .search
+                            .hits
+                            .iter()
+                            .map(|hit| hit.path.clone())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
         );
 
         let mut results = div()
@@ -7598,49 +8949,329 @@ impl AppShell {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .gap(px(2.));
-        for (index, hit) in self.search.hits.iter().enumerate() {
-            let path = hit.path.clone();
-            let line = hit.line_number;
-            let relative = if self.search.remote || self.remote.session.is_some() {
-                hit.path.to_string_lossy().replace('\\', "/")
-            } else {
-                self.workspace
-                    .root()
-                    .map(|root| crate::workspace::relative_path(root, &hit.path))
-                    .unwrap_or_else(|| hit.path.display().to_string())
-            };
+            .scrollbar_width(px(0.))
+            .track_scroll(&self.search_scroll)
+            .gap(px(1.));
+
+        // 文件名匹配分组：排在内容结果之前，平铺与树形下都显示
+        let names = self.search.name_hits.clone();
+        if !names.is_empty() {
+            let open = !self.search.names_collapsed;
             results = results.child(
                 div()
-                    .id(("search-hit", index))
+                    .id("search-names")
                     .flex()
-                    .flex_col()
-                    .px(px(6.))
-                    .py(px(4.))
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .py(px(3.))
+                    .min_h(px(24.))
                     .rounded(px(6.))
                     .cursor_pointer()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg)
                     .hover(move |style| style.bg(p.surface3))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.search_hit_open(path.clone(), line as usize - 1, window, cx);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.search.names_collapsed = !this.search.names_collapsed;
+                        cx.notify();
                     }))
                     .child(
-                        div()
-                            .text_size(ui_px(11.))
-                            .text_color(p.fg_muted)
-                            .child(format!("{relative}:{line}")),
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.))
+                        .text_color(p.fg_muted),
                     )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("文件名匹配"))
+                    .child(div().flex_1())
+                    .child(self.search_count_badge(names.len(), p)),
+            );
+            if open {
+                for path in names {
+                    let relative = self.search_relative_path(&path);
+                    let (dir, file) = match relative.rfind('/') {
+                        Some(at) => (&relative[..at + 1], &relative[at + 1..]),
+                        None => ("", relative.as_str()),
+                    };
+                    let open_path = path.clone();
+                    let open_file = file.to_owned();
+                    let name_tip: SharedString = relative.clone().into();
+                    results = results.child(
+                        div()
+                            .id(SharedString::from(format!("search-name-{relative}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .pl(px(20.))
+                            .ml(px(14.))
+                            // 「文件名匹配」分组的子项：左侧竖线表示层级
+                            .border_l_1()
+                            .border_color(p.border)
+                            .pr(px(6.))
+                            .py(px(2.))
+                            .min_h(px(22.))
+                            .cursor_pointer()
+                            .text_size(ui_px(12.))
+                            .hover(move |style| style.bg(p.surface3))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(name_tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.search_hit_open(open_path.clone(), 0, window, cx);
+                            }))
+                            .child(file_type_icon(open_file.as_ref(), p))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(150.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(open_file),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(ui_px(11.))
+                                    .text_color(p.fg_muted)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(dir.to_owned()),
+                            ),
+                    );
+                }
+            }
+        }
+
+        if !tree {
+            for index in 0..self.search.hits.len() {
+                let relative = self.search_relative_path(&self.search.hits[index].path);
+                results = results.child(self.search_hit_row(index, relative, 0., p, cx));
+            }
+            return panel
+                .child(self.search_results_scrollbar(results))
+                .into_any_element();
+        }
+
+        // 树形：按文件分组，组可折叠
+        let mut files: Vec<PathBuf> = Vec::new();
+        for hit in &self.search.hits {
+            if !files.contains(&hit.path) {
+                files.push(hit.path.clone());
+            }
+        }
+        for file in files {
+            let relative = self.search_relative_path(&file);
+            let (dir, fname) = match relative.rfind('/') {
+                Some(at) => (relative[..at].to_owned(), relative[at + 1..].to_owned()),
+                None => (String::new(), relative.clone()),
+            };
+            let count = self
+                .search
+                .hits
+                .iter()
+                .filter(|hit| hit.path == file)
+                .count();
+            let open = !self.search.collapsed.contains(&file);
+            let toggle_file = file.clone();
+            let file_tip: SharedString = relative.clone().into();
+            results = results.child(
+                div()
+                    .id(SharedString::from(format!("search-file-{relative}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .py(px(3.))
+                    .min_h(px(24.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg)
+                    .hover(move |style| style.bg(p.surface3))
+                    .tooltip(move |window, cx| Tooltip::new(file_tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.search.collapsed.remove(&toggle_file) {
+                            this.search.collapsed.insert(toggle_file.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.))
+                        .text_color(p.fg_muted),
+                    )
+                    .child(file_type_icon(fname.as_ref(), p))
                     .child(
                         div()
-                            .text_size(ui_px(12.))
-                            .text_color(p.fg2)
+                            .flex_none()
+                            .max_w(px(150.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(hit.line.trim().to_owned()),
-                    ),
+                            .child(fname),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg_muted)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(dir),
+                    )
+                    .child(self.search_count_badge(count, p)),
             );
+            if !open {
+                continue;
+            }
+            for (index, hit) in self.search.hits.iter().enumerate() {
+                if hit.path != file {
+                    continue;
+                }
+                results = results.child(self.search_hit_row(index, relative.clone(), 28., p, cx));
+            }
         }
-        panel.child(results)
+        panel
+            .child(self.search_results_scrollbar(results))
+            .into_any_element()
+    }
+
+    /// 搜索结果滚动容器：内容区滚动，并叠加侧栏悬停显示的自绘滚动条。
+    fn search_results_scrollbar(&self, results: impl IntoElement) -> impl IntoElement {
+        let p = self.palette();
+        let side_hovered = self.side_hovered;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .child(results)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(2.))
+                    .bottom(px(0.))
+                    .w(px(12.))
+                    .child(
+                        gpui_component::scroll::Scrollbar::vertical(&self.search_scroll)
+                            .mode(gpui_component::scroll::ScrollbarMode::Always)
+                            .styles(move |styles| {
+                                let thumb_alpha = if side_hovered { 0.45 } else { 0.0 };
+                                styles
+                                    .track(|track| {
+                                        track.width(px(10.)).bg(gpui::transparent_black())
+                                    })
+                                    .thumb(move |thumb| {
+                                        thumb
+                                            .width(px(6.))
+                                            .radius(px(3.))
+                                            .inset(px(2.))
+                                            .min_length(px(32.))
+                                            .bg(p.fg_muted.opacity(thumb_alpha))
+                                    })
+                                    .thumb_hover(|thumb| {
+                                        thumb.width(px(10.)).radius(px(5.)).inset(px(0.)).bg(p.fg2)
+                                    })
+                            }),
+                    ),
+            )
+    }
+
+    /// 危险操作确认框：标题、说明与「取消 / 确认」。
+    fn render_confirm_dialog(
+        &self,
+        request: ConfirmRequest,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let confirm_label = match request.action {
+            ConfirmAction::ReplaceAll => "全部替换",
+        };
+        div()
+            .id("confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(120.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.confirm_dialog_close(cx)),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(request.title))
+                    .child(div().text_size(ui_px(12.)).child(request.message))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("confirm-cancel")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(p.surface2)
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.confirm_dialog_close(cx)),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-ok")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(p.accent)
+                                    .text_color(gpui::white())
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm_dialog_accept(cx)
+                                        }),
+                                    )
+                                    .child(confirm_label),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_git_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8191,7 +9822,7 @@ impl AppShell {
     }
 
     /// 按窗口实际宽度计算标签栏能放下几个标签（至少 1 个），记录到 `visible_tab_count`。
-    fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool) {
+    fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool, f32) {
         let total = f32::from(window.viewport_size().width);
         // 固定占用：首端留白 5 + 竖杠 11 + 窗口按钮组 88（3×24 + 2×8）+ 右边距 20
         let mut reserved = 5. + 11. + 88. + 20.;
@@ -8234,6 +9865,7 @@ impl AppShell {
                 if index + 1 < self.tabs.len() && left >= width * 0.5 {
                     placed += 1;
                     squeezes = true;
+                    self.tab_squeeze_width = left;
                 }
                 break;
             }
@@ -8242,7 +9874,11 @@ impl AppShell {
         let count = count.max(1).min(self.tabs.len().max(1));
         self.visible_tab_count = count;
         self.tab_squeeze = squeezes && count > 0;
-        (count, self.tab_squeeze)
+        (
+            count,
+            self.tab_squeeze,
+            if squeezes { self.tab_squeeze_width } else { 0. },
+        )
     }
 
     fn render_tabbar(
@@ -8253,7 +9889,8 @@ impl AppShell {
     ) -> impl IntoElement {
         // 标签栏可见容量：按窗口实际宽度与各标签宽度计算，尽量把标签铺满标签栏；
         // 超出部分收进右侧「更多标签」下拉。
-        let (visible_limit, squeeze_last) = self.fit_tab_limit(window);
+        let (visible_limit, squeeze_last, squeeze_width) = self.fit_tab_limit(window);
+        let title_font = ui_font(&ui_font_family_from_app(&self.settings, cx));
         let mut strip = h_flex()
             .id("tab-strip")
             .flex_none()
@@ -8270,20 +9907,27 @@ impl AppShell {
             let active = self.active_tab == index;
             let hovered = self.tab_hover == Some(index);
             let transient = self.tabs[index].transient;
-            let title = if self.tabs[index].dirty {
+            let squeeze = squeeze_last && index + 1 == visible_limit;
+            let tip_title = self.tabs[index].title.clone();
+            // 标题按可用宽度截断为「文件名前段…扩展名」（放得下时原样显示）
+            let label = if self.tabs[index].dirty {
                 format!("● {}", self.tabs[index].title)
             } else {
                 self.tabs[index].title.clone()
             };
-            let tip_title = self.tabs[index].title.clone();
+            let max_width = if squeeze {
+                (squeeze_width - TAB_CHROME_WIDTH).max(0.)
+            } else {
+                TAB_MAX_TITLE_WIDTH
+            };
+            let title = fit_tab_title(window, &label, max_width, title_font.clone(), ui_px(12.));
             let can_close = true;
-            let squeeze = squeeze_last && index + 1 == visible_limit;
             strip = strip.child(
                 div()
                     .id(("tab", index))
                     .flex()
                     // 剩余空间够一半时，最后一个可见标签压缩到剩余宽度填满轨道
-                    .when(squeeze, |this| this.flex_1().min_w(px(0.)))
+                    .when(squeeze, |this| this.flex_none().w(px(squeeze_width)))
                     .when(!squeeze, |this| this.flex_none())
                     .items_center()
                     .gap(px(2.))
@@ -8346,7 +9990,7 @@ impl AppShell {
                     .child(
                         div()
                             .when(squeeze, |this| this.flex_1().min_w(px(0.)))
-                            .when(!squeeze, |this| this.max_w(px(TAB_MAX_TITLE_WIDTH)))
+                            .when(!squeeze, |this| this.flex_none())
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -8696,6 +10340,9 @@ impl AppShell {
             .flex_col()
             .w(px(196.))
             .flex_shrink_0()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .scrollbar_width(px(0.))
             .gap(px(2.))
             .p(px(12.))
             .bg(p.side_bg)
@@ -9338,7 +10985,7 @@ impl AppShell {
                     ));
                 groups.push(group.into_any_element());
             }
-            5 => {
+            6 => {
                 // 之前下载好的安装包已在 cache/updates 中时，恢复「已下载」状态与打开入口
                 if self.upgrade_download.is_none()
                     && let Some(data_dir) = self.data_dir.clone()
@@ -9594,8 +11241,9 @@ impl AppShell {
                     }
                 }
                 groups.push(upgrade_group.into_any_element());
-
-                let mut recent_card = settings_group("最近项目", p);
+            }
+            7 => {
+                let mut recent_card = settings_group("最近工作区", p);
                 if settings_recent_is_empty(&self.session) {
                     recent_card = recent_card.child(
                         div()
@@ -9603,7 +11251,7 @@ impl AppShell {
                             .py(px(12.))
                             .text_size(ui_px(12.))
                             .text_color(p.fg_muted)
-                            .child("暂无最近项目"),
+                            .child("暂无最近工作区"),
                     );
                 } else {
                     for (index, project) in
@@ -9626,7 +11274,7 @@ impl AppShell {
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_folder(target.clone(), cx);
+                                    this.request_open_folder(target.clone(), cx);
                                 }))
                                 .child(
                                     div()
@@ -9656,7 +11304,104 @@ impl AppShell {
                 }
                 groups.push(recent_card.into_any_element());
             }
-            6 => {
+            8 => {
+                let current = crate::upgrade::current_version();
+                let mut about = settings_group("关于 OpenStark", p);
+                about = about.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(12.))
+                        .py(px(12.))
+                        .child(gpui::img(app_icon_image(self.dark)).size(px(40.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(ui_px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("OpenStark {current}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_px(12.))
+                                        .text_color(p.fg_muted)
+                                        .child("个人自用的 Windows 轻量代码编辑器"),
+                                ),
+                        ),
+                );
+                about = about.child(settings_row(
+                    "检查更新",
+                    "跳转到「更新」页并检查新版本",
+                    h_flex()
+                        .items_center()
+                        .child(settings_action_button(
+                            "about-check-upgrade",
+                            "检查更新",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_category = SETTINGS_UPDATES;
+                                this.check_upgrade_async(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                    p,
+                ));
+                let link = |id: &'static str, label: &'static str, url: &'static str| {
+                    let mut row = h_flex().items_center().gap(px(8.)).min_w(px(0.));
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(url),
+                    );
+                    row = row.child(settings_action_button(id, label, p, move |_, _, cx| {
+                        cx.open_url(url)
+                    }));
+                    row.into_any_element()
+                };
+                about = about.child(settings_row(
+                    "官网",
+                    "功能介绍、界面截图与安装包下载",
+                    link(
+                        "about-link-site",
+                        "打开官网",
+                        "https://liuzz-plus.github.io/OpenStark/",
+                    ),
+                    p,
+                ));
+                about = about.child(settings_row(
+                    "GitHub",
+                    "源码仓库与 Release",
+                    link(
+                        "about-link-github",
+                        "打开仓库",
+                        "https://github.com/liuzz-plus/OpenStark",
+                    ),
+                    p,
+                ));
+                about = about.child(settings_row(
+                    "Gitee 镜像",
+                    "国内分发镜像",
+                    link(
+                        "about-link-gitee",
+                        "打开镜像",
+                        "https://gitee.com/PlusLZZ/OpenStark",
+                    ),
+                    p,
+                ));
+                groups.push(about.into_any_element());
+            }
+            5 => {
                 let mut group = settings_group("全局快捷键（点击修改，格式如 ctrl-shift-p）", p);
                 for action in crate::settings::ShortcutAction::ALL {
                     let value = settings.shortcuts.get(action).to_owned();
@@ -9712,13 +11457,23 @@ impl AppShell {
         }
         body = body.child(panel);
 
+        // 左右两栏都撑满高度：左栏导航与右栏内容各自独立滚动
         h_flex()
             .size_full()
-            .items_start()
+            .items_stretch()
             .bg(p.side_bg)
             .text_color(p.fg)
             .child(nav)
-            .child(div().flex_1().h_full().bg(p.bg).child(body))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .bg(p.bg)
+                    .child(body),
+            )
     }
 
     fn render_git_commit(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10611,7 +12366,7 @@ impl AppShell {
                         .px(px(4.))
                         .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
-                        .child("最近项目"),
+                        .child("最近工作区"),
                 );
             for (index, path) in recent.into_iter().enumerate() {
                 let target = PathBuf::from(&path);
@@ -10633,7 +12388,7 @@ impl AppShell {
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_folder(target.clone(), cx);
+                            this.request_open_folder(target.clone(), cx);
                         }))
                         .child(Icon::new(IconName::Folder).with_size(px(14.)))
                         .child(div().flex_1().child(name))
@@ -11369,40 +13124,34 @@ impl AppShell {
         );
     }
 
-    fn prompt_rename(
-        &mut self,
-        path: PathBuf,
-        relative: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn prompt_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let is_dir = path.is_dir();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
         self.open_prompt(
-            "重命名（相对工作区的路径）",
-            "新路径",
-            &relative,
+            "重命名",
+            "新名称",
+            &name,
             PromptAction::Rename(path),
             window,
             cx,
         );
+        // 文件默认只选中主文件名（不含扩展名），文件夹选中整个名称
+        let select_len = if is_dir {
+            name.len()
+        } else {
+            name.rsplit_once('.')
+                .filter(|(stem, _)| !stem.is_empty())
+                .map(|(stem, _)| stem.len())
+                .unwrap_or(name.len())
+        };
+        self.prompt_input
+            .update(cx, |state, cx| state.set_selected_range(0..select_len, cx));
     }
 
-    fn prompt_new_file_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.root().is_none() {
-            self.prompt_open_folder(cx);
-            return;
-        }
-        let path_label = format!("新建文件 → {}", self.prompt_target_path(&base));
-        self.open_prompt_with_dynamic_title(
-            path_label,
-            "文件名，如 NewFile.java",
-            "",
-            PromptAction::NewFile(base),
-            window,
-            cx,
-        );
-    }
-
-    /// 新建目标目录的可读路径（工作区相对路径前补项目名）。
+    /// 新建目标目录的可读路径（工作区相对路径前补工作区名）。
     fn prompt_target_path(&self, base: &str) -> String {
         let root_name = self.workspace.name();
         if base.is_empty() {
@@ -11410,22 +13159,6 @@ impl AppShell {
         } else {
             format!("{root_name}/{base}/")
         }
-    }
-
-    fn prompt_new_folder_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.root().is_none() {
-            self.prompt_open_folder(cx);
-            return;
-        }
-        let path_label = format!("新建文件夹 → {}", self.prompt_target_path(&base));
-        self.open_prompt_with_dynamic_title(
-            path_label,
-            "文件夹名，如 new-folder",
-            "",
-            PromptAction::NewFolder(base),
-            window,
-            cx,
-        );
     }
 
     fn prompt_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -11563,19 +13296,36 @@ impl AppShell {
                     }
                 }
             }
-            PromptAction::Rename(path) => match self.workspace.rename(&path, &value) {
-                Ok(_) => {
-                    self.workspace.refresh_file_index();
-                    for tab in &mut self.tabs {
-                        if tab.path.as_deref() == Some(path.as_path())
-                            && let Some(root) = self.workspace.root().map(Path::to_path_buf)
-                        {
-                            tab.path = Some(root.join(&value));
+            // 输入的是新名称，拼接原所在目录得到新路径
+            PromptAction::Rename(path) => {
+                let parent = path
+                    .parent()
+                    .and_then(|parent| {
+                        parent
+                            .strip_prefix(self.workspace.root().unwrap_or(&path))
+                            .ok()
+                    })
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let new_relative = if parent.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{parent}/{}", value.trim_start_matches(['/', '\\']))
+                };
+                match self.workspace.rename(&path, &new_relative) {
+                    Ok(_) => {
+                        self.workspace.refresh_file_index();
+                        for tab in &mut self.tabs {
+                            if tab.path.as_deref() == Some(path.as_path())
+                                && let Some(root) = self.workspace.root().map(Path::to_path_buf)
+                            {
+                                tab.path = Some(root.join(&new_relative));
+                            }
                         }
                     }
+                    Err(err) => self.show_toast(format!("重命名失败：{err}")),
                 }
-                Err(err) => self.show_toast(format!("重命名失败：{err}")),
-            },
+            }
             PromptAction::NewBranch => {
                 let Some(root) = self.git.root.clone() else {
                     return;
@@ -11845,9 +13595,9 @@ impl AppShell {
 }
 
 impl AppShell {
-    // ---- 会话恢复 / 最近项目 / 升级检查 ----
+    // ---- 会话恢复 / 最近工作区 / 升级检查 ----
 
-    /// 保存当前会话（工作区、打开文件、激活文件、最近项目）到 `data/state/session.toml`。
+    /// 保存当前会话（工作区、打开文件、激活文件、最近工作区）到 `data/state/session.toml`。
     pub fn persist_session(&mut self) {
         let Some(data_dir) = &self.data_dir else {
             return;
@@ -11910,7 +13660,7 @@ impl AppShell {
         }
     }
 
-    /// 记录最近项目（打开文件夹时调用）。
+    /// 记录最近工作区（打开文件夹时调用）。
     fn remember_recent(&mut self, root: &Path) {
         self.session.touch_recent(root);
         if let Some(data_dir) = &self.data_dir {
@@ -12439,7 +14189,7 @@ impl AppShell {
                         .soft_wrap(editor_settings.word_wrap)
                         .folding(true)
                         .line_number(true)
-                        .searchable(true)
+                        .searchable(false)
                         .auto_close(editor_settings.auto_close_brackets)
                         .smart_indent(editor_settings.smart_indent)
                         .default_value(text)
@@ -12507,7 +14257,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text)
@@ -12863,7 +14613,7 @@ impl AppShell {
     }
 }
 
-/// 最近项目列表是否为空。
+/// 最近工作区列表是否为空。
 fn settings_recent_is_empty(session: &SessionState) -> bool {
     session.recent_projects.is_empty()
 }
@@ -12883,6 +14633,7 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 统一由当前状态推导预览窗口显隐（浮层出现/消失、标签切换都会在这里生效）
         self.sync_preview_visibility(cx);
+        self.viewport_height = f32::from(window.viewport_size().height);
         if self.pending_split || self.pending_split_right.is_some() {
             self.apply_pending_split(window, cx);
         }
@@ -13133,13 +14884,15 @@ impl Render for AppShell {
                                     )),
                             );
                         }
+                        let find_bar = self.render_find_bar(p, window, cx);
                         let mut page = div()
                             .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(header_row);
+                            .child(header_row)
+                            .child(find_bar);
                         let blame = self.render_blame_column(p, cx);
                         let editor_pane =
                             div()
@@ -14311,6 +16064,12 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| {
                 this.toggle_blame(cx);
             }))
+            .on_action(cx.listener(|this, _: &InputSearch, window, cx| {
+                this.open_find_bar(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InputReplace, window, cx| {
+                this.open_find_bar(true, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -14665,6 +16424,15 @@ impl Render for AppShell {
             root = root.child(prompt_el);
         }
 
+        if self.workspace_switch.is_some() {
+            let dialog = self.render_workspace_switch_dialog(p, cx);
+            root = root.child(dialog);
+        }
+
+        if let Some(request) = self.confirm.clone() {
+            root = root.child(self.render_confirm_dialog(request, p, cx));
+        }
+
         if let Some(toast) = self.toast.as_ref() {
             let message = toast.message.clone();
             let toast_el = div()
@@ -14978,8 +16746,17 @@ fn local_time_hm() -> String {
 enum ContextMenuKind {
     /// 资源管理器文件/文件夹。
     Tree { path: PathBuf, is_dir: bool },
+    /// 资源管理器空白处（作用于工作区根目录）。
+    TreeRoot,
     /// 标签页。
     Tab { index: usize },
+}
+
+/// 待确认的切换工作区目标。
+#[derive(Clone)]
+enum WorkspaceTarget {
+    Local(PathBuf),
+    Remote(RemoteConnection),
 }
 
 /// 右键菜单状态（窗口坐标）。

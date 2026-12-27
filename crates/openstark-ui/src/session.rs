@@ -1,15 +1,15 @@
-//! 会话状态与最近项目：`<data>/state/session.toml`。
+//! 会话状态与最近工作区：`<data>/state/session.toml`。
 //!
-//! 记录上次工作区、打开的本地文件与最近项目列表，启动时用于会话恢复。
+//! 记录上次工作区、打开的本地文件与最近工作区列表，启动时用于会话恢复。
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 最多保留的最近项目数量。
+/// 最多保留的最近工作区数量。
 pub const MAX_RECENT: usize = 10;
 
-/// 会话与最近项目状态。
+/// 会话与最近工作区状态。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionState {

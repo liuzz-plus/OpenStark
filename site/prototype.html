@@ -185,6 +185,69 @@ input, textarea { font: inherit; color: inherit; }
 .side-search::placeholder { color: var(--fg-muted); }
 .side-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint-bg); }
 .side-search:focus-visible { outline: none; }
+/* 侧栏搜索面板 */
+.sp-input { width: 100%; height: 32px; box-sizing: border-box; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: 0 6px; font-size: 13px; color: var(--fg); margin: 0; }
+.sp-input::placeholder { color: var(--fg-muted); }
+.sp-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint-bg); }
+.sp-toggles { display: flex; gap: var(--sp-1); align-items: center; }
+.sp-toggle { width: 26px; height: 24px; display: grid; place-items: center; border-radius: var(--r-sm); font-size: 11px; font-weight: 600; font-family: var(--font-mono); color: var(--fg-muted); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.sp-toggle:hover { background: var(--surface-3); color: var(--fg); }
+.sp-toggle[aria-pressed="true"] { background: var(--select-bg); color: var(--accent-text); }
+.sp-actions { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+.sp-btn { height: 28px; padding: 0 var(--sp-3); border-radius: var(--r-md); font-size: 12px; background: var(--surface-2); color: var(--fg); display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; }
+.sp-btn:hover { background: var(--surface-3); }
+.sp-btn.primary { background: var(--accent-fill); color: var(--accent-contrast); font-weight: 600; }
+.sp-btn.primary:hover { filter: brightness(1.08); }
+.sp-btn[disabled] { opacity: 0.6; pointer-events: none; }
+.sp-spinner { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,0.45); border-top-color: var(--accent-contrast); border-radius: 50%; animation: sp-spin 0.7s linear infinite; }
+@keyframes sp-spin { to { transform: rotate(360deg); } }
+.sp-more { font-size: 12px; color: var(--fg-muted); }
+.sp-more summary { cursor: pointer; padding: var(--sp-1) 0; user-select: none; }
+.sp-more summary:hover { color: var(--fg); }
+.sp-more .sp-input { margin-top: var(--sp-2); }
+.sp-results-head { display: flex; align-items: center; gap: var(--sp-1); font-size: 12px; color: var(--fg-muted); margin-top: var(--sp-1); }
+#search-summary { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-results-head:has(#search-results:empty) { display: none; }
+.sp-results-tools { margin-left: auto; display: flex; gap: 2px; }
+.sp-results-tools .icon-btn { width: 24px; height: 24px; }
+.sp-results-tools .icon-btn[aria-pressed="true"] { background: var(--select-bg); color: var(--accent-text); }
+.sp-results { display: flex; flex-direction: column; gap: 1px; }
+.sp-group-head { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 24px; text-align: left; padding: 3px 6px 3px 4px; border-radius: var(--r-md); font-size: 12px; color: var(--fg); }
+.sp-group-head:hover { background: var(--surface-3); }
+.sp-group-head .chev { width: 12px; height: 12px; flex: none; color: var(--fg-muted); transition: transform var(--t-fast) var(--ease); }
+.sp-group-head[aria-expanded="false"] .chev { transform: rotate(0deg); }
+.sp-group-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.sp-group-head .fi { width: 14px; height: 14px; flex: none; }
+.sp-group-head .fname, .sp-name-hit .fname { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg); }
+.sp-group-head .dir, .sp-name-hit .dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: 11px; }
+.sp-group-head .cnt { margin-left: 2px; flex: none; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--surface-2); color: var(--fg-muted); font-size: 11px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; }
+.sp-group-kids { display: flex; flex-direction: column; gap: 0; padding-left: 16px; margin-left: 14px; border-left: 1px solid var(--border); }
+.sp-group[hidden], .sp-group-kids[hidden] { display: none; }
+.sp-hit { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 22px; text-align: left; padding: 2px 8px; border-radius: var(--r-md); }
+.sp-hit:hover { background: var(--surface-3); }
+.sp-hit .src { flex: none; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--fg-muted); }
+.sp-hit .ln { flex: 1; min-width: 0; font-size: 12px; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: Consolas, 'JetBrains Mono', 'Cascadia Mono', monospace; }
+.sp-hit .ln mark { background: var(--find-bg); color: var(--fg); border-radius: 2px; padding: 0 1px; }
+.sp-name-hit { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; min-height: 22px; text-align: left; padding: 2px 8px; border-radius: var(--r-md); font-size: 12px; color: var(--fg); }
+.sp-name-hit:hover { background: var(--surface-3); }
+.sp-name-hit .fi { width: 14px; height: 14px; flex: none; }
+.sp-empty { padding: var(--sp-4) var(--sp-3); font-size: 12px; color: var(--fg-muted); }
+#proto-tip { position: fixed; z-index: 500; display: none; padding: 3px 8px; border-radius: 6px; background: var(--surface); color: var(--fg); border: 1px solid var(--border-strong); box-shadow: var(--shadow-float); font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+#proto-tip[data-show] { display: block; }
+/* 通用确认卡片（切换工作区 / 全部替换） */
+.dlg-card { width: min(460px, calc(100% - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-xl); padding: var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); box-shadow: var(--shadow-lg, 0 12px 32px rgba(0,0,0,0.24)); }
+.dlg-title { font-size: 15px; font-weight: 600; }
+.dlg-strong { margin: 0; font-size: 13px; }
+.dlg-path { margin: 0; font-size: 12px; color: var(--fg-muted); word-break: break-all; }
+.dlg-text { margin: 0; font-size: 12px; line-height: 1.6; }
+.dlg-foot { display: flex; justify-content: flex-end; gap: var(--sp-3); }
+.dlg-foot .btn { min-height: 28px; padding: var(--sp-1) var(--sp-4); font-size: 12px; }
+/* 设置页：左栏与右栏各自滚动 */
+.settings-nav { overflow: auto; min-height: 0; }
+.about-hero { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4); }
+.about-logo { width: 40px; height: 40px; flex: none; border-radius: 10px; background: linear-gradient(160deg, #4facfe 0%, #0a6ad0 100%); display: grid; place-items: center; color: #fff; font-size: 20px; }
+.about-name { font-size: 15px; font-weight: 600; }
+.set-group .set-row .set-link { color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-empty { padding: var(--sp-4) var(--sp-3); text-align: left; }
 .side-empty strong { display: block; font-size: 13px; margin-bottom: var(--sp-1); color: var(--fg); }
 .side-empty span { color: var(--fg-muted); font-size: 12px; }
@@ -256,6 +319,30 @@ input, textarea { font: inherit; color: inherit; }
 .breadcrumb .sep { color: var(--fg-muted); }
 .breadcrumb strong { color: var(--fg-2); font-weight: 500; }
 .editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.find-bar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.find-row { display: flex; align-items: center; gap: 6px; }
+.find-field { flex: 1; min-width: 0; display: flex; align-items: center; height: 28px; padding: 0 4px 0 8px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface); }
+.find-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--tint-bg); }
+.find-field input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font: inherit; font-size: 12px; color: var(--fg); padding: 0; height: 100%; }
+.find-field input::placeholder { color: var(--fg-muted); }
+.find-field input::-webkit-search-cancel-button { display: none; }
+.find-opts { display: flex; align-items: center; gap: 1px; flex: none; }
+.find-opt { width: 24px; height: 22px; display: grid; place-items: center; border-radius: 5px; color: var(--fg-muted); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.find-opt svg { width: 15px; height: 15px; }
+.find-opt:hover { background: var(--surface-3); color: var(--fg); }
+.find-opt[aria-pressed="true"] { background: var(--tint-bg); color: var(--accent-text); }
+.find-btn { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--fg-muted); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.find-btn svg { width: 14px; height: 14px; }
+.find-btn:hover { background: var(--surface-3); color: var(--fg); }
+.find-btn[aria-pressed="true"] { background: var(--tint-bg); color: var(--accent-text); }
+.find-btn[disabled] { opacity: 0.45; pointer-events: none; }
+.find-count { min-width: 42px; flex: none; text-align: center; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.find-count[data-empty] { color: var(--fg-muted); opacity: 0.7; }
+.find-replace { display: flex; align-items: center; gap: 6px; }
+.find-replace .find-field { flex: 1; }
+.find-replace .find-btn-text { width: auto; height: 24px; padding: 0 8px; font-size: 11px; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--fg-2); }
+.find-replace .find-btn-text:hover { background: var(--surface-3); color: var(--fg); }
+.find-replace .find-btn-text[disabled] { opacity: 0.45; pointer-events: none; }
 .view { flex: 1; min-height: 0; display: none; flex-direction: column; }
 .view[data-active] { display: flex; }
 .code-scroll { flex: 1; min-height: 0; overflow-x: clip; overflow-y: auto; background: var(--bg); }
@@ -270,6 +357,8 @@ input, textarea { font: inherit; color: inherit; }
 .line.add { background: var(--diff-add-bg); }
 .line.del { background: var(--diff-del-bg); }
 .line.find { background: var(--find-bg); }
+mark.find-hit { background: var(--find-bg); color: var(--fg); border-radius: 2px; padding: 0 1px; }
+mark.find-hit.cur { outline: 1px solid var(--accent); }
 .tok-k { color: var(--syn-keyword); } .tok-s { color: var(--syn-string); } .tok-n { color: var(--syn-number); }
 .tok-t { color: var(--syn-type); } .tok-f { color: var(--syn-func); } .tok-p { color: var(--syn-prop); }
 .tok-g { color: var(--syn-tag); } .tok-o { color: var(--syn-punct); } .tok-c { color: var(--fg-muted); font-style: italic; }
@@ -633,6 +722,14 @@ input, textarea { font: inherit; color: inherit; }
 .sidebar:hover .tree-scroll::-webkit-scrollbar-thumb { background: var(--fg-muted); border-width: 1px; background-clip: content-box; }
 .tree-scroll::-webkit-scrollbar-thumb:hover { background: var(--fg-2); border-width: 0; }
 
+/* 搜索面板结果滚动条：与资源管理器一致，侧栏悬停时显示 */
+.search-body { overflow: auto; }
+.search-body::-webkit-scrollbar { width: 10px; }
+.search-body::-webkit-scrollbar-track { background: transparent; }
+.search-body::-webkit-scrollbar-thumb { background: transparent; border-radius: 5px; border: 2px solid transparent; background-clip: content-box; min-height: 40px; transition: background-color var(--t-fast) var(--ease); }
+.sidebar:hover .search-body::-webkit-scrollbar-thumb { background: var(--fg-muted); border-width: 1px; background-clip: content-box; }
+.search-body::-webkit-scrollbar-thumb:hover { background: var(--fg-2); border-width: 0; }
+
 /* 设置二级分类：分类下的子分组入口 */
 .settings-nav .nav-sub { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 4px 26px; }
 .settings-nav .nav-sub button { min-height: 28px; padding: 2px var(--sp-2); font-size: 12px; color: var(--fg-muted); border-radius: var(--r-sm); }
@@ -773,7 +870,18 @@ input, textarea { font: inherit; color: inherit; }
   <symbol id="i-java" viewBox="0 0 1024 1024"><path d="M438.4 849.1l222.7-646.7c0.2-0.5 0.3-1.1 0.4-1.6L438.4 849.1z" opacity=".224" /><path d="M661.2 168.7h-67.5c-3.4 0-6.5 2.2-7.6 5.4L354.7 846c-0.3 0.8-0.4 1.7-0.4 2.6 0 4.4 3.6 8 8 8h67.8c3.4 0 6.5-2.2 7.6-5.4l0.7-2.1 223.1-648.3 7.4-21.4c0.3-0.8 0.4-1.7 0.4-2.6-0.1-4.5-3.6-8.1-8.1-8.1zM954.6 502.1c-0.8-1-1.7-1.9-2.7-2.7l-219-171.3c-3.5-2.7-8.5-2.1-11.2 1.4-1.1 1.4-1.7 3.1-1.7 4.9v81.3c0 2.5 1.1 4.8 3.1 6.3l115 90-115 90c-1.9 1.5-3.1 3.8-3.1 6.3v81.3c0 4.4 3.6 8 8 8 1.8 0 3.5-0.6 4.9-1.7l219-171.3c6.9-5.4 8.2-15.5 2.7-22.5zM291.1 328.1l-219 171.3c-1 0.8-1.9 1.7-2.7 2.7-5.4 7-4.2 17 2.7 22.5l219 171.3c1.4 1.1 3.1 1.7 4.9 1.7 4.4 0 8-3.6 8-8v-81.3c0-2.5-1.1-4.8-3.1-6.3l-115-90 115-90c1.9-1.5 3.1-3.8 3.1-6.3v-81.3c0-1.8-0.6-3.5-1.7-4.9-2.7-3.5-7.7-4.1-11.2-1.4z" /></symbol>
   <symbol id="i-xml" viewBox="0 0 1024 1024"><path d="M438.4 849.1l222.7-646.7c0.2-0.5 0.3-1.1 0.4-1.6L438.4 849.1z" opacity=".224" /><path d="M661.2 168.7h-67.5c-3.4 0-6.5 2.2-7.6 5.4L354.7 846c-0.3 0.8-0.4 1.7-0.4 2.6 0 4.4 3.6 8 8 8h67.8c3.4 0 6.5-2.2 7.6-5.4l0.7-2.1 223.1-648.3 7.4-21.4c0.3-0.8 0.4-1.7 0.4-2.6-0.1-4.5-3.6-8.1-8.1-8.1zM954.6 502.1c-0.8-1-1.7-1.9-2.7-2.7l-219-171.3c-3.5-2.7-8.5-2.1-11.2 1.4-1.1 1.4-1.7 3.1-1.7 4.9v81.3c0 2.5 1.1 4.8 3.1 6.3l115 90-115 90c-1.9 1.5-3.1 3.8-3.1 6.3v81.3c0 4.4 3.6 8 8 8 1.8 0 3.5-0.6 4.9-1.7l219-171.3c6.9-5.4 8.2-15.5 2.7-22.5zM291.1 328.1l-219 171.3c-1 0.8-1.9 1.7-2.7 2.7-5.4 7-4.2 17 2.7 22.5l219 171.3c1.4 1.1 3.1 1.7 4.9 1.7 4.4 0 8-3.6 8-8v-81.3c0-2.5-1.1-4.8-3.1-6.3l-115-90 115-90c1.9-1.5 3.1-3.8 3.1-6.3v-81.3c0-1.8-0.6-3.5-1.7-4.9-2.7-3.5-7.7-4.1-11.2-1.4z" /></symbol>
   <symbol id="i-md" viewBox="0 0 1024 1024"><path d="M854.6 288.6L639.4 73.4c-6-6-14.1-9.4-22.6-9.4H192c-17.7 0-32 14.3-32 32v832c0 17.7 14.3 32 32 32h640c17.7 0 32-14.3 32-32V311.3c0-8.5-3.4-16.7-9.4-22.7zM790.2 326H602V137.8L790.2 326z m1.8 562H232V136h302v216c0 23.2 18.8 42 42 42h216v494zM429 481.2c-1.9-4.4-6.2-7.2-11-7.2h-35c-6.6 0-12 5.4-12 12v272c0 6.6 5.4 12 12 12h27.1c6.6 0 12-5.4 12-12V582.1l66.8 150.2c1.9 4.3 6.2 7.1 11 7.1H524c4.7 0 9-2.8 11-7.1l66.8-150.6V758c0 6.6 5.4 12 12 12H641c6.6 0 12-5.4 12-12V486c0-6.6-5.4-12-12-12h-34.7c-4.8 0-9.1 2.8-11 7.2l-83.1 191-83.2-191z" /></symbol>
+  <symbol id="i-info" viewBox="0 0 1024 1024"><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64z m0 820c-205.4 0-372-166.6-372-372s166.6-372 372-372 372 166.6 372 372-166.6 372-372 372zM512 336m-48 0a48 48 0 1 0 96 0 48 48 0 1 0-96 0ZM536 448h-48c-4.4 0-8 3.6-8 8v272c0 4.4 3.6 8 8 8h48c4.4 0 8-3.6 8-8V456c0-4.4-3.6-8-8-8z"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 1024 1024"><path d="M928 444H820V330.4c0-17.7-14.3-32-32-32H473L355.7 186.2c-3-2.1-6.5-3.2-10.2-3.2H236c-17.7 0-32 14.3-32 32v592c0 17.7 14.3 32 32 32h592c14.8 0 27.7-10.2 31.1-24.6l100-320c4.5-14.4-3.2-29.6-17.5-33.9-2.7-.8-5.1-1.1-7.6-1.1zM236 232h101.3l117.2 112H788v100H352c-14.8 0-27.7 10.2-31.1 24.6L236 706.7V232z"/></symbol>
   <symbol id="i-chev-r" viewBox="0 0 1024 1024"><path d="M765.7 486.8L314.9 134.7c-5.3-4.1-12.9-0.4-12.9 6.3v77.3c0 4.9 2.3 9.6 6.1 12.6l360 281.1-360 281.1c-3.9 3-6.1 7.7-6.1 12.6V883c0 6.7 7.7 10.4 12.9 6.3l450.8-352.1c16.4-12.8 16.4-37.6 0-50.4z" /></symbol>
+  <symbol id="i-list-tree" viewBox="0 0 1024 1024"><path d="M908 640H804V488c0-4.4-3.6-8-8-8H548v-96h108c8.8 0 16-7.2 16-16V80c0-8.8-7.2-16-16-16H368c-8.8 0-16 7.2-16 16v288c0 8.8 7.2 16 16 16h108v96H228c-4.4 0-8 3.6-8 8v152H116c-8.8 0-16 7.2-16 16v288c0 8.8 7.2 16 16 16h288c8.8 0 16-7.2 16-16V656c0-8.8-7.2-16-16-16H292v-88h440v88H620c-8.8 0-16 7.2-16 16v288c0 8.8 7.2 16 16 16h288c8.8 0 16-7.2 16-16V656c0-8.8-7.2-16-16-16z m-564 76v168H176V716h168z m84-408V140h168v168H428z m420 576H680V716h168v168z" /></symbol>
+  <symbol id="i-list-collapse" viewBox="0 0 1024 1024"><path d="M752 240H144c-17.7 0-32 14.3-32 32v608c0 17.7 14.3 32 32 32h608c17.7 0 32-14.3 32-32V272c0-17.7-14.3-32-32-32z m-40 600H184V312h528v528zM880 112H264c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h576v576c0 4.4 3.6 8 8 8h56c4.4 0 8-3.6 8-8V144c0-17.7-14.3-32-32-32zM300 550h296v64H300z" /></symbol>
+  <symbol id="i-search" viewBox="0 0 1024 1024"><path d="M909.6 854.5L649.9 594.8C690.2 542.7 712 479 712 412c0-80.2-31.3-155.4-87.9-212.1-56.6-56.7-132-87.9-212.1-87.9s-155.5 31.3-212.1 87.9C143.2 256.5 112 331.8 112 412c0 80.1 31.3 155.5 87.9 212.1C256.5 680.8 331.8 712 412 712c67 0 130.6-21.8 182.7-62l259.7 259.6c3.2 3.2 8.4 3.2 11.6 0l43.6-43.5c3.2-3.2 3.2-8.4 0-11.6zM570.4 570.4C528 612.7 471.8 636 412 636s-116-23.3-158.4-65.6C211.3 528 188 471.8 188 412s23.3-116.1 65.9-158.4S352.2 188 412 188s116.1 23.2 158.4 65.6S636 352.2 636 412s-23.3 116.1-65.6 158.4z" /></symbol>
+  <symbol id="i-case-sensitive" viewBox="0 0 1024 1024"><path d="M920 416H616c-4.4 0-8 3.6-8 8v112c0 4.4 3.6 8 8 8h48c4.4 0 8-3.6 8-8v-56h60v320h-46c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8h164c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8h-46V480h60v56c0 4.4 3.6 8 8 8h48c4.4 0 8-3.6 8-8V424c0-4.4-3.6-8-8-8zM656 296V168c0-4.4-3.6-8-8-8H104c-4.4 0-8 3.6-8 8v128c0 4.4 3.6 8 8 8h56c4.4 0 8-3.6 8-8v-64h168v560h-92c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h264c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8h-92V232h168v64c0 4.4 3.6 8 8 8h56c4.4 0 8-3.6 8-8z" /></symbol>
+  <symbol id="i-whole-word" viewBox="0 0 1024 1024"><path d="M875.6 515.9c2.1 0.8 4.4-0.3 5.2-2.4 0.2-0.4 0.2-0.9 0.2-1.4v-58.3c0-1.8-1.1-3.3-2.8-3.8-6-1.8-17.2-3-27.2-3-32.9 0-61.7 16.7-73.5 41.2v-28.6c0-4.4-3.6-8-8-8H717c-4.4 0-8 3.6-8 8V729c0 4.4 3.6 8 8 8h54.8c4.4 0 8-3.6 8-8V572.7c0-36.2 26.1-60.2 65.1-60.2 10.4 0.1 26.6 1.8 30.7 3.4zM338.6 475.4l-54.7-12.6c-61.2-14.2-87.7-34.8-87.7-70.7 0-44.6 39.1-73.5 96.9-73.5 52.8 0 91.4 26.5 99.9 68.9h70C455.9 311.6 387.6 259 293.4 259c-103.3 0-171 55.5-171 139 0 68.6 38.6 109.5 122.2 128.5l61.6 14.3c63.6 14.9 91.6 37.1 91.6 75.1 0 44.1-43.5 75.2-102.5 75.2-60.6 0-104.5-27.2-112.8-70.5H111c7.2 79.9 75.6 130.4 179.1 130.4C402.3 751 471 695.2 471 605.3c0-70.2-38.6-108.5-132.4-129.9zM877 729m-36 0a36 36 0 1 0 72 0 36 36 0 1 0-72 0ZM653 457.8h-51.4V396c0-4.4-3.6-8-8-8h-54.7c-4.4 0-8 3.6-8 8v61.8H495c-4.4 0-8 3.6-8 8v42.3c0 4.4 3.6 8 8 8h35.9v147.5c0 56.2 27.4 79.4 93.1 79.4 11.7 0 23.6-1.2 33.8-3.1 1.9-0.3 3.2-2 3.2-3.9v-49.3c0-2.2-1.8-4-4-4h-0.4c-4.9 0.5-6.2 0.6-8.3 0.8-4.1 0.3-7.8 0.5-12.6 0.5-24.1 0-34.1-10.3-34.1-35.6V516.1H653c4.4 0 8-3.6 8-8v-42.3c0-4.4-3.6-8-8-8z" /></symbol>
+  <symbol id="i-replace" viewBox="0 0 1024 1024"><path d="M136 552h63.6c4.4 0 8-3.6 8-8V288.7h528.6v72.6c0 1.9 0.6 3.7 1.8 5.2 2.9 3.6 8.1 4.3 11.7 1.4L893 255.4c4.3-5 3.6-10.3 0-13.2L749.7 129.8c-1.5-1.2-3.3-1.8-5.2-1.8-4.6 0-8.4 3.8-8.4 8.4V209H199.7c-39.5 0-71.7 32.2-71.7 71.8V544c0 4.4 3.6 8 8 8z m752-80h-63.6c-4.4 0-8 3.6-8 8v255.3H287.8v-72.6c0-1.9-0.6-3.7-1.8-5.2-2.9-3.6-8.1-4.3-11.7-1.4L131 768.6c-4.3 5-3.6 10.3 0 13.2l143.3 112.4c1.5 1.2 3.3 1.8 5.2 1.8 4.6 0 8.4-3.8 8.4-8.4V815h536.6c39.5 0 71.7-32.2 71.7-71.8V480c-0.2-4.4-3.8-8-8.2-8z" /></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 1024 1024"><path d="M724 218.3V141c0-6.7-7.7-10.4-12.9-6.3L260.3 486.8c-16.4 12.8-16.4 37.5 0 50.3l450.8 352.1c5.3 4.1 12.9 0.4 12.9-6.3v-77.3c0-4.9-2.3-9.6-6.1-12.6l-360-281 360-281.1c3.8-3 6.1-7.7 6.1-12.6z" /></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 1024 1024"><path d="M765.7 486.8L314.9 134.7c-5.3-4.1-12.9-0.4-12.9 6.3v77.3c0 4.9 2.3 9.6 6.1 12.6l360 281.1-360 281.1c-3.9 3-6.1 7.7-6.1 12.6V883c0 6.7 7.7 10.4 12.9 6.3l450.8-352.1c16.4-12.8 16.4-37.6 0-50.4z" /></symbol>
+  <symbol id="i-close" viewBox="0 0 1024 1024"><path d="M563.8 512l262.5-312.9c4.4-5.2 0.7-13.1-6.1-13.1h-79.8c-4.7 0-9.2 2.1-12.3 5.7L511.6 449.8 295.1 191.7c-3-3.6-7.5-5.7-12.3-5.7H203c-6.8 0-10.5 7.9-6.1 13.1L459.4 512 196.9 824.9c-4.4 5.2-0.7 13.1 6.1 13.1h79.8c4.7 0 9.2-2.1 12.3-5.7l216.5-258.1 216.5 258.1c3 3.6 7.5 5.7 12.3 5.7h79.8c6.8 0 10.5-7.9 6.1-13.1L563.8 512z" /></symbol>
   <symbol id="i-chev-d" viewBox="0 0 1024 1024"><path d="M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3 0.1-12.7-6.4-12.7z" /></symbol>
   <symbol id="i-book" viewBox="0 0 1024 1024"><path d="M928 161H699.2c-49.1 0-97.1 14.1-138.4 40.7L512 233l-48.8-31.3C422 175.1 373.9 161 324.8 161H96c-17.7 0-32 14.3-32 32v568c0 17.7 14.3 32 32 32h228.8c49.1 0 97.1 14.1 138.4 40.7l44.4 28.6c1.3 0.8 2.8 1.3 4.3 1.3s3-0.4 4.3-1.3l44.4-28.6C602 807.1 650.1 793 699.2 793H928c17.7 0 32-14.3 32-32V193c0-17.7-14.3-32-32-32zM324.8 721H136V233h188.8c35.4 0 69.8 10.1 99.5 29.2l48.8 31.3 6.9 4.5v462c-47.6-25.6-100.8-39-155.2-39z m563.2 0H699.2c-54.4 0-107.6 13.4-155.2 39V298l6.9-4.5 48.8-31.3c29.7-19.1 64.1-29.2 99.5-29.2H888v488zM396.9 361H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM620 368.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0-4.1-3.2-7.5-7.1-7.5H627.1c-3.9 0-7.1 3.4-7.1 7.5zM396.9 501H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM812.9 501H627.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5z" /></symbol>
   <symbol id="i-terminal" viewBox="0 0 1024 1024"><path d="M516 673c0 4.4 3.4 8 7.5 8h185c4.1 0 7.5-3.6 7.5-8v-48c0-4.4-3.4-8-7.5-8h-185c-4.1 0-7.5 3.6-7.5 8v48zM321.1 679.1l192-161c3.8-3.2 3.8-9.1 0-12.3l-192-160.9c-5.2-4.4-13.1-0.7-13.1 6.1v62.7c0 2.4 1 4.6 2.9 6.1L420.7 512l-109.8 92.2c-1.8 1.5-2.9 3.8-2.9 6.1V673c0 6.8 7.9 10.5 13.1 6.1zM880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z" /></symbol>
@@ -888,19 +996,37 @@ input, textarea { font: inherit; color: inherit; }
         <div class="side-panel" data-panel="search">
           <div class="side-head">
             <span class="side-title">搜索</span>
-            <div class="side-actions"><button class="icon-btn" aria-label="切换搜索选项" title="区分大小写 / 正则 / 包含"><svg class="icon-sm" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z" /><path d="M340 683v77c0 4.4 3.6 8 8 8h48c4.4 0 8-3.6 8-8v-77c-10.1 3.3-20.8 5-32 5s-21.9-1.8-32-5zM404 485V264c0-4.4-3.6-8-8-8h-48c-4.4 0-8 3.6-8 8v221c10.1-3.3 20.8-5 32-5s21.9 1.8 32 5z" /><path d="M340 683c10.1 3.3 20.8 5 32 5s21.9-1.8 32-5c41.8-13.5 72-52.7 72-99s-30.2-85.5-72-99c-10.1-3.3-20.8-5-32-5s-21.9 1.8-32 5c-41.8 13.5-72 52.7-72 99s30.2 85.5 72 99z m0.1-115.7c0.3-0.6 0.7-1.2 1-1.8v-0.1l1.2-1.8c0.1-0.2 0.2-0.3 0.3-0.5 0.3-0.5 0.7-0.9 1-1.4 0.1-0.1 0.2-0.3 0.3-0.4 0.5-0.6 0.9-1.1 1.4-1.6l0.3-0.3 1.2-1.2 0.4-0.4c0.5-0.5 1-0.9 1.6-1.4 0.6-0.5 1.1-0.9 1.7-1.3 0.2-0.1 0.3-0.2 0.5-0.3 0.5-0.3 0.9-0.7 1.4-1 0.1-0.1 0.3-0.2 0.4-0.3 0.6-0.4 1.2-0.7 1.9-1.1 0.1-0.1 0.3-0.1 0.4-0.2 0.5-0.3 1-0.5 1.6-0.8l0.6-0.3c0.7-0.3 1.3-0.6 2-0.8 0.7-0.3 1.4-0.5 2.1-0.7 0.2-0.1 0.4-0.1 0.6-0.2 0.6-0.2 1.1-0.3 1.7-0.4 0.2 0 0.3-0.1 0.5-0.1 0.7-0.2 1.5-0.3 2.2-0.4 0.2 0 0.3 0 0.5-0.1 0.6-0.1 1.2-0.1 1.8-0.2h0.6c0.8 0 1.5-0.1 2.3-0.1s1.5 0 2.3 0.1h0.6c0.6 0 1.2 0.1 1.8 0.2 0.2 0 0.3 0 0.5 0.1 0.7 0.1 1.5 0.2 2.2 0.4 0.2 0 0.3 0.1 0.5 0.1 0.6 0.1 1.2 0.3 1.7 0.4 0.2 0.1 0.4 0.1 0.6 0.2 0.7 0.2 1.4 0.4 2.1 0.7 0.7 0.2 1.3 0.5 2 0.8l0.6 0.3c0.5 0.2 1.1 0.5 1.6 0.8 0.1 0.1 0.3 0.1 0.4 0.2 0.6 0.3 1.3 0.7 1.9 1.1 0.1 0.1 0.3 0.2 0.4 0.3 0.5 0.3 1 0.6 1.4 1 0.2 0.1 0.3 0.2 0.5 0.3 0.6 0.4 1.2 0.9 1.7 1.3s1.1 0.9 1.6 1.4l0.4 0.4 1.2 1.2 0.3 0.3c0.5 0.5 1 1.1 1.4 1.6 0.1 0.1 0.2 0.3 0.3 0.4 0.4 0.4 0.7 0.9 1 1.4 0.1 0.2 0.2 0.3 0.3 0.5l1.2 1.8s0 0.1 0.1 0.1c0.4 0.6 0.7 1.2 1 1.8 2.6 5 4.1 10.7 4.1 16.7s-1.5 11.7-4.1 16.7c-0.3 0.6-0.7 1.2-1 1.8 0 0 0 0.1-0.1 0.1l-1.2 1.8c-0.1 0.2-0.2 0.3-0.3 0.5-0.3 0.5-0.7 0.9-1 1.4-0.1 0.1-0.2 0.3-0.3 0.4-0.5 0.6-0.9 1.1-1.4 1.6l-0.3 0.3-1.2 1.2-0.4 0.4c-0.5 0.5-1 0.9-1.6 1.4-0.6 0.5-1.1 0.9-1.7 1.3-0.2 0.1-0.3 0.2-0.5 0.3-0.5 0.3-0.9 0.7-1.4 1-0.1 0.1-0.3 0.2-0.4 0.3-0.6 0.4-1.2 0.7-1.9 1.1-0.1 0.1-0.3 0.1-0.4 0.2-0.5 0.3-1 0.5-1.6 0.8l-0.6 0.3c-0.7 0.3-1.3 0.6-2 0.8-0.7 0.3-1.4 0.5-2.1 0.7-0.2 0.1-0.4 0.1-0.6 0.2-0.6 0.2-1.1 0.3-1.7 0.4-0.2 0-0.3 0.1-0.5 0.1-0.7 0.2-1.5 0.3-2.2 0.4-0.2 0-0.3 0-0.5 0.1-0.6 0.1-1.2 0.1-1.8 0.2h-0.6c-0.8 0-1.5 0.1-2.3 0.1s-1.5 0-2.3-0.1h-0.6c-0.6 0-1.2-0.1-1.8-0.2-0.2 0-0.3 0-0.5-0.1-0.7-0.1-1.5-0.2-2.2-0.4-0.2 0-0.3-0.1-0.5-0.1-0.6-0.1-1.2-0.3-1.7-0.4-0.2-0.1-0.4-0.1-0.6-0.2-0.7-0.2-1.4-0.4-2.1-0.7-0.7-0.2-1.3-0.5-2-0.8l-0.6-0.3c-0.5-0.2-1.1-0.5-1.6-0.8-0.1-0.1-0.3-0.1-0.4-0.2-0.6-0.3-1.3-0.7-1.9-1.1-0.1-0.1-0.3-0.2-0.4-0.3-0.5-0.3-1-0.6-1.4-1-0.2-0.1-0.3-0.2-0.5-0.3-0.6-0.4-1.2-0.9-1.7-1.3s-1.1-0.9-1.6-1.4l-0.4-0.4-1.2-1.2-0.3-0.3c-0.5-0.5-1-1.1-1.4-1.6-0.1-0.1-0.2-0.3-0.3-0.4-0.4-0.4-0.7-0.9-1-1.4-0.1-0.2-0.2-0.3-0.3-0.5l-1.2-1.8v-0.1c-0.4-0.6-0.7-1.2-1-1.8-2.6-5-4.1-10.7-4.1-16.7s1.5-11.7 4.1-16.7z" fill="currentColor" /><path d="M620 539v221c0 4.4 3.6 8 8 8h48c4.4 0 8-3.6 8-8V539c-10.1 3.3-20.8 5-32 5s-21.9-1.8-32-5zM684 341v-77c0-4.4-3.6-8-8-8h-48c-4.4 0-8 3.6-8 8v77c10.1-3.3 20.8-5 32-5s21.9 1.8 32 5z" /><path d="M620 539c10.1 3.3 20.8 5 32 5s21.9-1.8 32-5c41.8-13.5 72-52.7 72-99s-30.2-85.5-72-99c-10.1-3.3-20.8-5-32-5s-21.9 1.8-32 5c-41.8 13.5-72 52.7-72 99s30.2 85.5 72 99z m0.1-115.7c0.3-0.6 0.7-1.2 1-1.8v-0.1l1.2-1.8c0.1-0.2 0.2-0.3 0.3-0.5 0.3-0.5 0.7-0.9 1-1.4 0.1-0.1 0.2-0.3 0.3-0.4 0.5-0.6 0.9-1.1 1.4-1.6l0.3-0.3 1.2-1.2 0.4-0.4c0.5-0.5 1-0.9 1.6-1.4 0.6-0.5 1.1-0.9 1.7-1.3 0.2-0.1 0.3-0.2 0.5-0.3 0.5-0.3 0.9-0.7 1.4-1 0.1-0.1 0.3-0.2 0.4-0.3 0.6-0.4 1.2-0.7 1.9-1.1 0.1-0.1 0.3-0.1 0.4-0.2 0.5-0.3 1-0.5 1.6-0.8l0.6-0.3c0.7-0.3 1.3-0.6 2-0.8 0.7-0.3 1.4-0.5 2.1-0.7 0.2-0.1 0.4-0.1 0.6-0.2 0.6-0.2 1.1-0.3 1.7-0.4 0.2 0 0.3-0.1 0.5-0.1 0.7-0.2 1.5-0.3 2.2-0.4 0.2 0 0.3 0 0.5-0.1 0.6-0.1 1.2-0.1 1.8-0.2h0.6c0.8 0 1.5-0.1 2.3-0.1s1.5 0 2.3 0.1h0.6c0.6 0 1.2 0.1 1.8 0.2 0.2 0 0.3 0 0.5 0.1 0.7 0.1 1.5 0.2 2.2 0.4 0.2 0 0.3 0.1 0.5 0.1 0.6 0.1 1.2 0.3 1.7 0.4 0.2 0.1 0.4 0.1 0.6 0.2 0.7 0.2 1.4 0.4 2.1 0.7 0.7 0.2 1.3 0.5 2 0.8l0.6 0.3c0.5 0.2 1.1 0.5 1.6 0.8 0.1 0.1 0.3 0.1 0.4 0.2 0.6 0.3 1.3 0.7 1.9 1.1 0.1 0.1 0.3 0.2 0.4 0.3 0.5 0.3 1 0.6 1.4 1 0.2 0.1 0.3 0.2 0.5 0.3 0.6 0.4 1.2 0.9 1.7 1.3s1.1 0.9 1.6 1.4l0.4 0.4 1.2 1.2 0.3 0.3c0.5 0.5 1 1.1 1.4 1.6 0.1 0.1 0.2 0.3 0.3 0.4 0.4 0.4 0.7 0.9 1 1.4 0.1 0.2 0.2 0.3 0.3 0.5l1.2 1.8v0.1c0.4 0.6 0.7 1.2 1 1.8 2.6 5 4.1 10.7 4.1 16.7s-1.5 11.7-4.1 16.7c-0.3 0.6-0.7 1.2-1 1.8v0.1l-1.2 1.8c-0.1 0.2-0.2 0.3-0.3 0.5-0.3 0.5-0.7 0.9-1 1.4-0.1 0.1-0.2 0.3-0.3 0.4-0.5 0.6-0.9 1.1-1.4 1.6l-0.3 0.3-1.2 1.2-0.4 0.4c-0.5 0.5-1 0.9-1.6 1.4-0.6 0.5-1.1 0.9-1.7 1.3-0.2 0.1-0.3 0.2-0.5 0.3-0.5 0.3-0.9 0.7-1.4 1-0.1 0.1-0.3 0.2-0.4 0.3-0.6 0.4-1.2 0.7-1.9 1.1-0.1 0.1-0.3 0.1-0.4 0.2-0.5 0.3-1 0.5-1.6 0.8l-0.6 0.3c-0.7 0.3-1.3 0.6-2 0.8-0.7 0.3-1.4 0.5-2.1 0.7-0.2 0.1-0.4 0.1-0.6 0.2-0.6 0.2-1.1 0.3-1.7 0.4-0.2 0-0.3 0.1-0.5 0.1-0.7 0.2-1.5 0.3-2.2 0.4-0.2 0-0.3 0-0.5 0.1-0.6 0.1-1.2 0.1-1.8 0.2h-0.6c-0.8 0-1.5 0.1-2.3 0.1s-1.5 0-2.3-0.1h-0.6c-0.6 0-1.2-0.1-1.8-0.2-0.2 0-0.3 0-0.5-0.1-0.7-0.1-1.5-0.2-2.2-0.4-0.2 0-0.3-0.1-0.5-0.1-0.6-0.1-1.2-0.3-1.7-0.4-0.2-0.1-0.4-0.1-0.6-0.2-0.7-0.2-1.4-0.4-2.1-0.7-0.7-0.2-1.3-0.5-2-0.8l-0.6-0.3c-0.5-0.2-1.1-0.5-1.6-0.8-0.1-0.1-0.3-0.1-0.4-0.2-0.6-0.3-1.3-0.7-1.9-1.1-0.1-0.1-0.3-0.2-0.4-0.3-0.5-0.3-1-0.6-1.4-1-0.2-0.1-0.3-0.2-0.5-0.3-0.6-0.4-1.2-0.9-1.7-1.3s-1.1-0.9-1.6-1.4l-0.4-0.4-1.2-1.2-0.3-0.3c-0.5-0.5-1-1.1-1.4-1.6-0.1-0.1-0.2-0.3-0.3-0.4-0.4-0.4-0.7-0.9-1-1.4-0.1-0.2-0.2-0.3-0.3-0.5l-1.2-1.8v-0.1c-0.4-0.6-0.7-1.2-1-1.8-2.6-5-4.1-10.7-4.1-16.7s1.5-11.7 4.1-16.7z" fill="currentColor" /></svg></button></div>
+            <div class="side-actions"><button class="icon-btn" id="search-rerun" aria-label="重新搜索" title="重新搜索"><svg class="icon-sm" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
           </div>
-          <div class="side-body">
+          <div class="side-body search-body">
             <label class="sr-only" for="search-q">搜索内容</label>
-            <input class="side-search" id="search-q" type="search" placeholder="在项目中搜索…" value="timeout">
-            <div class="side-section">3 个结果，来自 2 个文件</div>
-            <div class="group-card">
-              <ul class="note-list">
-                <li><button class="note-item" type="button" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderService.java <span style="color:var(--fg-muted)">L48</span></span></button></li>
-                <li><button class="note-item" type="button" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderService.java <span style="color:var(--fg-muted)">L71</span></span></button></li>
-                <li><button class="note-item" type="button" data-open-file="OrderController.java"><svg class="fi" aria-hidden="true"><use href="#i-java"/></svg><span class="n-title">OrderController.java <span style="color:var(--fg-muted)">L29</span></span></button></li>
-              </ul>
+            <input class="sp-input" id="search-q" type="search" placeholder="查找…" value="timeout" autocomplete="off">
+            <label class="sr-only" for="search-repl">替换为</label>
+            <input class="sp-input" id="search-repl" type="text" placeholder="替换为（可选）" autocomplete="off">
+            <div class="sp-toggles" role="group" aria-label="搜索选项">
+              <button type="button" class="sp-toggle" id="search-case" aria-pressed="false" title="区分大小写" aria-label="区分大小写">Aa</button>
+              <button type="button" class="sp-toggle" id="search-word" aria-pressed="false" title="全词匹配" aria-label="全词匹配">ab</button>
+              <button type="button" class="sp-toggle" id="search-regex" aria-pressed="false" title="正则表达式" aria-label="正则表达式">.*</button>
             </div>
+            <div class="sp-actions">
+              <button type="button" class="sp-btn primary" id="search-run"><span>搜索</span></button>
+              <button type="button" class="sp-btn" id="search-cancel" hidden>取消</button>
+              <button type="button" class="sp-btn" id="search-replace-all" title="替换全部匹配项">全部替换</button>
+            </div>
+            <details class="sp-more">
+              <summary title="要包含 / 排除的文件">包含与排除的文件</summary>
+              <input class="sp-input" id="search-include" type="text" placeholder="包含文件（如 *.java, src/**）" aria-label="包含文件">
+              <input class="sp-input" id="search-exclude" type="text" placeholder="排除文件（如 target/**）" aria-label="排除文件">
+            </details>
+            <div class="sp-results-head">
+              <span id="search-summary">3 个结果，来自 2 个文件</span>
+              <span class="sp-results-tools">
+                <button type="button" class="icon-btn" id="search-clear" aria-label="清除搜索结果" title="清除搜索结果"><svg class="icon-sm" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-x"/></svg></button>
+                <button type="button" class="icon-btn" id="search-view" aria-label="以列表查看" title="以列表查看" aria-pressed="true"><svg class="icon-sm" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-list-tree"/></svg></button>
+                <button type="button" class="icon-btn" id="search-collapse" aria-label="全部折叠" title="全部折叠"><svg class="icon-sm" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-list-collapse"/></svg></button>
+              </span>
+            </div>
+            <div class="sp-results" id="search-results" aria-live="polite"></div>
           </div>
         </div>
 
@@ -1153,6 +1279,29 @@ input, textarea { font: inherit; color: inherit; }
           <span>src</span><span class="sep">›</span><span>main</span><span class="sep">›</span><span>java</span><span class="sep">›</span><span>com.acme.order</span><span class="sep">›</span><strong>OrderService.java</strong><span class="sep">›</span><span>OrderService</span><span class="sep">›</span><span>createOrder</span>
         </div>
 
+        <div class="find-bar" id="find-bar" hidden role="region" aria-label="在文件中查找">
+          <div class="find-row">
+            <div class="find-field">
+              <input id="find-q" type="search" placeholder="查找…" value="" autocomplete="off" aria-label="查找内容">
+              <span class="find-opts">
+                <button type="button" class="find-opt" id="find-case" aria-pressed="false" aria-label="区分大小写" data-tip="区分大小写"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-case-sensitive"/></svg></button>
+                <button type="button" class="find-opt" id="find-word" aria-pressed="false" aria-label="全词匹配" data-tip="全词匹配"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-whole-word"/></svg></button>
+              </span>
+            </div>
+            <button type="button" class="find-btn" id="find-replace-toggle" aria-pressed="false" aria-label="切换替换" data-tip="切换替换"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-replace"/></svg></button>
+            <button type="button" class="find-btn" id="find-prev" aria-label="上一个匹配项" data-tip="上一个匹配项 (Shift+Enter)" disabled><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-chev-left"/></svg></button>
+            <button type="button" class="find-btn" id="find-next" aria-label="下一个匹配项" data-tip="下一个匹配项 (Enter)" disabled><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-chev-right"/></svg></button>
+            <span class="find-count" id="find-count" data-empty aria-live="polite">无结果</span>
+            <button type="button" class="find-btn" id="find-close" aria-label="关闭查找" data-tip="关闭查找 (Esc)"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
+          <div class="find-replace" id="find-replace-row" hidden>
+            <div class="find-field">
+              <input id="find-repl" type="text" placeholder="替换为…" value="" autocomplete="off" aria-label="替换为">
+            </div>
+            <button type="button" class="find-btn find-btn-text" id="find-replace-one" data-tip="替换当前匹配项" disabled>替换</button>
+            <button type="button" class="find-btn find-btn-text" id="find-replace-all" data-tip="全部替换" disabled>全部替换</button>
+          </div>
+        </div>
         <div class="editor-wrap">
           <div class="view" data-view="__welcome__">
             <div class="welcome-view">
@@ -1164,9 +1313,9 @@ input, textarea { font: inherit; color: inherit; }
                 <button class="btn" type="button" id="welcome-quick-open">快速打开</button>
               </div>
               <div class="welcome-recent">
-                <div class="wr-title">最近项目</div>
-                <button type="button" data-open-file="OrderService.java"><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>order-service</span><small>C:\work\order-service</small></button>
-                <button type="button" data-open-file="pom.xml"><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>OpenStark</span><small>C:\dev\code\OpenStark</small></button>
+                <div class="wr-title">最近工作区</div>
+                <button type="button" data-ws-open="order-service" data-ws-path="C:\work\order-service"><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>order-service</span><small>C:\work\order-service</small></button>
+                <button type="button" data-ws-open="OpenStark" data-ws-path="C:\dev\code\OpenStark"><svg class="fi" aria-hidden="true"><use href="#i-folder"/></svg><span>OpenStark</span><small>C:\dev\code\OpenStark</small></button>
               </div>
             </div>
           </div>
@@ -1480,12 +1629,10 @@ input, textarea { font: inherit; color: inherit; }
                 <button data-cat="lsp"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M832 64H192c-17.7 0-32 14.3-32 32v832c0 17.7 14.3 32 32 32h640c17.7 0 32-14.3 32-32V96c0-17.7-14.3-32-32-32z m-600 72h560v208H232V136z m560 480H232V408h560v208z m0 272H232V680h560v208zM496 208H312c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8h184c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8zM312 544h184c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8H312c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8zM680 788m-40 0a40 40 0 1 0 80 0 40 40 0 1 0-80 0Z" /></svg>语言服务器</button>
                 <button data-cat="terminal"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M516 673c0 4.4 3.4 8 7.5 8h185c4.1 0 7.5-3.6 7.5-8v-48c0-4.4-3.4-8-7.5-8h-185c-4.1 0-7.5 3.6-7.5 8v48zM321.1 679.1l192-161c3.8-3.2 3.8-9.1 0-12.3l-192-160.9c-5.2-4.4-13.1-0.7-13.1 6.1v62.7c0 2.4 1 4.6 2.9 6.1L420.7 512l-109.8 92.2c-1.8 1.5-2.9 3.8-2.9 6.1V673c0 6.8 7.9 10.5 13.1 6.1zM880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z" /></svg>终端</button>
                 <button data-cat="knowledge"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M928 161H699.2c-49.1 0-97.1 14.1-138.4 40.7L512 233l-48.8-31.3C422 175.1 373.9 161 324.8 161H96c-17.7 0-32 14.3-32 32v568c0 17.7 14.3 32 32 32h228.8c49.1 0 97.1 14.1 138.4 40.7l44.4 28.6c1.3 0.8 2.8 1.3 4.3 1.3s3-0.4 4.3-1.3l44.4-28.6C602 807.1 650.1 793 699.2 793H928c17.7 0 32-14.3 32-32V193c0-17.7-14.3-32-32-32zM324.8 721H136V233h188.8c35.4 0 69.8 10.1 99.5 29.2l48.8 31.3 6.9 4.5v462c-47.6-25.6-100.8-39-155.2-39z m563.2 0H699.2c-54.4 0-107.6 13.4-155.2 39V298l6.9-4.5 48.8-31.3c29.7-19.1 64.1-29.2 99.5-29.2H888v488zM396.9 361H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM620 368.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0-4.1-3.2-7.5-7.1-7.5H627.1c-3.9 0-7.1 3.4-7.1 7.5zM396.9 501H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM812.9 501H627.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5z" /></svg>知识库</button>
-                <button data-cat="updates" class="has-sub" aria-expanded="false"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M505.7 661c3.2 4.1 9.4 4.1 12.6 0l112-141.7c4.1-5.2 0.4-12.9-6.3-12.9h-74.1V168c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v338.3H400c-6.7 0-10.4 7.7-6.3 12.9l112 141.8zM878 626h-60c-4.4 0-8 3.6-8 8v154H214V634c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v198c0 17.7 14.3 32 32 32h684c17.7 0 32-14.3 32-32V634c0-4.4-3.6-8-8-8z" /></svg>更新与最近项目<svg class="nav-caret" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M765.7 486.8L314.9 134.7c-5.3-4.1-12.9-0.4-12.9 6.3v77.3c0 4.9 2.3 9.6 6.1 12.6l360 281.1-360 281.1c-3.9 3-6.1 7.7-6.1 12.6V883c0 6.7 7.7 10.4 12.9 6.3l450.8-352.1c16.4-12.8 16.4-37.6 0-50.4z" /></svg></button>
-                <div class="nav-sub" data-nav-parent="updates" aria-label="更新与最近项目子分类" hidden>
-                  <button type="button" data-cat="updates" data-sub="updates-version">版本更新</button>
-                  <button type="button" data-cat="updates" data-sub="updates-recent">最近项目</button>
-                </div>
-                <button data-cat="shortcuts"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M280 752h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v464c0 4.4 3.6 8 8 8zM472 472h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v184c0 4.4 3.6 8 8 8zM664 544h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v256c0 4.4 3.6 8 8 8zM880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z" /></svg>快捷键</button>
+                <button data-cat="shortcuts"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M280 752h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v464c0 4.4 3.6 8 8 8zM472 472h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v184c0 4.4 3.6 8 8 8zM664 544h80c4.4 0 8-3.6 8-8V280c0-4.4-3.6-8-8-8h-80c-4.4 0-8 3.6-8 8v256c0 4.4 3.6 8 8 8zM880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z"/></svg><span>快捷键</span></button>
+                <button data-cat="updates"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="false"/></svg><span>更新</span></button>
+                <button data-cat="recent"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-folder-open"/></svg><span>最近工作区</span></button>
+                <button data-cat="about"><svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-info"/></svg><span>关于</span></button>
               </nav>
               <div class="settings-body">
                 <section class="set-panel" data-cat="appearance">
@@ -1647,51 +1794,32 @@ input, textarea { font: inherit; color: inherit; }
                   </div>
                 </section>
                 <section class="set-panel" data-cat="updates" hidden>
-                  <h2>更新与最近项目</h2>
+                  <h2>更新</h2>
                   <p class="set-lead">更新检查与安装包下载优先使用 Gitee 镜像（GitHub 备用），显示版本说明与下载入口。</p>
-                  <div class="set-group" data-sub="updates-version">
+                  <div class="set-group">
                     <div class="set-group-title">版本更新</div>
-                    <div class="set-row">
-                      <div><label>当前版本</label><div class="set-desc">OpenStark 1.3.0</div></div>
-                      <div class="set-control"><button class="btn btn-primary" type="button">检查更新</button></div>
-                    </div>
-                    <div class="set-row">
-                      <div><label>发现新版本 1.3.0</label><div class="set-desc">Gitee 镜像 · 2026-12-20</div></div>
-                      <div class="set-actions"><button class="btn" type="button">打开发布页</button><button class="btn" type="button">下载安装包</button></div>
-                    </div>
-                    <div class="set-row" id="update-download-row" hidden>
-                      <div>
-                        <label id="update-download-title">正在下载安装包</label>
-                        <div class="set-desc" id="update-download-desc">从 Gitee 镜像下载到 data/cache/updates（失败自动切换 GitHub）</div>
-                      </div>
-                      <div class="set-control" id="update-download-control">
-                        <div class="update-progress">
-                          <div class="track"><div class="bar" id="update-bar" style="width:0%"></div></div>
-                          <span id="update-label">0 B / 14.2 MB · 0%</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="set-row" style="grid-template-columns:1fr">
-                      <div>
-                        <label>更新说明</label>
-                        <div class="set-desc" style="margin-bottom:var(--sp-2)">来自 Release 正文，按 Markdown 渲染；安装包从 Gitee 镜像下载，失败自动切换 GitHub</div>
-                        <div class="md-notes">
-                          <h4>新增</h4>
-                          <ul><li>安装向导支持自动追加 OpenStark 文件夹</li><li>通知中心与右上角浮动通知</li><li>设置页按类别重新分组</li></ul>
-                          <h4>修复</h4>
-                          <ul><li>标签左对齐与关闭按钮防误触</li></ul>
-                        </div>
-                      </div>
-                      <div class="set-actions">
-                        <button class="btn" type="button">打开发布页</button>
-                        <button class="btn btn-primary" type="button" id="download-update">下载安装包</button>
-                      </div>
-                    </div>
+                    <div class="set-row"><div><label>当前版本</label><div class="set-desc">更新检查与安装包下载优先使用 Gitee 镜像，GitHub 备用</div></div><div class="set-control"><span>OpenStark 0.0.11</span> <button class="btn" type="button" id="settings-check-upgrade">检查更新</button></div></div>
+                    <div class="set-row"><div><label>状态</label></div><div class="set-desc">已是最新版本（0.0.11）</div></div>
                   </div>
-                  <div class="set-group" data-sub="updates-recent">
-                    <div class="set-group-title">最近项目</div>
-                    <div class="set-row"><div><label>order-service</label><div class="set-desc">D:\work\order-service</div></div><div class="set-control"><button class="btn" type="button">打开</button></div></div>
-                    <div class="set-row"><div><label>OpenStark</label><div class="set-desc">D:\dev\code\OpenStark</div></div><div class="set-control"><button class="btn" type="button">打开</button></div></div>
+                </section>
+                <section class="set-panel" data-cat="recent" hidden>
+                  <h2>最近工作区</h2>
+                  <p class="set-lead">点击打开对应工作区；当前已打开工作区时会先确认在哪个窗口打开。</p>
+                  <div class="set-group">
+                    <div class="set-row"><div><label>order-service</label><div class="set-desc">D:\work\order-service</div></div><div class="set-control"><button class="btn" type="button" data-ws-open="order-service" data-ws-path="D:\work\order-service">打开</button></div></div>
+                    <div class="set-row"><div><label>OpenStark</label><div class="set-desc">C:\dev\code\OpenStark</div></div><div class="set-control"><button class="btn" type="button" data-ws-open="OpenStark" data-ws-path="C:\dev\code\OpenStark">打开</button></div></div>
+                  </div>
+                </section>
+                <section class="set-panel" data-cat="about" hidden>
+                  <h2>关于</h2>
+                  <p class="set-lead">版本信息与相关链接。</p>
+                  <div class="set-group">
+                    <div class="set-group-title">关于 OpenStark</div>
+                    <div class="about-hero"><span class="about-logo" aria-hidden="true">✦</span><div><div class="about-name">OpenStark 0.0.11</div><div class="set-desc">个人自用的 Windows 轻量代码编辑器</div></div></div>
+                    <div class="set-row"><div><label>检查更新</label><div class="set-desc">跳转到「更新」页并检查新版本</div></div><div class="set-control"><button class="btn" type="button" data-goto-cat="updates">检查更新</button></div></div>
+                    <div class="set-row"><div><label>官网</label><div class="set-desc">功能介绍、界面截图与安装包下载</div></div><div class="set-control"><span class="set-link">https://liuzz-plus.github.io/OpenStark/</span> <button class="btn" type="button" data-ext="https://liuzz-plus.github.io/OpenStark/">打开官网</button></div></div>
+                    <div class="set-row"><div><label>GitHub</label><div class="set-desc">源码仓库与 Release</div></div><div class="set-control"><span class="set-link">https://github.com/liuzz-plus/OpenStark</span> <button class="btn" type="button" data-ext="https://github.com/liuzz-plus/OpenStark">打开仓库</button></div></div>
+                    <div class="set-row"><div><label>Gitee 镜像</label><div class="set-desc">国内分发镜像</div></div><div class="set-control"><span class="set-link">https://gitee.com/PlusLZZ/OpenStark</span> <button class="btn" type="button" data-ext="https://gitee.com/PlusLZZ/OpenStark">打开镜像</button></div></div>
                   </div>
                 </section>
                 <section class="set-panel" data-cat="shortcuts" hidden>
@@ -1833,6 +1961,33 @@ input, textarea { font: inherit; color: inherit; }
       </div>
     </div>
 
+    <!-- 浮层 3b：全部替换确认 -->
+    <div class="overlay" id="overlay-replace-all" role="presentation">
+      <div class="dlg-card" role="dialog" aria-modal="true" aria-labelledby="replace-all-title">
+        <div class="dlg-title" id="replace-all-title">全部替换</div>
+        <p class="dlg-text" id="replace-all-text">将把 “timeout” 替换为 “delay”，共 3 处。此操作不可撤销。</p>
+        <div class="dlg-foot">
+          <button class="btn btn-ghost" data-close="overlay-replace-all">取消</button>
+          <button class="btn btn-primary" id="btn-replace-all-ok">全部替换</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 浮层 3c：切换工作区确认 -->
+    <div class="overlay" id="overlay-switch-ws" role="presentation">
+      <div class="dlg-card" role="dialog" aria-modal="true" aria-labelledby="switch-ws-title">
+        <div class="dlg-title" id="switch-ws-title">切换工作区</div>
+        <p class="dlg-strong" id="switch-ws-name">要打开工作区「OpenStark」</p>
+        <p class="dlg-path" id="switch-ws-path">C:\dev\code\OpenStark</p>
+        <p class="dlg-text">在此窗口打开会关闭当前工作区「order-service」的全部标签页；也可以在新窗口打开，保留当前窗口。</p>
+        <div class="dlg-foot">
+          <button class="btn btn-ghost" data-close="overlay-switch-ws">取消</button>
+          <button class="btn" id="btn-switch-ws-new">在新窗口打开</button>
+          <button class="btn btn-primary" id="btn-switch-ws-here">在此窗口打开</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 浮层 4：卸载备份提示（演示用） -->
     <div class="overlay" id="overlay-uninstall" role="presentation">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="uninstall-title">
@@ -1891,6 +2046,67 @@ input, textarea { font: inherit; color: inherit; }
   var $ = function (sel) { return document.querySelector(sel); };
   var $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
   var win = $('.win');
+
+  // 悬停气泡：统一把 title 转成自定义提示，避免依赖浏览器原生 tooltip 的延迟与样式
+  var protoTipEl = null;
+  var protoTipTarget = null;
+  function ensureProtoTip() {
+    if (!protoTipEl) {
+      protoTipEl = document.createElement('div');
+      protoTipEl.id = 'proto-tip';
+      protoTipEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(protoTipEl);
+    }
+    return protoTipEl;
+  }
+  function hideProtoTip() {
+    if (protoTipEl) protoTipEl.removeAttribute('data-show');
+    protoTipTarget = null;
+  }
+  function showProtoTip(target) {
+    var text = target && target.getAttribute('data-tip');
+    if (!text) return;
+    var tip = ensureProtoTip();
+    if (protoTipTarget !== target) {
+      tip.textContent = text;
+      protoTipTarget = target;
+    }
+    var rect = target.getBoundingClientRect();
+    tip.setAttribute('data-show', '');
+    var width = tip.offsetWidth;
+    var height = tip.offsetHeight;
+    var left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    var top = rect.bottom + 6;
+    if (top + height > window.innerHeight - 8) top = rect.top - height - 6;
+    tip.style.left = left + 'px';
+    tip.style.top = Math.max(8, top) + 'px';
+  }
+  function upgradeTitleTips(root) {
+    (root || document).querySelectorAll('[title]').forEach(function (el) {
+      if (el.closest && el.closest('.win') && !el.hasAttribute('data-tip')) {
+        el.setAttribute('data-tip', el.getAttribute('title'));
+        el.removeAttribute('title');
+      }
+    });
+  }
+  upgradeTitleTips(document);
+  document.addEventListener('mouseover', function (e) {
+    var target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (target) showProtoTip(target);
+  });
+  document.addEventListener('mouseout', function (e) {
+    var target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) hideProtoTip();
+  });
+  document.addEventListener('focusin', function (e) {
+    var target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (target) showProtoTip(target);
+  });
+  document.addEventListener('focusout', hideProtoTip);
+  document.addEventListener('mousedown', hideProtoTip);
+  window.addEventListener('scroll', hideProtoTip, true);
+  window.addEventListener('blur', hideProtoTip);
 
   // 状态
   var state = { screen: 'local', tab: 'OrderService.java', side: 'files', sideOpen: true, focus: false, theme: 'light', gitTab: 'commit', remote: null, selectedPath: 'src/main/java/com/acme/order', explorerIndent: 12, explorerRow: 24 };
@@ -2069,6 +2285,7 @@ input, textarea { font: inherit; color: inherit; }
     $$('.view').forEach(function (v) { if (v.dataset.view === name) v.setAttribute('data-active', ''); else v.removeAttribute('data-active'); });
     var bc = $('.breadcrumb');
     bc.hidden = (name === 'git-commit' || name === 'settings' || name === 'terminal');
+    if (findState && findState.open) findRecompute();
   }
   function ensureTab(name, label, preview) {
     var t = $('.tab[data-tab="' + name + '"]');
@@ -2306,17 +2523,59 @@ input, textarea { font: inherit; color: inherit; }
       var folder = isDir ? base : base.split('/').slice(0, -1).join('/');
       // 提示里给具体目录路径，而不是“当前选中文件夹”
       var target = folder ? ('order-service/' + folder) : 'order-service';
-      var items = [
-        { label: '新建文件', action: function () { toast('新建文件到 ' + target + '/（演示）'); } },
-        { label: '新建文件夹', action: function () { toast('新建文件夹到 ' + target + '/（演示）'); } },
-        { sep: true },
-        { label: '重命名', action: function () { toast('重命名：' + (row.dataset.path || row.dataset.openFile || '') + '（演示）'); } },
-        { label: '删除', danger: true, action: function () { var li = row.closest('li'); if (li) li.remove(); toast('已删除（演示）'); } },
-        { sep: true },
-        { label: '复制路径', action: function () { toast('已复制路径：' + (row.dataset.path || row.dataset.openFile || '') + '（演示）'); } }
-      ];
+      var name = row.dataset.path || row.dataset.openFile || '';
+      var rel = isDir ? name : name;
+      var items = [];
+      var toastDo = function (msg) { return function () { toast(msg + '（演示）'); }; };
+      if (isDir) {
+        items.push({ label: '新建文件', action: toastDo('新建文件到 ' + target + '/') });
+        items.push({ label: '新建文件夹', action: toastDo('新建文件夹到 ' + target + '/') });
+        items.push({ sep: true });
+      }
+      items.push({ label: '在文件资源管理器中打开', action: toastDo(isDir ? '打开文件夹 ' + target : '在资源管理器中定位 ' + target + '/' + name) });
+      items.push({ sep: true });
+      if (isDir) {
+        items.push({ label: '剪切', action: toastDo('剪切 ' + name) });
+        items.push({ label: '复制', action: toastDo('复制 ' + name) });
+        items.push({ label: '粘贴', disabled: true, action: function () {} });
+      } else {
+        items.push({ label: '剪切', action: toastDo('剪切 ' + name) });
+        items.push({ label: '复制', action: toastDo('复制 ' + name) });
+      }
+      items.push({ sep: true });
+      items.push({ label: '复制路径', action: toastDo('已复制路径 order-service/' + name) });
+      items.push({ label: '复制相对路径', action: toastDo('已复制相对路径 ' + rel) });
+      if (!isDir && /\.md$/i.test(name)) {
+        items.push({ sep: true });
+        items.push({ label: '打开预览', action: toastDo('打开预览 ' + name) });
+      }
+      if (isDir) {
+        items.push({ sep: true });
+        items.push({ label: '折叠此文件夹', action: function () { if (row.getAttribute('aria-expanded') === 'true') toggleFolder(row); } });
+      }
+      items.push({ sep: true });
+      items.push({ label: '重命名', action: toastDo('重命名：' + name) });
+      items.push({ label: '删除', danger: true, action: function () { var li = row.closest('li'); if (li) li.remove(); } });
       showCtxMenu(e.clientX, e.clientY, items);
     });
+  });
+
+  // 资源管理器空白处右键：作用于工作区根目录
+  var treeScroll = $('.side-panel[data-panel="files"] .tree-scroll');
+  if (treeScroll) treeScroll.addEventListener('contextmenu', function (e) {
+    if (e.target.closest('.tree-row')) return;
+    e.preventDefault();
+    $$('.tree-row').forEach(function (r) { r.setAttribute('aria-selected', 'false'); });
+    showCtxMenu(e.clientX, e.clientY, [
+      { label: '新建文件', action: function () { toast('新建文件到 order-service/（演示）'); } },
+      { label: '新建文件夹', action: function () { toast('新建文件夹到 order-service/（演示）'); } },
+      { sep: true },
+      { label: '在文件资源管理器中打开', action: function () { toast('打开 order-service 文件夹（演示）'); } },
+      { label: '粘贴', disabled: true, action: function () {} },
+      { sep: true },
+      { label: '复制路径', action: function () { toast('已复制路径 C:\\work\\order-service（演示）'); } },
+      { label: '复制相对路径', action: function () { toast('已复制相对路径 .（演示）'); } }
+    ]);
   });
 
   // 定位当前打开文件：滚动到文件树中对应的行并选中
@@ -2353,6 +2612,272 @@ input, textarea { font: inherit; color: inherit; }
   // 通用右键菜单
   var ctxMenu = $('#ctx-menu');
   function hideCtxMenu() { ctxMenu.hidden = true; ctxMenu.innerHTML = ''; }
+  // ---- 侧栏搜索 ----
+  var spAllHits = [
+    { file: 'OrderService.java', dir: 'src/main/java/com/acme/order', line: 48, text: 'if (elapsed > timeout) { markTimeout(order); }' },
+    { file: 'OrderService.java', dir: 'src/main/java/com/acme/order', line: 71, text: 'private Duration timeout = Duration.ofSeconds(30);' },
+    { file: 'OrderController.java', dir: 'src/main/java/com/acme/order', line: 29, text: '// timeout 统一由配置 order.timeout 控制' },
+    { file: 'README.md', dir: '', line: 12, text: '全局搜索沿 timeout 配置读取超时时间。' },
+    { file: 'pom.xml', dir: '', line: 18, text: '<timeout>30</timeout>' }
+  ];
+  var spAllNames = [
+    { name: 'OrderService.java', dir: 'src/main/java/com/acme/order' },
+    { name: 'OrderServiceTest.java', dir: 'src/test/java/com/acme/order' },
+    { name: 'OrderTimeout.java', dir: 'src/main/java/com/acme/order' }
+  ];
+  var sp = { hits: [], names: [], nameOpen: true, tree: true, collapsed: {}, searching: false, timer: null, case: false, word: false, regex: false, feedback: null };
+
+  function escHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function spFileIcon(name) {
+    var ext = (name.split('.').pop() || '').toLowerCase();
+    if (ext === 'java') return '#i-java';
+    if (ext === 'xml') return '#i-xml';
+    if (ext === 'md') return '#i-md';
+    return '#i-file';
+  }
+  // 支持 *、?、**、以及不含斜杠的默认匹配文件名
+  function spGlobOne(glob, text) {
+    var out = '^';
+    for (var i = 0; i < glob.length; i++) {
+      var ch = glob[i];
+      if (ch === '*' && glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') { out += '(?:.*/)?'; i += 2; }
+        else { out += '.*'; i += 1; }
+      } else if (ch === '*') {
+        out += '[^/]*';
+      } else if (ch === '?') {
+        out += '[^/]';
+      } else {
+        out += ch.replace(/[.+^${}()|[\\]\\]/g, '\\$&');
+      }
+    }
+    out += '$';
+    try { return new RegExp(out, 'i').test(text); } catch (err) { return false; }
+  }
+  function spGlobMatch(pattern, rel, name) {
+    if (pattern.indexOf('/') < 0) return spGlobOne(pattern, name);
+    return spGlobOne(pattern, rel);
+  }
+  function spPatterns(sel) {
+    var el = $(sel);
+    if (!el) return [];
+    return el.value.split(/[,\s;]+/).map(function (item) { return item.trim(); }).filter(Boolean);
+  }
+  function spFileAllowed(rel, name) {
+    var include = spPatterns('#search-include');
+    var exclude = spPatterns('#search-exclude');
+    if (include.length && !include.some(function (p) { return spGlobMatch(p, rel, name); })) return false;
+    if (exclude.some(function (p) { return spGlobMatch(p, rel, name); })) return false;
+    return true;
+  }
+  function spBuildRegex(forNames) {
+    var q = $('#search-q').value.trim();
+    if (!q) return { re: null, invalid: false };
+    var pattern = sp.regex ? q : q.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
+    if (sp.word && !forNames) pattern = '\\b(?:' + pattern + ')\\b';
+    try {
+      return { re: new RegExp(pattern, sp.case ? 'g' : 'gi'), invalid: false };
+    } catch (err) {
+      return { re: null, invalid: true };
+    }
+  }
+  function spMark(text, regex) {
+    if (!regex) return escHtml(text);
+    var out = '';
+    var last = 0;
+    var m;
+    regex.lastIndex = 0;
+    while ((m = regex.exec(text))) {
+      if (!m[0].length) { regex.lastIndex += 1; continue; }
+      out += escHtml(text.slice(last, m.index)) + '<mark>' + escHtml(m[0]) + '</mark>';
+      last = m.index + m[0].length;
+      if (!regex.global) break;
+    }
+    return out + escHtml(text.slice(last));
+  }
+  function spCompute() {
+    var q = $('#search-q').value.trim();
+    var content = spBuildRegex(false);
+    var names = spBuildRegex(true);
+    if (!q || !content.re) {
+      sp.hits = [];
+      sp.names = [];
+      sp.feedback = content.invalid ? '无效的正则表达式' : null;
+      return;
+    }
+    sp.feedback = null;
+    sp.hits = spAllHits.filter(function (h) {
+      var rel = h.dir ? h.dir + '/' + h.file : h.file;
+      if (!spFileAllowed(rel, h.file)) return false;
+      content.re.lastIndex = 0;
+      return content.re.test(h.text);
+    });
+    sp.names = spAllNames.filter(function (n) {
+      var rel = n.dir ? n.dir + '/' + n.name : n.name;
+      if (!spFileAllowed(rel, n.name)) return false;
+      names.re.lastIndex = 0;
+      return names.re.test(n.name) || names.re.test(rel);
+    });
+  }
+  function spRender() {
+    var box = $('#search-results');
+    box.innerHTML = '';
+    var summary = $('#search-summary');
+    var content = spBuildRegex(false);
+    var namesRe = spBuildRegex(true);
+    if (sp.feedback) {
+      summary.textContent = sp.feedback;
+      var em = document.createElement('div'); em.className = 'sp-empty'; em.textContent = sp.feedback; box.appendChild(em);
+      return;
+    }
+    if (!sp.hits.length && !sp.names.length) {
+      summary.textContent = '无结果';
+      var em = document.createElement('div'); em.className = 'sp-empty'; em.textContent = '没有找到匹配项'; box.appendChild(em);
+      return;
+    }
+    var files = {};
+    sp.hits.forEach(function (h) { files[h.file] = (files[h.file] || 0) + 1; });
+    summary.textContent = sp.hits.length + ' 个结果，来自 ' + Object.keys(files).length + ' 个文件' + (sp.names.length ? ' · ' + sp.names.length + ' 个文件名' : '');
+    if (sp.names.length) {
+      var ng = document.createElement('div'); ng.className = 'sp-group sp-names';
+      var nh = document.createElement('button'); nh.type = 'button'; nh.className = 'sp-group-head';
+      nh.setAttribute('aria-expanded', String(sp.nameOpen));
+      nh.setAttribute('data-tip', sp.nameOpen ? '折叠文件名匹配' : '展开文件名匹配');
+      nh.innerHTML = '<svg class="chev" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-chev-r"/></svg><span class="fname">文件名匹配</span><span class="dir"></span><span class="cnt">' + sp.names.length + '</span>';
+      var nk = document.createElement('div'); nk.className = 'sp-group-kids'; nk.hidden = !sp.nameOpen;
+      sp.names.forEach(function (item) {
+        var n = item.name;
+        var d = item.dir;
+        var r = document.createElement('button'); r.type = 'button'; r.className = 'sp-name-hit';
+        r.setAttribute('data-tip', d ? d + '/' + n : n);
+        r.innerHTML = '<svg class="fi" aria-hidden="true"><use href="' + spFileIcon(n) + '"/></svg><span class="fname">' + spMark(n, namesRe.re) + '</span><span class="dir">' + escHtml(d) + '</span>';
+        r.addEventListener('click', function () { openFile(n, true); });
+        nk.appendChild(r);
+      });
+      nh.addEventListener('click', function () { sp.nameOpen = !sp.nameOpen; spRender(); });
+      ng.appendChild(nh); ng.appendChild(nk); box.appendChild(ng);
+    }
+    function hitEl(h) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'sp-hit';
+      b.setAttribute('data-tip', h.file + ' · L' + h.line + ' ' + h.text);
+      b.innerHTML = '<span class="ln">' + spMark(h.text, content.re) + '</span>';
+      b.addEventListener('click', function () { openFile(h.file, true); });
+      return b;
+    }
+    if (!sp.tree) {
+      sp.hits.forEach(function (h) { box.appendChild(hitEl(h)); });
+      return;
+    }
+    Object.keys(files).forEach(function (file) {
+      var g = document.createElement('div'); g.className = 'sp-group';
+      var head = document.createElement('button');
+      head.type = 'button'; head.className = 'sp-group-head';
+      var open = !sp.collapsed[file];
+      var dir = (sp.hits.filter(function (h) { return h.file === file; })[0] || {}).dir || '';
+      head.setAttribute('aria-expanded', String(open));
+      head.setAttribute('data-tip', dir ? dir + '/' + file : file);
+      head.innerHTML = '<svg class="chev" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><use href="#i-chev-r"/></svg><svg class="fi" aria-hidden="true"><use href="' + spFileIcon(file) + '"/></svg><span class="fname">' + spMark(file, namesRe.re) + '</span><span class="dir">' + escHtml(dir) + '</span><span class="cnt">' + files[file] + '</span>';
+      var kids = document.createElement('div'); kids.className = 'sp-group-kids'; kids.hidden = !open;
+      sp.hits.filter(function (h) { return h.file === file; }).forEach(function (h) { kids.appendChild(hitEl(h)); });
+      head.addEventListener('click', function () { sp.collapsed[file] = open; spRender(); });
+      g.appendChild(head); g.appendChild(kids); box.appendChild(g);
+    });
+  }
+  function spSetLoading(on) {
+    sp.searching = on;
+    var run = $('#search-run');
+    run.disabled = on;
+    run.innerHTML = on ? '<span class="sp-spinner" aria-hidden="true"></span><span>搜索中</span>' : '<span>搜索</span>';
+    $('#search-cancel').hidden = !on;
+  }
+  function spRun() {
+    if (sp.searching) return;
+    sp.collapsed = {};
+    sp.nameOpen = true;
+    spCompute();
+    if (sp.feedback || !$('#search-q').value.trim()) {
+      spRender();
+      return;
+    }
+    spSetLoading(true);
+    sp.timer = setTimeout(function () { sp.timer = null; spRender(); spSetLoading(false); }, 450);
+  }
+  function spRefilter() {
+    spCompute();
+    spRender();
+  }
+  $('#search-run').addEventListener('click', spRun);
+  $('#search-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); spRun(); } });
+  $('#search-rerun').addEventListener('click', spRun);
+  $('#search-cancel').addEventListener('click', function () { if (sp.timer) { clearTimeout(sp.timer); sp.timer = null; } spSetLoading(false); });
+  ['case', 'word', 'regex'].forEach(function (k) {
+    $('#search-' + k).addEventListener('click', function () { sp[k] = !sp[k]; this.setAttribute('aria-pressed', String(sp[k])); spRefilter(); });
+  });
+  ['#search-include', '#search-exclude'].forEach(function (sel) {
+    $(sel).addEventListener('input', function () { spRefilter(); });
+  });
+  $('#search-clear').addEventListener('click', function () {
+    sp.hits = []; sp.names = []; sp.feedback = null;
+    spRender();
+  });
+  $('#search-view').addEventListener('click', function () {
+    sp.tree = !sp.tree;
+    this.setAttribute('aria-pressed', String(sp.tree));
+    var tip = sp.tree ? '以列表查看' : '以树形式查看';
+    this.setAttribute('aria-label', tip);
+    this.setAttribute('data-tip', tip);
+    spRender();
+  });
+  $('#search-collapse').addEventListener('click', function () {
+    if (!sp.tree) { sp.tree = true; $('#search-view').setAttribute('aria-pressed', 'true'); }
+    sp.hits.forEach(function (h) { sp.collapsed[h.file] = true; });
+    sp.nameOpen = false;
+    spRender();
+  });
+  $('#search-replace-all').addEventListener('click', function () {
+    var q = $('#search-q').value.trim(), r = $('#search-repl').value;
+    if (!r) { toast('请先填写「替换为」的内容'); return; }
+    spCompute();
+    $('#replace-all-text').textContent = '将把 “' + q + '” 替换为 “' + r + '”，共 ' + sp.hits.length + ' 处。此操作不可撤销。';
+    showOverlay('overlay-replace-all');
+  });
+  $('#btn-replace-all-ok').addEventListener('click', function () {
+    hideOverlays();
+    sp.hits = []; sp.names = []; sp.feedback = null;
+    $('#search-q').value = ''; $('#search-repl').value = '';
+    spRender();
+    toast('已全部替换（演示）');
+  });
+  spCompute();
+  spRender();
+
+  // ---- 切换工作区确认 ----
+  $$('[data-ws-open]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $('#switch-ws-name').textContent = '要打开工作区「' + b.dataset.wsOpen + '」';
+      $('#switch-ws-path').textContent = b.dataset.wsPath || '';
+      showOverlay('overlay-switch-ws');
+    });
+  });
+  $('#btn-switch-ws-here').addEventListener('click', function () { hideOverlays(); toast('在此窗口打开工作区（演示）'); });
+  $('#btn-switch-ws-new').addEventListener('click', function () { hideOverlays(); toast('已在新窗口打开工作区（演示）'); });
+
+  // ---- 设置页：关于 → 检查更新 / 外链 ----
+  $$('[data-goto-cat]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var nav = $('.settings-nav button[data-cat="' + b.dataset.gotoCat + '"]');
+      if (nav) nav.click();
+    });
+  });
+  $$('[data-ext]').forEach(function (b) {
+    b.addEventListener('click', function () { toast('打开外部链接：' + b.dataset.ext + '（演示）'); });
+  });
+  var settingsCheck = $('#settings-check-upgrade');
+  if (settingsCheck) settingsCheck.addEventListener('click', function () { toast('已是最新版本（演示）'); });
+
   function showCtxMenu(x, y, items) {
     ctxMenu.innerHTML = '';
     items.forEach(function (it) {
@@ -2360,6 +2885,7 @@ input, textarea { font: inherit; color: inherit; }
       var btn = document.createElement('button');
       btn.type = 'button'; btn.textContent = it.label;
       if (it.danger) btn.className = 'danger';
+      if (it.disabled) btn.disabled = true;
       btn.addEventListener('click', function (e) { e.stopPropagation(); hideCtxMenu(); it.action(); });
       ctxMenu.appendChild(btn);
     });
@@ -3407,6 +3933,7 @@ input, textarea { font: inherit; color: inherit; }
       if (!$('#notif-pop').hidden) { setNotifOpen(false); return; }
       if (!$('#menu-pop').hidden) { closeMenu(); return; }
       if ($('.overlay[data-open]')) { hideOverlays(); return; }
+      if (findBarOpen()) { closeFindBar(); return; }
       if (state.focus) { setFocus(false); return; }
       return;
     }
@@ -3415,11 +3942,173 @@ input, textarea { font: inherit; color: inherit; }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); setFocus(false); openSide('files'); selectTab('settings'); return; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'K' || e.key === 'k')) { e.preventDefault(); setFocus(false); openSide('git'); selectTab('git-commit'); return; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); setFocus(!state.focus); return; }
+    if (e.ctrlKey && !e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); openFindBar(); return; }
     if (e.ctrlKey && (e.key === 'B' || e.key === 'b')) { e.preventDefault(); showSide(state.side, false); return; }
   });
   $$('.overlay').forEach(function (o) {
     o.addEventListener('mousedown', function (e) { if (e.target === o) hideOverlays(); });
   });
+
+  // ---- 编辑器查找条（Ctrl+F）----
+  var findState = { open: false, query: '', caseSensitive: false, word: false, replaceOpen: false, matches: [], index: -1 };
+  function findBarOpen() { return findState.open; }
+  function findView() { return document.querySelector('.view[data-active] .codebody'); }
+  function findLines() {
+    var root = findView();
+    if (!root) return [];
+    return Array.prototype.slice.call(root.querySelectorAll(':scope > .line'));
+  }
+  function findOriginal(line) {
+    if (line._findOrig === undefined) line._findOrig = line.innerHTML;
+    return line._findOrig;
+  }
+  function findRestore() {
+    findLines().forEach(function (line) { line.innerHTML = findOriginal(line); });
+  }
+  function findBuildRegex() {
+    if (!findState.query) return null;
+    var escRe = /[.*+?^${}()|[\]\\]/g;
+    var q = findState.query.replace(escRe, '\\$&');
+    if (findState.word) q = '(?<![\\w])' + q + '(?![\\w])';
+    try { return new RegExp(q, findState.caseSensitive ? 'g' : 'gi'); } catch (err) { return null; }
+  }
+  function findRecompute() {
+    var lines = findLines();
+    if (!lines.length) { findState.matches = []; findState.index = -1; findUpdateControls(); return; }
+    lines.forEach(function (line) { line.innerHTML = findOriginal(line); });
+    findState.matches = [];
+    findState.index = -1;
+    var re = findBuildRegex();
+    if (!re) { findUpdateControls(); return; }
+    lines.forEach(function (line) {
+      var walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, null);
+      var nodes = [];
+      var n;
+      while ((n = walk.nextNode())) nodes.push(n);
+      nodes.forEach(function (textNode) {
+        var text = textNode.nodeValue;
+        re.lastIndex = 0;
+        var ranges = [];
+        var m;
+        while ((m = re.exec(text))) {
+          if (!m[0].length) { re.lastIndex += 1; continue; }
+          ranges.push([m.index, m.index + m[0].length]);
+        }
+        if (!ranges.length) return;
+        var frag = document.createDocumentFragment();
+        var last = 0;
+        ranges.forEach(function (range) {
+          if (range[0] > last) frag.appendChild(document.createTextNode(text.slice(last, range[0])));
+          var mark = document.createElement('mark');
+          mark.className = 'find-hit';
+          mark.textContent = text.slice(range[0], range[1]);
+          frag.appendChild(mark);
+          findState.matches.push(mark);
+          last = range[1];
+        });
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        textNode.parentNode.replaceChild(frag, textNode);
+      });
+    });
+    if (findState.matches.length) findState.index = 0;
+    findUpdateControls();
+  }
+  function findUpdateControls() {
+    var count = document.getElementById('find-count');
+    if (!count) return;
+    var total = findState.matches.length;
+    if (!total) { count.textContent = '无结果'; count.dataset.empty = ''; }
+    else { count.textContent = (findState.index + 1) + '/' + total; delete count.dataset.empty; }
+    ['find-prev', 'find-next', 'find-replace-one', 'find-replace-all'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = total === 0;
+    });
+    findState.matches.forEach(function (m, i) { m.classList.toggle('cur', i === findState.index); });
+    var cur = findState.matches[findState.index];
+    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'center' });
+  }
+  function findSetIndex(index) {
+    if (!findState.matches.length) return;
+    var total = findState.matches.length;
+    findState.index = ((index % total) + total) % total;
+    findUpdateControls();
+  }
+  function openFindBar(prefill) {
+    var bar = document.getElementById('find-bar');
+    if (!bar) return;
+    if (!findState.open) {
+      findState.open = true;
+      var selection = window.getSelection ? window.getSelection().toString() : '';
+      if (!findState.query && selection && selection.indexOf('\n') < 0) {
+        document.getElementById('find-q').value = selection;
+        findState.query = selection;
+      }
+      bar.hidden = false;
+      findRecompute();
+    }
+    if (prefill) {
+      document.getElementById('find-q').value = prefill;
+      findState.query = prefill;
+      findRecompute();
+    }
+    var input = document.getElementById('find-q');
+    input.focus();
+    input.select();
+  }
+  function closeFindBar() {
+    var bar = document.getElementById('find-bar');
+    if (!bar) return;
+    findState.open = false;
+    bar.hidden = true;
+    findRestore();
+    findState.matches = [];
+    findState.index = -1;
+  }
+  function findReplaceOne() {
+    var cur = findState.matches[findState.index];
+    if (!cur) return;
+    cur.textContent = document.getElementById('find-repl').value;
+    cur.classList.remove('find-hit', 'cur');
+    findState.matches.splice(findState.index, 1);
+    if (findState.matches.length) findState.index = findState.index % findState.matches.length; else findState.index = -1;
+    findUpdateControls();
+  }
+  function findReplaceAll() {
+    var replacement = document.getElementById('find-repl').value;
+    findState.matches.forEach(function (m) { m.textContent = replacement; m.classList.remove('find-hit', 'cur'); });
+    findState.matches = [];
+    findState.index = -1;
+    findUpdateControls();
+  }
+  (function bindFindBar() {
+    var bar = document.getElementById('find-bar');
+    if (!bar) return;
+    var input = document.getElementById('find-q');
+    var repl = document.getElementById('find-repl');
+    input.addEventListener('input', function () { findState.query = input.value; findRecompute(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); if (e.shiftKey) findSetIndex(findState.index - 1); else findSetIndex(findState.index + 1); }
+      if (e.key === 'Escape') { e.preventDefault(); closeFindBar(); }
+    });
+    repl.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); closeFindBar(); } });
+    document.getElementById('find-case').addEventListener('click', function () {
+      findState.caseSensitive = !findState.caseSensitive; this.setAttribute('aria-pressed', String(findState.caseSensitive)); findRecompute();
+    });
+    document.getElementById('find-word').addEventListener('click', function () {
+      findState.word = !findState.word; this.setAttribute('aria-pressed', String(findState.word)); findRecompute();
+    });
+    document.getElementById('find-prev').addEventListener('click', function () { findSetIndex(findState.index - 1); });
+    document.getElementById('find-next').addEventListener('click', function () { findSetIndex(findState.index + 1); });
+    document.getElementById('find-close').addEventListener('click', closeFindBar);
+    document.getElementById('find-replace-toggle').addEventListener('click', function () {
+      findState.replaceOpen = !findState.replaceOpen;
+      this.setAttribute('aria-pressed', String(findState.replaceOpen));
+      document.getElementById('find-replace-row').hidden = !findState.replaceOpen;
+      if (findState.replaceOpen) repl.focus();
+    });
+    document.getElementById('find-replace-one').addEventListener('click', findReplaceOne);
+    document.getElementById('find-replace-all').addEventListener('click', findReplaceAll);
+  })();
 
   // 初始化
   notifyBackground('已连接远端 SSH demo-host');
