@@ -55,6 +55,9 @@ pub struct RemoteBranch {
     /// 是否标签。
     #[serde(default)]
     pub tag: bool,
+    /// 上游引用（本地分支跟踪的远端分支）。
+    #[serde(default)]
+    pub upstream: Option<String>,
 }
 
 /// 远端提交摘要。
@@ -98,6 +101,15 @@ pub struct RemoteFileDiff {
     pub deletions: usize,
     /// 差异行。
     pub lines: Vec<RemoteDiffLine>,
+    /// 旧版本（HEAD）完整文本。
+    #[serde(default)]
+    pub old_text: Option<String>,
+    /// 新版本（工作区）完整文本。
+    #[serde(default)]
+    pub new_text: Option<String>,
+    /// 旧版本（HEAD）短哈希。
+    #[serde(default)]
+    pub head_id: Option<String>,
 }
 
 /// 远端 Stash 条目。

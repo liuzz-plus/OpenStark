@@ -40,8 +40,18 @@ pub struct Palette {
     pub warn: Hsla,
     /// Diff 新增行背景。
     pub diff_add_bg: Hsla,
+    /// Diff 新增行行号区背景。
+    pub diff_add_gutter_bg: Hsla,
     /// Diff 删除行背景。
     pub diff_del_bg: Hsla,
+    /// Diff 删除行行号区背景。
+    pub diff_del_gutter_bg: Hsla,
+    /// Diff 修改行背景。
+    pub diff_mod_bg: Hsla,
+    /// Diff 修改行行号区背景。
+    pub diff_mod_gutter_bg: Hsla,
+    /// Diff 修改行中间映射区与行内字符差异高亮背景。
+    pub diff_mod_inline: Hsla,
     /// 查找命中背景。
     pub find_bg: Hsla,
     /// 编辑器选区。
@@ -67,8 +77,13 @@ impl Palette {
             danger: rgb(0xff8a80).into(),
             success: rgb(0x30d158).into(),
             warn: rgb(0xff9f0a).into(),
-            diff_add_bg: rgb(0x08210e).into(),
-            diff_del_bg: rgb(0x290b09).into(),
+            diff_add_bg: rgb(0x24382e).into(),
+            diff_add_gutter_bg: rgb(0x294436).into(),
+            diff_del_bg: rgb(0x381c1b).into(),
+            diff_del_gutter_bg: rgb(0x4a2422).into(),
+            diff_mod_bg: rgb(0x222b33).into(),
+            diff_mod_gutter_bg: rgb(0x25323e).into(),
+            diff_mod_inline: rgb(0x385570).into(),
             find_bg: rgb(0x423803).into(),
             selection: rgb(0x032a52).into(),
         }
@@ -93,7 +108,12 @@ impl Palette {
             success: rgb(0x167033).into(),
             warn: rgb(0xa35200).into(),
             diff_add_bg: rgb(0xdaf5e1).into(),
+            diff_add_gutter_bg: rgb(0xbfe9cb).into(),
             diff_del_bg: rgb(0xffe4e2).into(),
+            diff_del_gutter_bg: rgb(0xf7c9c5).into(),
+            diff_mod_bg: rgb(0xeaf2fd).into(),
+            diff_mod_gutter_bg: rgb(0xdce9fa).into(),
+            diff_mod_inline: rgb(0xb9d4f7).into(),
             find_bg: rgb(0xffeb99).into(),
             selection: rgb(0xcce4ff).into(),
         }

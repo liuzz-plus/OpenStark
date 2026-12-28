@@ -348,6 +348,9 @@ pub fn to_file_diff(diff: &RemoteFileDiff) -> openstark_git::FileDiff {
         additions: diff.additions,
         deletions: diff.deletions,
         lines: diff.lines.iter().map(to_diff_line).collect(),
+        old_text: diff.old_text.clone(),
+        new_text: diff.new_text.clone(),
+        head_id: diff.head_id.clone(),
     }
 }
 
@@ -387,6 +390,7 @@ pub fn to_branches(branches: &[RemoteBranch]) -> Vec<openstark_git::BranchInfo> 
             remote: branch.remote,
             is_head: branch.is_head,
             tag: branch.tag,
+            upstream: branch.upstream.clone(),
         })
         .collect()
 }

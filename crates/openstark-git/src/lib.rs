@@ -145,6 +145,8 @@ pub struct BranchInfo {
     pub is_head: bool,
     /// 是否标签。
     pub tag: bool,
+    /// 本地分支跟踪的上游引用（如 `origin/main`），无上游时为 `None`。
+    pub upstream: Option<String>,
 }
 
 /// 提交摘要。
@@ -203,6 +205,12 @@ pub struct FileDiff {
     pub deletions: usize,
     /// 差异行。
     pub lines: Vec<DiffLine>,
+    /// 旧版本（HEAD）完整文本，供整文件并排视图与语法高亮使用。
+    pub old_text: Option<String>,
+    /// 新版本（工作区）完整文本。
+    pub new_text: Option<String>,
+    /// 旧版本（HEAD）短哈希。
+    pub head_id: Option<String>,
 }
 
 fn open_repo(path: &Path) -> Result<Repository, GitError> {
@@ -419,11 +427,16 @@ pub fn branches(path: impl AsRef<Path>) -> Result<Vec<BranchInfo>, GitError> {
         let Some(name) = branch.name().ok().map(ToOwned::to_owned) else {
             continue;
         };
+        let upstream = branch
+            .upstream()
+            .ok()
+            .and_then(|up| up.name().ok().map(ToOwned::to_owned));
         result.push(BranchInfo {
             is_head: kind == BranchType::Local && head_name.as_deref() == Some(name.as_str()),
             remote: kind == BranchType::Remote,
             name,
             tag: false,
+            upstream,
         });
     }
     if let Ok(tags) = repo.tag_names(None) {
@@ -433,6 +446,7 @@ pub fn branches(path: impl AsRef<Path>) -> Result<Vec<BranchInfo>, GitError> {
                 remote: false,
                 is_head: false,
                 tag: true,
+                upstream: None,
             });
         }
     }
@@ -569,12 +583,23 @@ pub fn file_diff_with(
         .and_then(|tree| tree.get_path(Path::new(&file)).ok())
         .is_some();
 
+    let new_text = std::fs::read(&full_path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let head_id = repo
+        .head()
+        .ok()
+        .and_then(|head| head.target())
+        .map(|oid| oid.to_string().chars().take(8).collect::<String>());
     if !tracked {
         let mut diff = FileDiff {
             path: PathBuf::from(&file),
+            old_text: Some(String::new()),
+            new_text: new_text.clone(),
+            head_id,
             ..Default::default()
         };
-        if let Ok(content) = std::fs::read_to_string(&full_path) {
+        if let Some(content) = &new_text {
             for (index, line) in content.lines().enumerate() {
                 if index >= MAX_DIFF_LINES {
                     break;
@@ -591,7 +616,16 @@ pub fn file_diff_with(
         return Ok(diff);
     }
 
-    let head_tree = repo.head()?.peel_to_tree()?;
+    let head = repo.head()?;
+    let old_text = head
+        .peel_to_tree()
+        .ok()
+        .and_then(|tree| tree.get_path(Path::new(&file)).ok())
+        .and_then(|entry| entry.to_object(&repo).ok())
+        .and_then(|object| object.peel_to_blob().ok())
+        .map(|blob| String::from_utf8_lossy(blob.content()).into_owned())
+        .unwrap_or_default();
+    let head_tree = head.peel_to_tree()?;
     let mut options = DiffOptions::new();
     let _ = options.pathspec(Path::new(&file));
     options.context_lines(3);
@@ -599,7 +633,10 @@ pub fn file_diff_with(
         options.ignore_whitespace(true);
     }
     let diff = repo.diff_tree_to_workdir_with_index(Some(&head_tree), Some(&mut options))?;
-    let result = collect_diff(&diff, &file);
+    let mut result = collect_diff(&diff, &file);
+    result.old_text = Some(old_text);
+    result.new_text = new_text;
+    result.head_id = head_id;
     let _ = file;
     Ok(result)
 }

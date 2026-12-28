@@ -96,19 +96,30 @@ pub fn branches(root: &str) -> Result<Vec<RemoteBranch>, String> {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let local = git(Path::new(root), &["branch", "--format=%(refname:short)"])?;
+    let local = git(
+        Path::new(root),
+        &["branch", "--format=%(refname:short)%09%(upstream:short)"],
+    )?;
     let remote = git(
         Path::new(root),
         &["branch", "-r", "--format=%(refname:short)"],
     )?;
     let tags = git(Path::new(root), &["tag", "--list"]).unwrap_or_default();
     let mut out = Vec::new();
-    for name in local.lines().map(str::trim).filter(|n| !n.is_empty()) {
+    for line in local.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let (name, upstream) = match line.split_once('\t') {
+            Some((name, upstream)) if !upstream.trim().is_empty() => {
+                (name.trim(), Some(upstream.trim().to_owned()))
+            }
+            Some((name, _)) => (name.trim(), None),
+            None => (line, None),
+        };
         out.push(RemoteBranch {
             name: name.to_owned(),
             remote: false,
             is_head: name == current,
             tag: false,
+            upstream,
         });
     }
     for name in remote
@@ -121,6 +132,7 @@ pub fn branches(root: &str) -> Result<Vec<RemoteBranch>, String> {
             remote: true,
             is_head: false,
             tag: false,
+            upstream: None,
         });
     }
     for name in tags.lines().map(str::trim).filter(|n| !n.is_empty()) {
@@ -129,6 +141,7 @@ pub fn branches(root: &str) -> Result<Vec<RemoteBranch>, String> {
             remote: false,
             is_head: false,
             tag: true,
+            upstream: None,
         });
     }
     Ok(out)
@@ -189,11 +202,22 @@ pub fn file_diff(
         Ok(text) => (text, true),
         Err(_) => (String::new(), false),
     };
+    let head_id = git(root_path, &["rev-parse", "--short=8", "HEAD"])
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let new_text = std::fs::read(root_path.join(file))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let old_text = git(root_path, &["show", &format!("HEAD:{file}")]).ok();
     let mut diff = RemoteFileDiff {
         path: file.to_owned(),
         additions: 0,
         deletions: 0,
         lines: Vec::new(),
+        old_text: Some(old_text.unwrap_or_default()),
+        new_text,
+        head_id,
     };
     if !tracked {
         let full = root_path.join(file);
