@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/liuzz-plus/OpenStark"
@@ -33,6 +33,7 @@ openstark-ui = { path = "crates/openstark-ui" }
 gpui = "=0.3.0"
 gpui-component = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-java", "tree-sitter-typescript", "tree-sitter-javascript", "tree-sitter-html", "tree-sitter-css", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-toml"] }
 gpui-kit-assets = "=1.1.0"
+similar = "2.7"
 gpui_platform = "=0.3.0"
 
 # 基础

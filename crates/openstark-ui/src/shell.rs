@@ -8,19 +8,20 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString, Stateful, Subscription,
-    Window, WindowAppearance, WindowControlArea, div, px, relative,
+    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+    Stateful, StyledText, Subscription, UniformListScrollHandle, Window, WindowAppearance,
+    WindowControlArea, div, px, relative, uniform_list,
 };
 use gpui_component::input::{
-    Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState,
+    Editor, EditorState, Escape as InputEscape, Input, InputEvent, InputState,
+    Replace as InputReplace, Search as InputSearch, TabSize, Textarea, TextareaState,
 };
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ElementExt as _, Icon, Sizable, h_flex};
 use gpui_kit_assets::IconName;
 use openstark_editor_core::LanguageKind;
-use openstark_git::DiffLineKind;
 use openstark_preview::markdown::{self, PreviewKind};
 use openstark_search::{CancelFlag, SearchHit, SearchOptions};
 
@@ -318,6 +319,21 @@ enum CommandAction {
     About,
 }
 
+/// 编辑器内查找条状态（Ctrl+F / Ctrl+H）。
+#[derive(Default)]
+struct FindBarState {
+    /// 查找条是否展开。
+    open: bool,
+    /// 是否展开替换行。
+    replace_open: bool,
+    /// 区分大小写（默认关闭，即不区分）。
+    case_sensitive: bool,
+    /// 全词匹配。
+    whole_word: bool,
+    /// 当前查找所作用的编辑器（活动标签的主编辑器）。
+    target: Option<Entity<EditorState>>,
+}
+
 /// 侧栏搜索状态。
 #[derive(Default)]
 pub struct SearchPanelState {
@@ -333,10 +349,74 @@ pub struct SearchPanelState {
     remote: bool,
     /// 进行中的远端搜索任务 id。
     remote_task: Option<u64>,
+    /// 结果是否按文件分组展示（默认按文件分组，可切换到平铺列表）。
+    tree: bool,
+    /// 树形显示时已折叠的文件。
+    collapsed: std::collections::HashSet<PathBuf>,
+    /// 搜索按钮 loading 动画的当前帧。
+    spinner: usize,
+    /// 是否展开「包含 / 排除文件」输入框。
+    more: bool,
+    /// 文件名或相对路径匹配查询的文件（仅本地工作区）。
+    name_hits: Vec<PathBuf>,
+    /// 「文件名匹配」分组是否折叠。
+    names_collapsed: bool,
+}
+
+impl SearchPanelState {
+    /// 新搜索面板默认按文件分组展示（与 VS Code 搜索结果一致）。
+    fn new() -> Self {
+        Self {
+            tree: true,
+            name_hits: Vec::new(),
+            ..Self::default()
+        }
+    }
+}
+
+/// 搜索按钮 loading 动画的帧序列。
+const SEARCH_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// 待确认的操作。
+#[derive(Clone)]
+struct ConfirmRequest {
+    title: &'static str,
+    message: String,
+    action: ConfirmAction,
+    /// 可选第二操作（如更新项目时的「变基」）。
+    alternate: Option<(&'static str, ConfirmAction)>,
+    /// 是否以单选形式在 `action` 与 `alternate` 间二选一（如更新项目的合并 / 变基）。
+    choose: bool,
+}
+
+impl ConfirmRequest {
+    fn new(title: &'static str, message: String, action: ConfirmAction) -> Self {
+        Self {
+            title,
+            message,
+            action,
+            alternate: None,
+            choose: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ConfirmAction {
+    ReplaceAll,
+    /// 签出分支。
+    CheckoutBranch(String),
+    /// 删除分支。
+    DeleteBranch(String),
+    /// 回滚文件变更。
+    RollbackFile(String),
+    /// 合并分支进当前分支。
+    MergeBranch(String),
+    /// 执行 git 子命令（推送 / 拉入 / 变基等）。
+    GitCommand(Vec<String>),
 }
 
 /// Git 提交窗口状态。
-#[derive(Default)]
 pub struct GitCommitState {
     selected_tab: usize,
     message: SharedString,
@@ -350,6 +430,12 @@ pub struct GitCommitState {
     branch: String,
     branches: Vec<openstark_git::BranchInfo>,
     branch_popover: bool,
+    /// 分支弹框中已折叠的分组（`recent` / `local` / `remote` / `tags`）与远端目录。
+    branch_collapsed: std::collections::HashSet<String>,
+    /// 最近签出的本地分支（最新在前，最多 5 个）。
+    branch_recent: Vec<String>,
+    /// 当前打开的分支行右侧子菜单：分支全名、是否当前分支、所属远端。
+    branch_menu: Option<(String, bool, Option<String>)>,
     log: Vec<openstark_git::CommitInfo>,
     stashes: Vec<openstark_git::StashInfo>,
     feedback: Option<String>,
@@ -373,10 +459,64 @@ pub struct GitCommitState {
     amend: bool,
     /// Diff 是否忽略空白差异。
     ignore_whitespace: bool,
-    /// Git 侧栏分段：0 本地更改 / 1 历史。
-    sidebar_tab: usize,
+    /// Git 仓库根目录（与工作区根目录不同时，变更路径相对于仓库根）。
+    repo_root: Option<PathBuf>,
     /// Git 侧栏折叠的文件夹路径。
     collapsed_folders: std::collections::HashSet<String>,
+    /// Git 侧栏「未提交」分组是否折叠。
+    tracked_collapsed: bool,
+    /// Git 侧栏「未管理」分组是否折叠。
+    untracked_collapsed: bool,
+    /// Diff 中已展开的未改动片段序号。
+    diff_expanded: std::collections::HashSet<usize>,
+    /// 是否展开全部未改动片段。
+    diff_expand_all: bool,
+    /// 当前定位到的差异块下标。
+    diff_change_cursor: usize,
+    /// 「更多」菜单是否展开。
+    diff_menu_open: bool,
+}
+
+impl Default for GitCommitState {
+    fn default() -> Self {
+        Self {
+            selected_tab: 0,
+            message: SharedString::default(),
+            diff: None,
+            changes: Vec::new(),
+            checked: std::collections::HashSet::new(),
+            side_by_side: true,
+            selected_file: None,
+            branch: String::new(),
+            branches: Vec::new(),
+            branch_popover: false,
+            branch_collapsed: std::collections::HashSet::new(),
+            branch_recent: Vec::new(),
+            branch_menu: None,
+            log: Vec::new(),
+            stashes: Vec::new(),
+            feedback: None,
+            root: None,
+            loaded: false,
+            log_query: String::new(),
+            log_filtered: Vec::new(),
+            blame_enabled: false,
+            blame_lines: Vec::new(),
+            blame_file: None,
+            rebase_todos: None,
+            rebase_base: None,
+            amend: false,
+            ignore_whitespace: false,
+            repo_root: None,
+            collapsed_folders: std::collections::HashSet::new(),
+            tracked_collapsed: false,
+            untracked_collapsed: false,
+            diff_expanded: std::collections::HashSet::new(),
+            diff_expand_all: false,
+            diff_change_cursor: 0,
+            diff_menu_open: false,
+        }
+    }
 }
 
 /// 输入弹层（新建文件/文件夹、重命名、新建分支）。
@@ -396,6 +536,8 @@ enum PromptAction {
     RemoteNewBranch,
     GitLogSearch,
     BrowserNavigate(usize),
+    NewBranchFrom(String),
+    CheckoutRef,
 }
 
 /// 轻量输入弹层的状态。
@@ -492,11 +634,16 @@ pub struct AppShell {
     menu_open: bool,
     search_query: Entity<InputState>,
     search_replace: Entity<InputState>,
+    find_query: Entity<InputState>,
+    find_replace: Entity<InputState>,
+    find: FindBarState,
     search_include: Entity<InputState>,
     search_exclude: Entity<InputState>,
     search: SearchPanelState,
     git: GitCommitState,
     git_message: Entity<TextareaState>,
+    /// Git 侧栏提交信息框（与提交窗口分开持有，避免同一 TextareaState 出现在两个位置触发焦点冲突）。
+    git_sidebar_message: Entity<TextareaState>,
     git_branch_filter: Entity<InputState>,
     prompt_input: Entity<InputState>,
     prompt_state: Option<InputPrompt>,
@@ -525,6 +672,10 @@ pub struct AppShell {
     notification_seq: u64,
     /// 通知历史弹层是否展开。
     notifications_open: bool,
+    /// 通知历史弹层尺寸（宽, 高）。
+    notif_size: (f32, f32),
+    /// 通知弹层拖动改尺寸起点：(鼠标 x, 鼠标 y, 起始宽, 起始高, 轴向 0 宽 / 1 高 / 2 宽高)。
+    notif_resize_origin: Option<(f32, f32, f32, f32, u8)>,
     subscriptions: Vec<Subscription>,
     pending_open: Option<PathBuf>,
     /// LSP 查找引用结果列表（弹出面板）。
@@ -549,7 +700,7 @@ pub struct AppShell {
     outline_symbols: Vec<Symbol>,
     /// 大纲对应文件（用于点击跳转）。
     outline_path: Option<PathBuf>,
-    /// 会话与最近项目状态。
+    /// 会话与最近工作区状态。
     session: SessionState,
     /// 可选任务列表。
     tasks: Vec<Task>,
@@ -588,6 +739,17 @@ pub struct AppShell {
     sidebar_drag_origin: Option<(f32, f32)>,
     /// 资源管理器滚动位置（用于绘制常显滚动条）。
     explorer_scroll: gpui::ScrollHandle,
+    /// 搜索面板结果列表滚动位置（侧栏悬停时显示自定义滚动条）。
+    search_scroll: gpui::ScrollHandle,
+    /// Git 侧栏更改/历史列表滚动位置（悬停显示自定义滚动条）。
+    git_scroll: gpui::ScrollHandle,
+    /// Git 变更页并排差异模型（随选中文件重建）。
+    git_diff_model: Option<Rc<crate::git_diff::GitDiff>>,
+    /// 按当前折叠/展开状态生成的差异视图行（缓存，随状态重建）。
+    git_diff_view: Rc<crate::git_diff::GitDiffView>,
+    /// 变更页差异列表滚动位置。
+    git_diff_scroll: UniformListScrollHandle,
+
     /// 待定位到文件树中的路径（渲染时滚动到该行）。
     reveal_target: Option<PathBuf>,
     /// 资源管理器当前选中的路径。
@@ -602,6 +764,16 @@ pub struct AppShell {
     visible_tab_count: usize,
     /// 最后一个可见标签是否压缩到剩余宽度（剩余空间够它一半时）。
     tab_squeeze: bool,
+    /// 压缩标签的宽度（px，仅 `tab_squeeze` 时有效）。
+    tab_squeeze_width: f32,
+    /// 待确认的切换工作区目标（确认后在此窗口替换或在新窗口打开）。
+    workspace_switch: Option<WorkspaceTarget>,
+    /// 待确认的危险操作（确认框显示期间为 `Some`）。
+    confirm: Option<ConfirmRequest>,
+    /// 确认框单选组当前选中项（`false` = 主操作「合并」，`true` = 备选操作「变基」）。
+    confirm_choice: bool,
+    /// 最近一帧的窗口可视高度（px），用于让靠近底部的右键菜单向上展开。
+    viewport_height: f32,
     /// 图片预览平移偏移（px）。
     image_pan: (f32, f32),
     /// 图片拖动起点（鼠标坐标与起始偏移）。
@@ -630,6 +802,9 @@ pub struct AppShell {
     font_dropdown: Option<FontDropdown>,
     /// 编辑器字体下拉触发器的屏幕坐标 bounds（prepaint 时记录，用于定位弹层）。
     editor_font_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Git 分支选择按钮与分支行子菜单箭头的 bounds（用于根层分支弹框定位）。
+    git_branch_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    git_branch_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 界面字体下拉触发器的屏幕坐标 bounds。
     ui_font_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 状态栏下拉：`Some(0)` 缩进 / `Some(1)` 字符集 / `Some(2)` 换行符。
@@ -702,15 +877,33 @@ impl AppShell {
                 .placeholder("包含文件（如 *.java, src/**）")
                 .clean_on_escape()
         });
+        // 查找框内回车直接搜索
+        cx.subscribe_in(
+            &search_query,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.run_search(cx);
+                }
+            },
+        )
+        .detach();
         let search_exclude = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("排除文件（如 target/**, *.min.js）")
                 .clean_on_escape()
         });
+        let find_query = cx.new(|cx| InputState::new(window, cx).placeholder("查找…"));
+        let find_replace = cx.new(|cx| InputState::new(window, cx).placeholder("替换为…"));
         let git_message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("提交信息")
                 .rows(4)
+        });
+        let git_sidebar_message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("提交信息")
+                .rows(3)
         });
         let git_branch_filter = cx.new(|cx| {
             InputState::new(window, cx)
@@ -785,11 +978,15 @@ impl AppShell {
             menu_open: false,
             search_query,
             search_replace,
+            find_query,
+            find_replace,
+            find: FindBarState::default(),
             search_include,
             search_exclude,
-            search: SearchPanelState::default(),
+            search: SearchPanelState::new(),
             git: GitCommitState::default(),
             git_message,
+            git_sidebar_message,
             git_branch_filter,
             prompt_input,
             prompt_state: None,
@@ -844,6 +1041,11 @@ impl AppShell {
             },
             settings_scroll: gpui::ScrollHandle::new(),
             explorer_scroll: gpui::ScrollHandle::new(),
+            search_scroll: gpui::ScrollHandle::new(),
+            git_scroll: gpui::ScrollHandle::new(),
+            git_diff_model: None,
+            git_diff_view: Rc::new(crate::git_diff::GitDiffView::default()),
+            git_diff_scroll: UniformListScrollHandle::new(),
             reveal_target: None,
             explorer_selected: None,
             context_menu: None,
@@ -851,6 +1053,11 @@ impl AppShell {
             tab_overflow_hover: None,
             visible_tab_count: 6,
             tab_squeeze: false,
+            tab_squeeze_width: 0.,
+            workspace_switch: None,
+            confirm: None,
+            confirm_choice: false,
+            viewport_height: 0.,
             image_pan: (0., 0.),
             image_pan_origin: None,
             image_dragging: false,
@@ -865,6 +1072,8 @@ impl AppShell {
             settings_font_input,
             font_dropdown: None,
             editor_font_anchor: Rc::new(Cell::new(None)),
+            git_branch_anchor: Rc::new(Cell::new(None)),
+            git_branch_menu_anchor: Rc::new(Cell::new(None)),
             ui_font_anchor: Rc::new(Cell::new(None)),
             status_dropdown: None,
             memory_panel_open: false,
@@ -881,6 +1090,8 @@ impl AppShell {
             notifications: Vec::new(),
             notification_seq: 0,
             notifications_open: false,
+            notif_size: (320., 360.),
+            notif_resize_origin: None,
             subscriptions: Vec::new(),
             pending_open: None,
             references: None,
@@ -932,6 +1143,69 @@ impl AppShell {
         shell
     }
 
+    /// 当前是否已打开工作区（本地目录、远程会话或仍有标签页）。
+    fn has_open_workspace(&self) -> bool {
+        self.workspace.root().is_some() || self.remote.session.is_some() || !self.tabs.is_empty()
+    }
+
+    /// 请求打开本地工作区：当前没有打开任何工作区时直接打开；
+    /// 否则弹确认框，由用户选择在此窗口替换还是在新窗口打开。
+    fn request_open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.workspace.root() == Some(root.as_path()) {
+            return;
+        }
+        if !self.has_open_workspace() {
+            self.open_folder(root, cx);
+            return;
+        }
+        self.workspace_switch = Some(WorkspaceTarget::Local(root));
+        cx.notify();
+    }
+
+    /// 请求连接远程工作区：规则同 `request_open_folder`（远程工作区只支持在此窗口打开）。
+    fn request_connect_remote(&mut self, connection: RemoteConnection, cx: &mut Context<Self>) {
+        if !self.has_open_workspace() {
+            self.connect_remote(connection, cx);
+            return;
+        }
+        self.workspace_switch = Some(WorkspaceTarget::Remote(connection));
+        cx.notify();
+    }
+
+    fn cancel_workspace_switch(&mut self, cx: &mut Context<Self>) {
+        self.workspace_switch = None;
+        cx.notify();
+    }
+
+    /// 确认在此窗口打开：替换当前工作区。
+    fn open_workspace_here(&mut self, cx: &mut Context<Self>) {
+        match self.workspace_switch.take() {
+            Some(WorkspaceTarget::Local(root)) => self.open_folder(root, cx),
+            Some(WorkspaceTarget::Remote(connection)) => self.connect_remote(connection, cx),
+            None => (),
+        }
+    }
+
+    /// 确认在新窗口打开：启动新进程打开目标工作区，当前窗口保持不变。
+    fn open_workspace_in_new_window(&mut self, cx: &mut Context<Self>) {
+        let Some(WorkspaceTarget::Local(root)) = self.workspace_switch.take() else {
+            return;
+        };
+        let launched = std::env::current_exe()
+            .map_err(|err| err.to_string())
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(&root)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = launched {
+            self.show_toast(format!("打开新窗口失败：{err}"));
+        }
+        cx.notify();
+    }
+
     /// 设置工作区根目录并加载文件树。
     pub fn open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.remote.session.is_some() {
@@ -967,6 +1241,8 @@ impl AppShell {
             && !self.menu_open
             && self.overlay == OverlayMode::None
             && self.prompt_state.is_none()
+            && self.workspace_switch.is_none()
+            && self.confirm.is_none()
             && self.context_menu.is_none()
             && !self.tab_overflow_open
             && self.font_dropdown.is_none()
@@ -1013,7 +1289,7 @@ impl AppShell {
         }
     }
 
-    fn subscribe_inputs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn subscribe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe(
             &self.overlay_query,
             |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -1036,15 +1312,38 @@ impl AppShell {
             },
         );
         self.subscriptions.push(prompt_sub);
-        let commit_sub = cx.subscribe(
+        let commit_sub = cx.subscribe_in(
             &self.git_message,
-            |this: &mut Self, _, event: &InputEvent, cx| {
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
+                    let text = this.git_message.read(cx).value().to_string();
+                    if this.git_sidebar_message.read(cx).value() != text.as_str() {
+                        this.git_sidebar_message.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                    }
                     this.refresh_commit_suggestions(cx);
                 }
             },
         );
         self.subscriptions.push(commit_sub);
+        let sidebar_commit_sub = cx.subscribe_in(
+            &self.git_sidebar_message,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    let text = this.git_sidebar_message.read(cx).value().to_string();
+                    if this.git_message.read(cx).value() != text.as_str() {
+                        this.git_message.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                    }
+                    this.refresh_commit_suggestions(cx);
+                }
+            },
+        );
+        self.subscriptions.push(sidebar_commit_sub);
         let kb_search_sub = cx.subscribe(
             &self.knowledge_search_input,
             |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -1113,6 +1412,36 @@ impl AppShell {
             }
         });
         self.subscriptions.push(font_sub);
+        let find_sub = cx.subscribe(
+            &self.find_query,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => this.apply_find(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { -1 } else { 1 }, cx);
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(find_sub);
+        let find_replace_sub = cx.subscribe_in(
+            &self.find_replace,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.find_replace_one(window, cx);
+                }
+            },
+        );
+        self.subscriptions.push(find_replace_sub);
+        let branch_filter_sub = cx.subscribe(
+            &self.git_branch_filter,
+            |_this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            },
+        );
+        self.subscriptions.push(branch_filter_sub);
     }
 
     fn start_lsp_poll(&mut self, cx: &mut Context<Self>) {
@@ -1380,11 +1709,7 @@ impl AppShell {
                 CommandAction::ToggleTheme,
             ),
             CommandEntry::new("终端：新建终端", "", CommandAction::NewTerminal),
-            CommandEntry::new(
-                "Git：打开提交窗口",
-                "Ctrl+Shift+K",
-                CommandAction::GitCommit,
-            ),
+            CommandEntry::new("Git：查看变更", "Ctrl+Shift+K", CommandAction::GitCommit),
             CommandEntry::new("设置：打开设置", "Ctrl+,", CommandAction::OpenSettings),
             CommandEntry::new("知识库：打开知识库", "", CommandAction::OpenKnowledge),
             CommandEntry::new("远程：连接到 WSL / SSH…", "", CommandAction::OpenRemote),
@@ -1397,7 +1722,7 @@ impl AppShell {
                 CommandAction::ToggleBlame,
             ),
             CommandEntry::new("帮助：检查更新", "", CommandAction::CheckUpgrade),
-            CommandEntry::new("文件：最近项目", "", CommandAction::OpenRecent),
+            CommandEntry::new("文件：最近工作区", "", CommandAction::OpenRecent),
             CommandEntry::new("帮助：关于 OpenStark", "", CommandAction::About),
         ]
     }
@@ -1585,22 +1910,12 @@ impl AppShell {
             }
             CommandAction::ToggleSplit => self.toggle_split_editor(cx),
             CommandAction::ToggleBlame => self.toggle_blame(cx),
-            CommandAction::CheckUpgrade => self.check_upgrade_async(cx),
-            CommandAction::OpenRecent => {
-                let mut index = self.tabs.len();
-                while index > 0 {
-                    index -= 1;
-                    self.force_close_tab(index, cx);
-                }
-                cx.notify();
+            CommandAction::CheckUpgrade => {
+                self.open_settings_at(SETTINGS_UPDATES, cx);
+                self.check_upgrade_async(cx);
             }
-            CommandAction::About => {
-                self.show_toast(concat!(
-                    "OpenStark ",
-                    env!("CARGO_PKG_VERSION"),
-                    " — 个人自用 Windows 代码编辑器"
-                ));
-            }
+            CommandAction::OpenRecent => self.open_settings_at(SETTINGS_RECENT, cx),
+            CommandAction::About => self.open_settings_at(SETTINGS_ABOUT, cx),
         }
         cx.notify();
     }
@@ -1640,30 +1955,55 @@ impl AppShell {
 
     /// 主动操作的即时反馈：只弹浮动提示，不写入通知历史。
     fn show_toast(&mut self, message: impl Into<String>) {
+        let (title, message) = split_notification(&message.into());
         self.toast = Some(ToastState {
-            message: message.into(),
+            title,
+            message,
+            expanded: false,
             expires_at: std::time::Instant::now() + Duration::from_millis(3200),
         });
     }
 
-    /// 后台事件通知：弹浮动提示并写入通知历史（如远端连接、后台检查结果）。
+    /// Git 等错误反馈：弹浮动错误提示并写入通知历史，避免在侧栏下方常驻报错文本。
+    fn show_error_notification(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.push_notification(&message, true);
+    }
+
+    /// 后台事件通知：写入通知历史（如远端连接、后台检查结果）。
     fn show_background_notification(&mut self, message: impl Into<String>) {
         let message = message.into();
+        self.push_notification(&message, false);
+    }
+
+    fn push_notification(&mut self, message: &str, toast: bool) {
+        let (title, body) = split_notification(message);
+        if toast {
+            self.toast = Some(ToastState {
+                title: title.clone(),
+                message: body.clone(),
+                expanded: false,
+                expires_at: std::time::Instant::now() + Duration::from_millis(3200),
+            });
+        }
         self.notification_seq += 1;
         self.notifications.insert(
             0,
             NotificationEntry {
                 id: self.notification_seq,
-                text: message.clone(),
+                title,
+                text: body,
                 time: local_time_hm(),
+                expanded: false,
             },
         );
         self.notifications.truncate(30);
     }
 
-    /// 自动关闭到期的浮动通知，返回是否有变化。
+    /// 自动关闭到期的浮动通知，返回是否有变化。展开查看详情时不自动关闭。
     fn expire_toast(&mut self) -> bool {
         if let Some(toast) = &self.toast
+            && !toast.expanded
             && std::time::Instant::now() >= toast.expires_at
         {
             self.toast = None;
@@ -1671,6 +2011,51 @@ impl AppShell {
         }
         false
     }
+}
+
+/// 通知内容拆分：优先按第一个冒号分为「标题 / 内容」，否则首行作为标题，无多行时标题为「提示」。
+fn split_notification(text: &str) -> (String, String) {
+    if let Some(index) = text.find(['：', ':'])
+        && index > 0
+        && index <= 32
+        && let Some(delimiter) = text[index..].chars().next()
+    {
+        let title = text[..index].trim().to_owned();
+        let body = text[index + delimiter.len_utf8()..].trim_start().to_owned();
+        if !title.is_empty() && !body.is_empty() {
+            return (title, body);
+        }
+    }
+    if let Some((first, rest)) = text.split_once('\n') {
+        let title = first.trim().to_owned();
+        let body = rest.trim_start().to_owned();
+        if !title.is_empty() && !body.is_empty() {
+            return (title, body);
+        }
+    }
+    ("提示".to_owned(), text.to_owned())
+}
+
+/// 通知内容是否超过默认展示行数（两行），用于决定是否显示「展开」按钮。
+fn notification_is_long(text: &str) -> bool {
+    text.lines().count() > 2 || text.chars().count() > 48
+}
+
+/// 折叠态通知内容：保留标题外的前两行，超出部分以省略号截断。
+fn notification_preview(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > 2 {
+        return format!(
+            "{}
+{}…",
+            lines[0], lines[1]
+        );
+    }
+    if text.chars().count() > 48 {
+        let cut: String = text.chars().take(46).collect();
+        return format!("{cut}…");
+    }
+    text.to_owned()
 }
 
 /// 把编辑器字号应用到 gpui-component 主题。
@@ -2575,7 +2960,7 @@ impl AppShell {
                 self.remote.error = None;
                 self.remote.config.upsert(connection.clone());
                 self.remote.save(self.data_dir.as_deref());
-                self.connect_remote(connection, cx);
+                self.request_connect_remote(connection, cx);
             }
             Err(err) => {
                 self.remote.error = Some(err);
@@ -2619,6 +3004,7 @@ impl AppShell {
                         shell.git.loaded = false;
                         shell.git.selected_file = None;
                         shell.git.diff = None;
+                        shell.sync_git_diff_model(None);
                         shell.git.checked.clear();
                         shell.panel = Panel::Files;
                         shell.side_open = true;
@@ -2939,7 +3325,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -3227,6 +3613,7 @@ impl AppShell {
                         shell.git.branch = "未检测到 Git 仓库".into();
                         shell.git.loaded = true;
                         shell.git.diff = None;
+                        shell.sync_git_diff_model(None);
                     }
                 }
                 cx.notify();
@@ -3238,6 +3625,7 @@ impl AppShell {
     fn refresh_remote_diff(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.git.selected_file.clone() else {
             self.git.diff = None;
+            self.sync_git_diff_model(None);
             return;
         };
         let Some(session) = self.remote.session.as_ref().map(|s| s.workspace.clone()) else {
@@ -3257,7 +3645,9 @@ impl AppShell {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
-                shell.git.diff = result.ok().map(|diff| crate::remote::to_file_diff(&diff));
+                let diff = result.ok().map(|diff| crate::remote::to_file_diff(&diff));
+                shell.sync_git_diff_model(diff.as_ref());
+                shell.git.diff = diff;
                 cx.notify();
             });
         })
@@ -3627,7 +4017,7 @@ impl AppShell {
                         .text_color(p.fg)
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.connect_remote(connection_click.clone(), cx);
+                            this.request_connect_remote(connection_click.clone(), cx);
                         }))
                         .child(
                             Icon::new(if connecting {
@@ -4057,7 +4447,7 @@ impl AppShell {
                 && let Some(root) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.open_folder(root, cx);
+                    shell.request_open_folder(root, cx);
                 });
             }
         })
@@ -4142,7 +4532,7 @@ impl AppShell {
                 .soft_wrap(wrap_default)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text.clone())
@@ -4302,6 +4692,9 @@ impl AppShell {
         } else if self.active_tab > index {
             self.active_tab -= 1;
         }
+        if self.find.open {
+            self.sync_find_bar(cx);
+        }
         self.sync_preview_visibility(cx);
         self.persist_session();
         cx.notify();
@@ -4376,7 +4769,11 @@ impl AppShell {
             self.outline_path = None;
             self.refresh_outline(cx);
         }
-        self.focus_editor(window, cx);
+        if self.find.open {
+            self.sync_find_bar(cx);
+        } else {
+            self.focus_editor(window, cx);
+        }
         cx.notify();
     }
 
@@ -4531,6 +4928,8 @@ impl AppShell {
 
     /// 打开终端标签页；已存在终端标签时追加会话并切换过去。
     fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 终端不依赖文件树：打开时默认收起侧栏，给终端让出宽度
+        self.side_open = false;
         let view = self.new_terminal_session(window, cx);
         if let Some(index) = self
             .tabs
@@ -4594,8 +4993,18 @@ impl AppShell {
 
     // ---- 设置与 Git 提交标签 ----
 
+    /// 打开（或激活）设置标签并定位到指定分类。
+    fn open_settings_at(&mut self, category: usize, cx: &mut Context<Self>) {
+        self.open_settings_tab(cx);
+        self.settings_category = category;
+        self.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     fn open_settings_tab(&mut self, cx: &mut Context<Self>) {
         self.notifications_open = false;
+        // 设置页不依赖文件树：打开时默认收起侧栏，给设置内容让出宽度
+        self.side_open = false;
         if let Some(index) = self
             .tabs
             .iter()
@@ -4645,7 +5054,7 @@ impl AppShell {
         self.next_tab_id += 1;
         self.tabs.push(Tab {
             id,
-            title: "Git 提交".into(),
+            title: "查看变更".into(),
             path: None,
             remote: None,
             dirty: false,
@@ -4680,9 +5089,22 @@ impl AppShell {
         self.git.root = Some(root.clone());
         match openstark_git::snapshot(&root) {
             Ok(snapshot) => {
+                // 工作区可能是仓库的子目录：文件路径用仓库根解析，操作回到工作区根执行
+                let repo_root = if snapshot.root.as_os_str().is_empty() {
+                    root.clone()
+                } else {
+                    snapshot.root.clone()
+                };
+                self.git.repo_root = Some(repo_root.clone());
                 self.git.changes = snapshot.changes;
                 self.git.branch = snapshot.head_branch.unwrap_or_else(|| "HEAD".into());
                 self.git.branches = openstark_git::branches(&root).unwrap_or_default();
+                if !self.git.branch.is_empty() && self.git.branch != "HEAD" {
+                    let current = self.git.branch.clone();
+                    self.git.branch_recent.retain(|item| item != &current);
+                    self.git.branch_recent.insert(0, current);
+                    self.git.branch_recent.truncate(5);
+                }
                 self.git.log = openstark_git::log(&root, 50).unwrap_or_default();
                 self.git.stashes = openstark_git::stash_list(&root).unwrap_or_default();
                 self.git.loaded = true;
@@ -4696,12 +5118,13 @@ impl AppShell {
                 self.refresh_selected_diff(&root);
                 if self.git.blame_enabled
                     && let Some(file) = self.git.blame_file.clone()
-                    && let Ok(lines) = openstark_git::blame(&root, &file)
+                    && let Ok(lines) = openstark_git::blame(&repo_root, &file)
                 {
                     self.git.blame_lines = lines;
                 }
             }
             Err(_) => {
+                self.git.repo_root = None;
                 self.git.changes.clear();
                 self.git.branch = "未检测到 Git 仓库".into();
                 self.git.loaded = true;
@@ -4713,12 +5136,41 @@ impl AppShell {
     fn refresh_selected_diff(&mut self, root: &Path) {
         let Some(file) = self.git.selected_file.clone() else {
             self.git.diff = None;
+            self.sync_git_diff_model(None);
             return;
         };
-        self.git.diff = openstark_git::file_diff_with(root, &file, self.git.ignore_whitespace).ok();
+        let diff = openstark_git::file_diff_with(root, &file, self.git.ignore_whitespace).ok();
+        self.sync_git_diff_model(diff.as_ref());
+        self.git.diff = diff;
+    }
+
+    /// 把文件 Diff 同步到变更页的并排模型，并重置展开/定位状态。
+    fn sync_git_diff_model(&mut self, diff: Option<&openstark_git::FileDiff>) {
+        self.git.diff_expanded.clear();
+        self.git.diff_expand_all = false;
+        self.git.diff_change_cursor = 0;
+        let path = self.git.selected_file.clone().unwrap_or_default();
+        let dark = self.dark;
+        self.git_diff_model =
+            diff.map(|diff| Rc::new(crate::git_diff::GitDiff::new(diff, &path, dark)));
+        self.rebuild_git_diff_view();
+        self.git_diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// 按当前折叠/展开状态重建差异视图行缓存。
+    fn rebuild_git_diff_view(&mut self) {
+        self.git_diff_view = Rc::new(match &self.git_diff_model {
+            Some(model) => model.view(&self.git.diff_expanded, self.git.diff_expand_all),
+            None => crate::git_diff::GitDiffView::default(),
+        });
     }
 
     fn select_git_file(&mut self, file: String, cx: &mut Context<Self>) {
+        if self.git.selected_file.as_deref() != Some(file.as_str()) {
+            self.git.diff_change_cursor = 0;
+            self.git.diff_expanded.clear();
+            self.git.diff_expand_all = false;
+        }
         self.git.selected_file = Some(file);
         if self.remote.session.is_some() {
             self.refresh_remote_diff(cx);
@@ -4791,7 +5243,7 @@ impl AppShell {
         };
         let message = self.git_message.read(cx).value().to_string();
         if message.trim().is_empty() {
-            self.git.feedback = Some("请填写提交信息".into());
+            self.show_toast("请填写提交信息");
             cx.notify();
             return;
         }
@@ -4830,7 +5282,7 @@ impl AppShell {
                             shell.pending_clear_commit_message = true;
                             shell.refresh_remote_git(cx);
                         }
-                        Err(err) => shell.git.feedback = Some(format!("提交失败：{err}")),
+                        Err(err) => shell.show_error_notification(format!("提交失败：{err}")),
                     }
                     cx.notify();
                 });
@@ -4867,27 +5319,16 @@ impl AppShell {
                 self.git_message.update(cx, |state, cx| {
                     state.set_value("", window, cx);
                 });
+                self.git_sidebar_message.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
                 self.refresh_git(cx);
             }
             Err(err) => {
-                self.git.feedback = Some(format!("提交失败：{err}"));
+                self.show_error_notification(format!("提交失败：{err}"));
             }
         }
         cx.notify();
-    }
-
-    /// 提交并推送：提交成功后立即执行 `git push`。
-    fn git_commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.git_commit_action(window, cx);
-        if self
-            .git
-            .feedback
-            .as_deref()
-            .is_some_and(|text| text.starts_with("提交失败") || text == "请填写提交信息")
-        {
-            return;
-        }
-        self.git_cli_action(&["push"], cx);
     }
 
     /// Git 侧栏：执行简单 git 子命令（pull/push/fetch 等回退命令行）。
@@ -4918,7 +5359,9 @@ impl AppShell {
                             let summary = output.lines().next().unwrap_or("完成").to_owned();
                             shell.git.feedback = Some(format!("git {label} 完成：{summary}"));
                         }
-                        Err(err) => shell.git.feedback = Some(format!("git {label} 失败：{err}")),
+                        Err(err) => {
+                            shell.show_error_notification(format!("git {label} 失败：{err}"))
+                        }
                     }
                     cx.notify();
                 });
@@ -4928,14 +5371,29 @@ impl AppShell {
             cx.notify();
             return;
         }
-        match openstark_git::git_cli(&root, args) {
-            Ok(output) => {
-                let summary = output.lines().next().unwrap_or("完成").to_owned();
-                self.git.feedback = Some(format!("git {} 完成：{summary}", args.join(" ")));
-            }
-            Err(err) => self.git.feedback = Some(format!("git {} 失败：{err}", args.join(" "))),
-        }
-        self.refresh_git(cx);
+        // git pull/push 等可能访问网络，必须在后台线程执行，避免阻塞 UI 线程导致界面无响应
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let label = args.join(" ");
+        let root_bg = root.clone();
+        let task = cx.background_executor().spawn(async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            openstark_git::git_cli(&root_bg, &refs)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(output) => {
+                        let summary = output.lines().next().unwrap_or("完成").to_owned();
+                        shell.git.feedback = Some(format!("git {label} 完成：{summary}"));
+                    }
+                    Err(err) => shell.show_error_notification(format!("git {label} 失败：{err}")),
+                }
+                shell.refresh_git(cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -4959,7 +5417,7 @@ impl AppShell {
                 let _ = this.update(cx, |shell, cx| {
                     match result {
                         Ok(_) => shell.git.feedback = Some(format!("已合并 {name}")),
-                        Err(err) => shell.git.feedback = Some(format!("合并失败：{err}")),
+                        Err(err) => shell.show_error_notification(format!("合并失败：{err}")),
                     }
                     cx.notify();
                 });
@@ -4985,7 +5443,7 @@ impl AppShell {
                         .join(", ")
                 ));
             }
-            Err(err) => self.git.feedback = Some(format!("合并失败：{err}")),
+            Err(err) => self.show_error_notification(format!("合并失败：{err}")),
         }
         self.git.branch_popover = false;
         self.refresh_git(cx);
@@ -5044,6 +5502,7 @@ impl AppShell {
             let task_id = handle.allocate_session_id();
             self.search.searching = true;
             self.search.remote = true;
+            self.start_search_spinner(cx);
             self.search.remote_task = Some(task_id);
             self.search.feedback = None;
             self.search.query = query.clone().into();
@@ -5098,25 +5557,127 @@ impl AppShell {
         let flag = CancelFlag::new();
         self.search.cancel = Some(flag.clone());
         self.search.searching = true;
+        self.start_search_spinner(cx);
         self.search.query = query.clone().into();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    openstark_search::search_cancellable(&root, &query, &options, &flag)
+                    let hits = openstark_search::search_cancellable(&root, &query, &options, &flag);
+                    let names = openstark_search::search_file_names(
+                        &root,
+                        query.trim(),
+                        &SearchOptions {
+                            whole_word: false,
+                            ..options
+                        },
+                        &flag,
+                    );
+                    Ok::<_, openstark_search::SearchError>((hits?, names.unwrap_or_default()))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 shell.search.searching = false;
                 shell.search.feedback = None;
                 match result {
-                    Ok(hits) => shell.search.hits = hits,
+                    Ok((hits, names)) => {
+                        shell.search.hits = hits;
+                        shell.search.name_hits = names;
+                    }
                     Err(err) => shell.search.feedback = Some(format!("搜索失败：{err}")),
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// 搜索进行期间驱动搜索按钮的 loading 动画（搜索结束后自动停止）。
+    fn start_search_spinner(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(110))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.search.searching {
+                            return false;
+                        }
+                        this.search.spinner =
+                            (this.search.spinner + 1) % SEARCH_SPINNER_FRAMES.len();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 「全部替换」先弹确认框，说明替换范围与数量。
+    fn request_replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_query.read(cx).value().trim().to_owned();
+        let replacement = self.search_replace.read(cx).value().to_string();
+        if query.is_empty() {
+            self.show_toast("请先输入要查找的内容");
+            return;
+        }
+        if replacement.is_empty() {
+            self.show_toast("请先输入「替换为」的内容");
+            return;
+        }
+        let count = self.search.hits.len();
+        let scope = if count == 0 {
+            "尚未搜索，将替换整个工作区中的所有匹配项".to_owned()
+        } else {
+            format!("共 {count} 处匹配，将替换整个工作区中的所有匹配项")
+        };
+        self.confirm = Some(ConfirmRequest {
+            title: "全部替换",
+            message: format!("将把 “{query}” 替换为 “{replacement}”。{scope}。此操作不可撤销。"),
+            action: ConfirmAction::ReplaceAll,
+            alternate: None,
+            choose: false,
+        });
+        cx.notify();
+    }
+
+    fn confirm_dialog_close(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        self.confirm_choice = false;
+        cx.notify();
+    }
+
+    fn confirm_dialog_accept(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.confirm.take() else {
+            return;
+        };
+        let choose_alternate = request.choose && self.confirm_choice;
+        let action = if choose_alternate {
+            request
+                .alternate
+                .map(|(_, action)| action)
+                .unwrap_or(request.action)
+        } else {
+            request.action
+        };
+        self.confirm_choice = false;
+        match action {
+            ConfirmAction::ReplaceAll => self.run_replace_all(cx),
+            ConfirmAction::CheckoutBranch(name) => self.do_checkout_branch_action(name, cx),
+            ConfirmAction::DeleteBranch(name) => self.git_cli_action(&["branch", "-D", &name], cx),
+            ConfirmAction::RollbackFile(file) => self.git_rollback_file(file, cx),
+            ConfirmAction::MergeBranch(name) => self.git_merge_branch_action(name, cx),
+            ConfirmAction::GitCommand(args) => {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                self.git_cli_action(&refs, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -5218,6 +5779,148 @@ impl AppShell {
                     cx,
                 );
             });
+        }
+    }
+
+    /// 活动标签的主编辑器实体（普通编辑器或分屏左栏）。
+    fn active_editor_entity(&self) -> Option<Entity<EditorState>> {
+        match &self.tabs.get(self.active_tab)?.content {
+            TabContent::Editor { state, .. } => Some(state.clone()),
+            TabContent::SplitEditor { left, .. } => Some(left.clone()),
+            _ => None,
+        }
+    }
+
+    /// 打开（或聚焦）编辑器查找条；`replace_mode` 为 true 时同时展开替换行。
+    fn open_find_bar(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor_entity() else {
+            return;
+        };
+        self.find.open = true;
+        self.find.replace_open = replace_mode;
+        self.find.target = Some(editor.clone());
+        // 有选区时以选区文本作为查找内容（单行）
+        let selected = editor.read(cx).selected_text().to_string();
+        if !selected.is_empty() && !selected.contains('\n') {
+            self.find_query.update(cx, |state, cx| {
+                state.set_value(selected, window, cx);
+            });
+        }
+        self.apply_find_to(editor, cx);
+        if replace_mode {
+            self.find_replace.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        } else {
+            self.find_query.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 把当前查找条内容应用到指定编辑器（无查询词时关闭高亮）。
+    fn apply_find_to(&mut self, editor: Entity<EditorState>, cx: &mut Context<Self>) {
+        let query = self.find_query.read(cx).value().to_string();
+        let case_insensitive = !self.find.case_sensitive;
+        let whole_word = self.find.whole_word;
+        editor.update(cx, |state, cx| {
+            state.set_search_whole_word(whole_word, cx);
+            if query.is_empty() {
+                state.close_search(cx);
+            } else {
+                state.set_search_query(query, case_insensitive, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// 查找词或选项变化：重新应用到目标编辑器。
+    fn apply_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.find.target.clone() {
+            self.apply_find_to(editor, cx);
+        }
+    }
+
+    /// 跳到下一个（`step > 0`）或上一个匹配项。
+    fn find_step(&mut self, step: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        editor.update(cx, |state, cx| {
+            if step >= 0 {
+                state.next_search_match(cx);
+            } else {
+                state.previous_search_match(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// 替换当前匹配项并跳到下一个。
+    fn find_replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        let replacement = self.find_replace.read(cx).value().to_string();
+        editor.update(cx, |state, cx| {
+            state.replace_current_search_match(&replacement, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 全部替换当前文件内的匹配项。
+    fn find_replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.find.target.clone() else {
+            return;
+        };
+        let replacement = self.find_replace.read(cx).value().to_string();
+        editor.update(cx, |state, cx| {
+            state.replace_all_search_matches(&replacement, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 关闭查找条并清除编辑器内匹配高亮，焦点回到编辑器。
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = false;
+        self.find.replace_open = false;
+        if let Some(editor) = self.find.target.take() {
+            editor.update(cx, |state, cx| {
+                state.close_search(cx);
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 标签切换后让查找条跟随当前活动编辑器。
+    fn sync_find_bar(&mut self, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        let current = self.active_editor_entity();
+        let same = match (&self.find.target, &current) {
+            (Some(old), Some(new)) => old.entity_id() == new.entity_id(),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = self.find.target.take() {
+            old.update(cx, |state, cx| state.close_search(cx));
+        }
+        self.find.target = current.clone();
+        let Some(editor) = current else {
+            self.find.open = false;
+            self.find.replace_open = false;
+            return;
+        };
+        let query = self.find_query.read(cx).value().to_string();
+        if !query.is_empty() {
+            self.apply_find_to(editor, cx);
         }
     }
 
@@ -5819,6 +6522,15 @@ impl AppShell {
         if event.keystroke.key != "escape" {
             return;
         }
+        if self.confirm.is_some() {
+            self.confirm = None;
+            cx.notify();
+            return;
+        }
+        if self.workspace_switch.is_some() {
+            self.cancel_workspace_switch(cx);
+            return;
+        }
         if self.remote.form.is_some() {
             self.remote.form = None;
             cx.notify();
@@ -5847,6 +6559,25 @@ impl AppShell {
         if self.context_menu.is_some() {
             self.context_menu = None;
             cx.notify();
+            return;
+        }
+        if self.git.branch_menu.is_some() {
+            self.git.branch_menu = None;
+            cx.notify();
+            return;
+        }
+        if self.git.diff_menu_open {
+            self.git.diff_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.git.branch_popover {
+            self.git.branch_popover = false;
+            cx.notify();
+            return;
+        }
+        if self.find.open {
+            self.close_find_bar(window, cx);
             return;
         }
         if self.focus_mode {
@@ -5888,7 +6619,7 @@ impl AppShell {
 const ACTIVITY_WIDTH: f32 = 52.;
 
 /// 设置页分类与二级子分类（标签, 图标, 子分类）。
-const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
+const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 9] = [
     (
         "外观",
         IconName::Palette,
@@ -5898,13 +6629,17 @@ const SETTINGS_CATEGORIES: [(&str, IconName, &[&str]); 7] = [
     ("语言服务器", IconName::Server, &[]),
     ("终端", IconName::SquareTerminal, &[]),
     ("知识库", IconName::BookOpen, &[]),
-    (
-        "更新与最近项目",
-        IconName::Download,
-        &["版本更新", "最近项目"],
-    ),
     ("快捷键", IconName::Keyboard, &[]),
+    ("更新", IconName::Download, &[]),
+    ("最近工作区", IconName::FolderOpen, &[]),
+    ("关于", IconName::Info, &[]),
 ];
+/// 「更新」分类下标（菜单「检查更新」跳转目标）。
+const SETTINGS_UPDATES: usize = 6;
+/// 「最近工作区」分类下标。
+const SETTINGS_RECENT: usize = 7;
+/// 「关于」分类下标（菜单「关于」跳转目标）。
+const SETTINGS_ABOUT: usize = 8;
 const TABBAR_HEIGHT: f32 = 44.;
 
 /// 界面字号基准（百分之一像素），由设置里的「界面字号」更新。
@@ -5919,6 +6654,81 @@ fn ui_px(design_px: f32) -> gpui::Pixels {
 /// 标签标题的最大宽度（超出省略）。
 const TAB_MAX_TITLE_WIDTH: f32 = 200.;
 
+/// 标签内除标题以外的固定宽度：左 10 / 右 4 内边距 + 间距 2 + 关闭按钮 20。
+const TAB_CHROME_WIDTH: f32 = 10. + 4. + 2. + 20.;
+
+/// 按界面字体实测单行文本宽度（px）。
+fn measure_ui_text(
+    window: &mut Window,
+    text: &str,
+    font: gpui::Font,
+    font_size: gpui::Pixels,
+) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, font_size, &[run], None)
+            .width,
+    )
+}
+
+/// 标签标题超出 `max_width` 时截断为「文件名前段…扩展名」：扩展名完整保留以便识别文件类型，
+/// 截断位置按实际渲染宽度逐字符收紧，使省略号紧贴可用宽度右缘；放得下时原样返回。
+fn fit_tab_title(
+    window: &mut Window,
+    label: &str,
+    max_width: f32,
+    font: gpui::Font,
+    font_size: gpui::Pixels,
+) -> String {
+    if measure_ui_text(window, label, font.clone(), font_size) <= max_width {
+        return label.to_owned();
+    }
+    let (stem, tail) = match label.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.is_empty()
+                && !ext.contains(['/', '\\', ' '])
+                && !stem.ends_with(['/', '\\']) =>
+        {
+            (stem, format!(".{ext}"))
+        }
+        _ => (label, "…".to_owned()),
+    };
+    let tail = format!("…{tail}");
+    if measure_ui_text(window, &tail, font.clone(), font_size) > max_width {
+        return tail;
+    }
+    let ends: Vec<usize> = stem
+        .char_indices()
+        .map(|(ix, ch)| ix + ch.len_utf8())
+        .collect();
+    // 二分找最长前缀：前缀 + 省略号 + 扩展名 不超过 max_width
+    let (mut lo, mut hi) = (0usize, ends.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate = format!("{}{}", &stem[..ends[mid - 1]], tail);
+        if measure_ui_text(window, &candidate, font.clone(), font_size) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    format!(
+        "{}{}",
+        &stem[..ends.get(lo.saturating_sub(1)).copied().unwrap_or(0)],
+        tail
+    )
+}
+
 /// 标签在标签栏中占用的宽度：实测标题宽度（上限 200px）+ 关闭按钮与内边距。
 fn tab_occupancy(window: &mut Window, title: &str, dirty: bool, font_size: gpui::Pixels) -> f32 {
     let label = if dirty {
@@ -5927,20 +6737,7 @@ fn tab_occupancy(window: &mut Window, title: &str, dirty: bool, font_size: gpui:
         title.to_owned()
     };
     let font = gpui::Font::default();
-    let run = gpui::TextRun {
-        len: label.len(),
-        font,
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let measured = f32::from(
-        window
-            .text_system()
-            .layout_line(label, font_size, &[run], None)
-            .width,
-    );
+    let measured = measure_ui_text(window, &label, font, font_size);
     // 标题上限 200px + 左 10 / 右 4 内边距 + 间距 6 + 关闭按钮区 2 / 20
     measured.min(TAB_MAX_TITLE_WIDTH) + 10. + 4. + 6. + 2. + 20.
 }
@@ -6305,14 +7102,16 @@ impl AppShell {
     }
 
     fn render_notifications_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = self.notif_size;
         let mut list = div()
             .id("notifications-list")
             .flex()
             .flex_col()
             .gap(px(2.))
             .p(px(6.))
-            .overflow_y_scroll()
-            .max_h(px(300.));
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll();
         if self.notifications.is_empty() {
             list = list.child(
                 div()
@@ -6325,6 +7124,56 @@ impl AppShell {
         }
         for entry in &self.notifications {
             let id = entry.id;
+            let expanded = entry.expanded;
+            let long = notification_is_long(&entry.text);
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .text_size(ui_px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg)
+                        .child(entry.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(ui_px(12.))
+                        .text_color(p.fg2)
+                        .child(if expanded {
+                            entry.text.clone()
+                        } else {
+                            notification_preview(&entry.text)
+                        }),
+                );
+            if long {
+                body = body.child(
+                    div()
+                        .id(("notification-toggle", id as usize))
+                        .self_start()
+                        .text_size(ui_px(11.))
+                        .text_color(p.accent_text)
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(p.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(item) = this.notifications.iter_mut().find(|e| e.id == id) {
+                                item.expanded = !item.expanded;
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(if expanded { "收起" } else { "展开" }),
+                );
+            }
+            body = body.child(
+                div()
+                    .text_size(ui_px(11.))
+                    .text_color(p.fg_muted)
+                    .child(entry.time.clone()),
+            );
             list = list.child(
                 div()
                     .id(("notification-item", id as usize))
@@ -6335,26 +7184,7 @@ impl AppShell {
                     .py(px(6.))
                     .rounded(px(8.))
                     .hover(move |style| style.bg(p.surface3))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_size(ui_px(12.))
-                                    .text_color(p.fg)
-                                    .child(entry.text.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_px(11.))
-                                    .text_color(p.fg_muted)
-                                    .child(entry.time.clone()),
-                            ),
-                    )
+                    .child(body)
                     .child(
                         div()
                             .id(("notification-delete", id as usize))
@@ -6379,41 +7209,127 @@ impl AppShell {
             .absolute()
             .left(px(ACTIVITY_WIDTH + 4.))
             .bottom(px(44.))
-            .w(px(320.))
-            .flex()
-            .flex_col()
-            .rounded(px(16.))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
-            .occlude()
+            .w(px(width))
+            .h(px(height))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .border_b_1()
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(16.))
+                    .bg(p.surface)
+                    .border_1()
                     .border_color(p.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("通知"))
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("通知"))
+                            .child(
+                                div()
+                                    .id("notifications-clear")
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .text_size(ui_px(12.))
+                                    .text_color(p.accent_text)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(p.surface3))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.notifications.clear();
+                                        cx.notify();
+                                    }))
+                                    .child("清空全部"),
+                            ),
+                    )
+                    .child(list)
+                    // 右边缘：拖动改宽
                     .child(
                         div()
-                            .id("notifications-clear")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .text_size(ui_px(12.))
-                            .text_color(p.accent_text)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(p.surface3))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notifications.clear();
-                                cx.notify();
-                            }))
-                            .child("清空全部"),
+                            .id("notif-resize-right")
+                            .absolute()
+                            .top(px(12.))
+                            .bottom(px(12.))
+                            .right(px(0.))
+                            .w(px(6.))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.notif_resize_origin = Some((
+                                        f32::from(event.position.x),
+                                        f32::from(event.position.y),
+                                        this.notif_size.0,
+                                        this.notif_size.1,
+                                        0,
+                                    ));
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_drag(NotifResize, |_, _, _, cx| cx.new(|_| NotifResizePreview)),
+                    )
+                    // 上边缘：向上拖动改高
+                    .child(
+                        div()
+                            .id("notif-resize-top")
+                            .absolute()
+                            .top(px(0.))
+                            .left(px(12.))
+                            .right(px(12.))
+                            .h(px(6.))
+                            .cursor_row_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.notif_resize_origin = Some((
+                                        f32::from(event.position.x),
+                                        f32::from(event.position.y),
+                                        this.notif_size.0,
+                                        this.notif_size.1,
+                                        1,
+                                    ));
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_drag(NotifResize, |_, _, _, cx| cx.new(|_| NotifResizePreview)),
+                    )
+                    // 右上角：宽高同时调整
+                    .child(
+                        div()
+                            .id("notif-resize-corner")
+                            .absolute()
+                            .top(px(0.))
+                            .right(px(0.))
+                            .size(px(12.))
+                            .cursor_nwse_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.notif_resize_origin = Some((
+                                        f32::from(event.position.x),
+                                        f32::from(event.position.y),
+                                        this.notif_size.0,
+                                        this.notif_size.1,
+                                        2,
+                                    ));
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_drag(NotifResize, |_, _, _, cx| cx.new(|_| NotifResizePreview)),
                     ),
             )
-            .child(list)
     }
 
     fn render_context_menu(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6422,42 +7338,145 @@ impl AppShell {
         };
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         match &menu.kind {
-            ContextMenuKind::Tree { path, is_dir } => {
-                let base = if *is_dir {
-                    path.strip_prefix(self.workspace.root().unwrap_or(path))
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default()
+            ContextMenuKind::Tree { .. } | ContextMenuKind::TreeRoot => {
+                // 空白处菜单作用于工作区根目录：不提供剪切/复制/折叠/重命名/删除，改为新建
+                let root_menu = matches!(&menu.kind, ContextMenuKind::TreeRoot);
+                let (path, is_dir): (PathBuf, bool) = match &menu.kind {
+                    ContextMenuKind::TreeRoot => (
+                        self.workspace.root().unwrap_or(Path::new("")).to_path_buf(),
+                        true,
+                    ),
+                    ContextMenuKind::Tree { path, is_dir } => (path.clone(), *is_dir),
+                    _ => unreachable!(),
+                };
+                let relative = if root_menu {
+                    ".".to_owned()
                 } else {
-                    path.parent()
-                        .and_then(|parent| {
-                            parent
-                                .strip_prefix(self.workspace.root().unwrap_or(path))
-                                .ok()
-                        })
+                    path.strip_prefix(self.workspace.root().unwrap_or(&path))
                         .map(|p| p.to_string_lossy().replace('\\', "/"))
                         .unwrap_or_default()
                 };
-                let base_file = base.clone();
+                // 新建类操作排在最前：空白处与文件夹行都在该目录下创建
+                if is_dir {
+                    items.push(self.context_menu_item(
+                        "ctx-root-new-file",
+                        "新建文件",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_new_file(window, cx);
+                        }),
+                    ));
+                    items.push(self.context_menu_item(
+                        "ctx-root-new-folder",
+                        "新建文件夹",
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_new_folder(window, cx);
+                        }),
+                    ));
+                }
+                if is_dir {
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                }
+                // 文件在资源管理器中定位；文件夹直接打开
+                let reveal_path = path.to_path_buf();
                 items.push(self.context_menu_item(
-                    "ctx-new-file",
-                    "新建文件",
+                    "ctx-reveal",
+                    "在文件资源管理器中打开",
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_new_file_in(base_file.clone(), window, cx);
+                        cx.notify();
+                        if is_dir {
+                            cx.open_with_system(&reveal_path);
+                        } else {
+                            cx.reveal_path(&reveal_path);
+                        }
                     }),
                 ));
-                let base_folder = base.clone();
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                if !root_menu {
+                    let cut_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-cut",
+                        "剪切",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            if let Err(err) =
+                                crate::clipboard_files::write(std::slice::from_ref(&cut_path), true)
+                            {
+                                this.show_toast(format!("剪切失败：{err}"));
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                    let copy_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-copy",
+                        "复制",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            if let Err(err) = crate::clipboard_files::write(
+                                std::slice::from_ref(&copy_path),
+                                false,
+                            ) {
+                                this.show_toast(format!("复制失败：{err}"));
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                if is_dir {
+                    // 只有剪贴板里确有文件列表时「粘贴」才可用
+                    let can_paste = crate::clipboard_files::read().is_some();
+                    let paste_path = path.to_path_buf();
+                    items.push(if can_paste {
+                        self.context_menu_item(
+                            "ctx-paste",
+                            "粘贴",
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.paste_into(&paste_path);
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        self.context_menu_item_disabled("ctx-paste", "粘贴", p)
+                    });
+                }
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                let absolute_path = path.to_string_lossy().to_string();
                 items.push(self.context_menu_item(
-                    "ctx-new-folder",
-                    "新建文件夹",
+                    "ctx-copy-path",
+                    "复制路径",
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_new_folder_in(base_folder.clone(), window, cx);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            absolute_path.clone(),
+                        ));
+                        cx.notify();
                     }),
                 ));
-                if !*is_dir && let Some(kind) = openstark_preview::markdown::preview_kind(path) {
+                let relative_path = relative.clone();
+                items.push(self.context_menu_item(
+                    "ctx-copy-relative-path",
+                    "复制相对路径",
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            relative_path.clone(),
+                        ));
+                        cx.notify();
+                    }),
+                ));
+                if !is_dir && let Some(kind) = openstark_preview::markdown::preview_kind(&path) {
                     let preview_path = path.clone();
                     items.push(self.context_menu_item(
                         "ctx-open-preview",
@@ -6465,59 +7484,197 @@ impl AppShell {
                         p,
                         cx.listener(move |this, _, window, cx| {
                             this.context_menu = None;
-                            this.open_preview_for_path(preview_path.clone(), kind, window, cx);
+                            this.open_preview_for_path(
+                                preview_path.to_path_buf(),
+                                kind,
+                                window,
+                                cx,
+                            );
                         }),
                     ));
                 }
-                if *is_dir {
-                    let collapse_path = path.clone();
+                if is_dir {
+                    let collapse_path = path.to_path_buf();
+                    if !root_menu {
+                        items.push(self.context_menu_item(
+                            "ctx-collapse-folder",
+                            "折叠此文件夹",
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.workspace.collapse_dir(&collapse_path);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                if !root_menu {
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                    let rename_path = path.to_path_buf();
                     items.push(self.context_menu_item(
-                        "ctx-collapse-folder",
-                        "折叠此文件夹",
+                        "ctx-rename",
+                        "重命名",
                         p,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.context_menu = None;
-                            this.workspace.collapse_dir(&collapse_path);
-                            cx.notify();
+                            this.prompt_rename(rename_path.clone(), window, cx);
+                        }),
+                    ));
+                    let delete_path = path.to_path_buf();
+                    items.push(self.context_menu_item(
+                        "ctx-delete",
+                        "删除",
+                        p,
+                        cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.prompt_delete(delete_path.clone(), window, cx);
                         }),
                     ));
                 }
+            }
+            ContextMenuKind::GitChange { file } => {
+                let file = file.clone();
+                let relative_path = file.replace('\\', "/");
+                let root = self
+                    .git
+                    .repo_root
+                    .clone()
+                    .or_else(|| self.git.root.clone())
+                    .or_else(|| self.workspace.root().map(Path::to_path_buf));
+                let absolute = root
+                    .as_ref()
+                    .map(|r| r.join(&relative_path))
+                    .unwrap_or_else(|| PathBuf::from(&relative_path));
+                let is_staged = self
+                    .git
+                    .changes
+                    .iter()
+                    .find(|c| c.path.to_string_lossy().replace('\\', "/") == relative_path)
+                    .is_some_and(|c| c.staged());
+                let is_untracked = self
+                    .git
+                    .changes
+                    .iter()
+                    .find(|c| c.path.to_string_lossy().replace('\\', "/") == relative_path)
+                    .is_some_and(|c| c.is_untracked());
+
+                let open_target = absolute.clone();
+                let open_remote = self.remote.session.is_some();
+                let open_relative = relative_path.clone();
                 items.push(self.context_menu_item(
-                    "ctx-collapse-all",
-                    "折叠全部文件夹",
+                    "ctx-git-open",
+                    "打开文件",
                     p,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.context_menu = None;
-                        this.workspace.collapse_all();
-                        this.explorer_selected = None;
+                        if open_remote {
+                            this.open_remote_file(open_relative.clone(), cx);
+                        } else {
+                            this.open_file(open_target.clone(), window, cx);
+                        }
+                    }),
+                ));
+                let reveal_target = absolute.clone();
+                items.push(self.context_menu_item(
+                    "ctx-git-reveal",
+                    "在文件资源管理器中显示",
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.reveal_path(&reveal_target);
+                    }),
+                ));
+                let diff_relative = relative_path.clone();
+                items.push(self.context_menu_item(
+                    "ctx-git-diff",
+                    if is_staged {
+                        "查看暂存区差异"
+                    } else {
+                        "查看工作树差异"
+                    },
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.select_git_file(diff_relative.clone(), cx);
+                        if !matches!(
+                            this.tabs.get(this.active_tab).map(|tab| &tab.content),
+                            Some(TabContent::GitCommit)
+                        ) {
+                            this.open_git_commit(cx);
+                        }
                         cx.notify();
                     }),
                 ));
                 items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
-                let rename_path = path.clone();
-                let rename_relative = base.clone();
+                let stage_target = relative_path.clone();
                 items.push(self.context_menu_item(
-                    "ctx-rename",
-                    "重命名",
+                    "ctx-git-stage",
+                    if is_staged {
+                        "取消暂存"
+                    } else {
+                        "暂存文件"
+                    },
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_rename(
-                            rename_path.clone(),
-                            rename_relative.clone(),
-                            window,
-                            cx,
-                        );
+                        this.git_toggle_stage(stage_target.clone(), cx);
                     }),
                 ));
-                let delete_path = path.clone();
+                if !is_staged {
+                    let all_target = relative_path.clone();
+                    items.push(self.context_menu_item(
+                        "ctx-git-stage-all",
+                        "暂存全部更改",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            let _ = all_target;
+                            this.git_stage_all_action(cx);
+                        }),
+                    ));
+                }
+                if !is_untracked {
+                    let discard_target = relative_path.clone();
+                    items.push(self.context_menu_item(
+                        "ctx-git-discard",
+                        "丢弃更改",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.confirm = Some(ConfirmRequest {
+                                title: "丢弃更改",
+                                message: format!(
+                                    "将丢弃 {discard_target} 的工作区修改，此操作不可撤销。"
+                                ),
+                                action: ConfirmAction::RollbackFile(discard_target.clone()),
+                                alternate: None,
+                                choose: false,
+                            });
+                            cx.notify();
+                        }),
+                    ));
+                }
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                let copy_abs = absolute.to_string_lossy().to_string();
                 items.push(self.context_menu_item(
-                    "ctx-delete",
-                    "删除",
+                    "ctx-git-copy-path",
+                    "复制路径",
                     p,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.prompt_delete(delete_path.clone(), window, cx);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_abs.clone()));
+                        cx.notify();
+                    }),
+                ));
+                let copy_rel = relative_path.clone();
+                items.push(self.context_menu_item(
+                    "ctx-git-copy-relative",
+                    "复制相对路径",
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_rel.clone()));
+                        cx.notify();
                     }),
                 ));
             }
@@ -6578,11 +7735,18 @@ impl AppShell {
                 }
             }
         }
+        // 菜单底部超出窗口时改为在光标上方展开（高度按条目数估算）
+        let estimated_height = 12. + items.len() as f32 * 29.;
+        let top = if self.viewport_height > 0. && menu.y + estimated_height > self.viewport_height {
+            (menu.y - 16. - estimated_height).max(4.)
+        } else {
+            menu.y
+        };
         div()
             .id("context-menu")
             .absolute()
             .left(px(menu.x))
-            .top(px(menu.y))
+            .top(px(top))
             .w(px(190.))
             .p(px(6.))
             .rounded(px(12.))
@@ -6619,6 +7783,194 @@ impl AppShell {
             .into_any_element()
     }
 
+    /// 切换工作区确认框：说明目标工作区与影响，提供「取消 / 在新窗口打开 / 在此窗口打开」。
+    fn render_workspace_switch_dialog(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (name, detail, can_new_window) = match self.workspace_switch.as_ref() {
+            Some(WorkspaceTarget::Local(root)) => (
+                root.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| root.to_string_lossy().to_string()),
+                root.to_string_lossy().to_string(),
+                true,
+            ),
+            Some(WorkspaceTarget::Remote(connection)) => {
+                let kind = match connection.kind {
+                    openstark_remote::RemoteKind::Ssh => "SSH",
+                    openstark_remote::RemoteKind::Wsl => "WSL",
+                };
+                (
+                    connection.name.clone(),
+                    format!("{kind} · {}", connection.host),
+                    false,
+                )
+            }
+            None => return div().into_any_element(),
+        };
+        let current = self
+            .remote
+            .session
+            .as_ref()
+            .map(|session| session.connection.name.clone())
+            .unwrap_or_else(|| self.workspace.name());
+        let mut buttons = h_flex().gap(px(8.)).justify_end().child(
+            div()
+                .id("ws-switch-cancel")
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(8.))
+                .bg(p.surface2)
+                .text_size(ui_px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_workspace_switch(cx)))
+                .child("取消"),
+        );
+        if can_new_window {
+            buttons = buttons.child(
+                div()
+                    .id("ws-switch-new-window")
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .text_size(ui_px(12.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.open_workspace_in_new_window(cx)))
+                    .child("在新窗口打开"),
+            );
+        }
+        let buttons = buttons.child(
+            div()
+                .id("ws-switch-here")
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(8.))
+                .bg(p.accent)
+                .text_color(gpui::white())
+                .text_size(ui_px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_workspace_here(cx)))
+                .child("在此窗口打开"),
+        );
+        div()
+            .id("ws-switch-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(120.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.cancel_workspace_switch(cx)),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("切换工作区"))
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .child(format!("要打开工作区「{name}」")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(detail),
+                    )
+                    .child(div().text_size(ui_px(12.)).child(format!(
+                        "在此窗口打开会关闭当前工作区「{current}」的全部标签页{}。",
+                        if can_new_window {
+                            "；也可以在新窗口打开，保留当前窗口"
+                        } else {
+                            ""
+                        }
+                    )))
+                    .child(buttons),
+            )
+            .into_any_element()
+    }
+
+    /// 不可用的菜单项：灰字、无悬停反馈、不响应点击。
+    fn context_menu_item_disabled(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        p: Palette,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .text_size(ui_px(12.))
+            .text_color(p.fg_muted)
+            .child(label)
+            .into_any_element()
+    }
+
+    /// 把剪贴板里的文件列表粘贴到 `dest`：复制逐项拷贝，剪切拷贝后删除源；
+    /// 遇到同名目标或拷贝失败即停止并提示，剪切全部成功后清空剪贴板。
+    fn paste_into(&mut self, dest: &std::path::Path) {
+        let Some(list) = crate::clipboard_files::read() else {
+            self.show_toast("剪贴板中没有文件");
+            return;
+        };
+        let mut failure = None;
+        for source in &list.paths {
+            let Some(name) = source.file_name() else {
+                continue;
+            };
+            let target = dest.join(name);
+            let nested = source.is_dir() && target.starts_with(source);
+            if nested || target.exists() {
+                failure = Some(format!("目标已存在: {}", name.to_string_lossy()));
+                break;
+            }
+            let copied = if source.is_dir() {
+                crate::knowledge::copy_dir_all(source, &target)
+            } else {
+                std::fs::copy(source, &target).map(|_| ())
+            };
+            let outcome = copied.and_then(|()| {
+                if list.cut {
+                    if source.is_dir() {
+                        std::fs::remove_dir_all(source)
+                    } else {
+                        std::fs::remove_file(source)
+                    }
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(err) = outcome {
+                failure = Some(format!("{}: {err}", name.to_string_lossy()));
+                break;
+            }
+        }
+        self.workspace.refresh_file_index();
+        match failure {
+            Some(reason) => self.show_toast(format!("粘贴失败：{reason}")),
+            None if list.cut => crate::clipboard_files::clear(),
+            None => {}
+        }
+    }
+
     fn render_menu_popover(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // 一级菜单：分组入口；每组展开二级菜单，功能增多时不会挤在一层
         let groups: Vec<(&'static str, Vec<(&'static str, CommandAction)>)> = vec![
@@ -6627,7 +7979,7 @@ impl AppShell {
                 vec![
                     ("打开文件夹…", CommandAction::OpenFolder),
                     ("保存", CommandAction::Save),
-                    ("最近项目", CommandAction::OpenRecent),
+                    ("最近工作区", CommandAction::OpenRecent),
                 ],
             ),
             (
@@ -6659,7 +8011,7 @@ impl AppShell {
                 vec![
                     ("任务", CommandAction::OpenTasks),
                     ("新建终端", CommandAction::NewTerminal),
-                    ("Git 提交窗口", CommandAction::GitCommit),
+                    ("Git 查看变更", CommandAction::GitCommit),
                 ],
             ),
         ];
@@ -6762,7 +8114,7 @@ impl AppShell {
             "文件" => &[
                 ("打开文件夹…", CommandAction::OpenFolder),
                 ("保存", CommandAction::Save),
-                ("最近项目", CommandAction::OpenRecent),
+                ("最近工作区", CommandAction::OpenRecent),
             ],
             "编辑" => &[
                 ("在文件中查找…", CommandAction::SearchPanel),
@@ -6782,7 +8134,7 @@ impl AppShell {
             "运行" => &[
                 ("任务", CommandAction::OpenTasks),
                 ("新建终端", CommandAction::NewTerminal),
-                ("Git 提交窗口", CommandAction::GitCommit),
+                ("Git 查看变更", CommandAction::GitCommit),
             ],
             _ => &[],
         };
@@ -6899,6 +8251,18 @@ impl AppShell {
                     cx.notify();
                 }
             }))
+            .on_drag_move::<SidebarDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<SidebarDrag>, _, cx| {
+                    if let Some((origin_x, origin_width)) = this.sidebar_drag_origin {
+                        let next = (origin_width + f32::from(event.event.position.x) - origin_x)
+                            .clamp(180., 460.);
+                        if (next - this.sidebar_width).abs() > 0.5 {
+                            this.sidebar_width = next;
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
             .child(header)
             .child(body)
     }
@@ -7047,6 +8411,7 @@ impl AppShell {
             .min_h(px(0.))
             .overflow_y_scroll()
             .scrollbar_width(px(0.))
+            .pr(px(8.))
             .track_scroll(&self.explorer_scroll)
             .on_mouse_down(
                 MouseButton::Left,
@@ -7058,6 +8423,10 @@ impl AppShell {
                     }
                     if this.context_menu.is_some() {
                         this.context_menu = None;
+                        cx.notify();
+                    }
+                    if this.git.diff_menu_open {
+                        this.git.diff_menu_open = false;
                         cx.notify();
                     }
                     if this.tab_overflow_open {
@@ -7074,6 +8443,22 @@ impl AppShell {
                         this.sync_preview_visibility(cx);
                         cx.notify();
                     }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.workspace.root().is_none() {
+                        return;
+                    }
+                    this.explorer_selected = None;
+                    this.context_menu = Some(ContextMenu {
+                        kind: ContextMenuKind::TreeRoot,
+                        x: f32::from(event.position.x) + 2.,
+                        y: f32::from(event.position.y) + 16.,
+                    });
+                    cx.notify();
+                    cx.stop_propagation();
                 }),
             )
             .on_drag_move::<SidebarDrag>(cx.listener(
@@ -7192,6 +8577,8 @@ impl AppShell {
                                 y: f32::from(event.position.y) + 16.,
                             });
                             cx.notify();
+                            // 行菜单不再冒泡到列表，避免被空白处菜单覆盖
+                            cx.stop_propagation();
                         }
                     }),
                 );
@@ -7238,25 +8625,6 @@ impl AppShell {
                         .child(letter.to_string()),
                 );
             }
-            // Markdown 的预览入口在编辑器内右上角模式选择器；HTML/图片保留行内预览按钮。
-            let preview_kind = if is_dir {
-                None
-            } else {
-                openstark_preview::markdown::preview_kind(&path)
-                    .filter(|kind| *kind != PreviewKind::Markdown)
-            };
-            if let Some(kind) = preview_kind {
-                let preview_path = path.clone();
-                row_el = row_el.child(tool_button(
-                    SharedString::from(format!("preview-{index}")),
-                    IconName::Eye,
-                    p,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_preview_for_path(preview_path.clone(), kind, window, cx);
-                    }),
-                ));
-            }
             list = list.child(row_el);
         }
         body.child(
@@ -7271,31 +8639,32 @@ impl AppShell {
                     div()
                         .absolute()
                         .top(px(0.))
-                        .right(px(2.))
+                        .right(px(0.))
                         .bottom(px(0.))
-                        .w(px(12.))
+                        .w(px(8.))
                         .child(
                             gpui_component::scroll::Scrollbar::vertical(&self.explorer_scroll)
                                 .mode(gpui_component::scroll::ScrollbarMode::Always)
+                                .viewport_from_layout()
                                 .styles(move |styles| {
                                     let thumb_alpha = if side_hovered { 0.45 } else { 0.0 };
                                     styles
                                         .track(|track| {
-                                            track.width(px(10.)).bg(gpui::transparent_black())
+                                            track.width(px(8.)).bg(gpui::transparent_black())
                                         })
                                         .thumb(move |thumb| {
                                             thumb
-                                                .width(px(6.))
-                                                .radius(px(3.))
+                                                .width(px(4.))
+                                                .radius(px(2.))
                                                 .inset(px(2.))
-                                                .min_length(px(32.))
+                                                .min_length(px(28.))
                                                 .bg(p.fg_muted.opacity(thumb_alpha))
                                         })
                                         .thumb_hover(|thumb| {
                                             thumb
-                                                .width(px(10.))
-                                                .radius(px(5.))
-                                                .inset(px(0.))
+                                                .width(px(6.))
+                                                .radius(px(3.))
+                                                .inset(px(1.))
                                                 .bg(p.fg2)
                                         })
                                 }),
@@ -7452,6 +8821,487 @@ impl AppShell {
         self.jump_to_location(path, line, window, cx);
     }
 
+    /// 编辑器内查找条（Ctrl+F / Ctrl+H）：查找输入 + 选项 + 替换行，操作直接驱动活动编辑器搜索会话。
+    fn render_find_bar(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if !self.find.open {
+            return div().into_any_element();
+        }
+        let target_editor = self.find.target.clone();
+        let (count, has_match) = match &target_editor {
+            Some(editor) => {
+                let session = editor.read(cx).search_session();
+                let label = session.matcher.label();
+                (label, !session.matcher.is_empty())
+            }
+            None => ("0/0".to_owned(), false),
+        };
+        let case = self.find.case_sensitive;
+        let word = self.find.whole_word;
+        let replace_open = self.find.replace_open;
+
+        let case_btn = div()
+            .id("find-case")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(if case { p.accent_text } else { p.fg_muted })
+            .when(case, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("区分大小写").build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find.case_sensitive = !this.find.case_sensitive;
+                this.apply_find(cx);
+            }))
+            .child(Icon::new(IconName::CaseSensitive).with_size(px(15.)));
+        let word_btn = div()
+            .id("find-word")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(if word { p.accent_text } else { p.fg_muted })
+            .when(word, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("全词匹配").build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find.whole_word = !this.find.whole_word;
+                this.apply_find(cx);
+            }))
+            .child(Icon::new(IconName::WholeWord).with_size(px(15.)));
+        let replace_btn = div()
+            .id("find-replace-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(if replace_open {
+                p.accent_text
+            } else {
+                p.fg_muted
+            })
+            .when(replace_open, |el| el.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("切换替换").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.find.replace_open = !this.find.replace_open;
+                let open = this.find.replace_open;
+                if open {
+                    this.find_replace.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.select_all(window, cx);
+                    });
+                } else {
+                    this.find_query.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.select_all(window, cx);
+                    });
+                }
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::Replace).with_size(px(14.)));
+        let prev_btn = div()
+            .id("find-prev")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .when(has_match, |el| el.cursor_pointer())
+            .when(!has_match, |el| el.opacity(0.45))
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("上一个匹配项 (Shift+Enter)").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if has_match {
+                    this.find_step(-1, cx);
+                }
+            }))
+            .child(Icon::new(IconName::ChevronLeft).with_size(px(14.)));
+        let next_btn = div()
+            .id("find-next")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .when(has_match, |el| el.cursor_pointer())
+            .when(!has_match, |el| el.opacity(0.45))
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("下一个匹配项 (Enter)").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if has_match {
+                    this.find_step(1, cx);
+                }
+            }))
+            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)));
+        let close_btn = div()
+            .id("find-close")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(p.fg_muted)
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(|window, cx| Tooltip::new("关闭查找 (Esc)").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.close_find_bar(window, cx)))
+            .child(Icon::new(IconName::Close).with_size(px(14.)));
+
+        let query_input = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(2.))
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.fg_muted.opacity(0.55))
+            .bg(p.surface)
+            .child(
+                Input::new(&self.find_query)
+                    .appearance(false)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(0.)),
+            )
+            .child(case_btn)
+            .child(word_btn);
+
+        let mut bar = div()
+            .id("find-bar")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(p.surface)
+            .border_b_1()
+            .border_color(p.border)
+            .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                this.close_find_bar(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(query_input)
+                    .child(replace_btn)
+                    .child(prev_btn)
+                    .child(next_btn)
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(42.))
+                            .text_center()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(count),
+                    )
+                    .child(close_btn),
+            );
+        if replace_open {
+            bar = bar.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .items_center()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(p.fg_muted.opacity(0.55))
+                            .bg(p.surface)
+                            .child(
+                                Input::new(&self.find_replace)
+                                    .appearance(false)
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .px(px(0.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("find-replace-one")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface2)
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg2)
+                            .when(has_match, |el| el.cursor_pointer())
+                            .when(!has_match, |el| el.opacity(0.45))
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .tooltip(|window, cx| Tooltip::new("替换当前匹配项").build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if has_match {
+                                    this.find_replace_one(window, cx);
+                                }
+                            }))
+                            .child("替换"),
+                    )
+                    .child(
+                        div()
+                            .id("find-replace-all")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface2)
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg2)
+                            .when(has_match, |el| el.cursor_pointer())
+                            .when(!has_match, |el| el.opacity(0.45))
+                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .tooltip(|window, cx| Tooltip::new("全部替换").build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if has_match {
+                                    this.find_replace_all(window, cx);
+                                }
+                            }))
+                            .child("全部替换"),
+                    ),
+            );
+        }
+        let _ = window;
+        bar.into_any_element()
+    }
+
+    /// 搜索面板输入框：自绘边框容器包住无边框输入，边框比默认输入框更清晰、高度 32px。
+    fn search_field(&self, input: &Entity<InputState>, p: Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(32.))
+            .px(px(2.))
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.fg_muted.opacity(0.55))
+            // 左右内边距由内部输入框控制，外层容器不再额外留白
+            .child(Input::new(input).appearance(false).w_full().px(px(5.)))
+    }
+
+    /// 搜索选项开关（Aa 区分大小写 / ab 全词匹配 / .* 正则），带悬停气泡。
+    fn search_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette();
+        div()
+            .id(id)
+            .w(px(28.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(ui_px(11.))
+            .bg(if active { p.tint } else { p.surface2 })
+            .text_color(if active { p.accent_text } else { p.fg2 })
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))
+            .child(label)
+    }
+
+    /// 结果列表上方的小图标按钮（清除 / 树形 / 折叠），带悬停气泡。
+    fn search_tool(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        tip: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(if active { p.accent_text } else { p.fg2 })
+            .when(active, |this| this.bg(p.tint))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            .child(Icon::new(icon).with_size(px(14.)))
+    }
+
+    /// 面板内的小按钮（搜索 / 取消 / 全部替换）。
+    fn search_button(
+        &self,
+        id: &'static str,
+        label: gpui::AnyElement,
+        primary: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(ui_px(12.))
+            .bg(if primary { p.accent } else { p.surface2 })
+            .text_color(if primary { gpui::white() } else { p.fg })
+            .hover(move |style| style.bg(if primary { p.accent } else { p.surface3 }))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            .child(label)
+    }
+
+    /// 分组标题右侧的命中数徽标（圆角胶囊）。
+    fn search_count_badge(&self, count: usize, p: Palette) -> gpui::Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(18.))
+            .h(px(16.))
+            .px(px(5.))
+            .rounded(px(8.))
+            .bg(p.surface2)
+            .text_size(ui_px(11.))
+            .text_color(p.fg_muted)
+            .child(count.to_string())
+    }
+
+    /// 单条搜索结果：单行代码，命中字符用查找底色高亮。
+    fn search_hit_row(
+        &self,
+        index: usize,
+        relative: String,
+        indent: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let Some(hit) = self.search.hits.get(index) else {
+            return div().id(("search-hit", index));
+        };
+        let path = hit.path.clone();
+        let line = hit.line_number;
+        let raw = hit.line.as_str();
+        let trimmed = raw.trim();
+        let lead = raw.len() - raw.trim_start().len();
+        let tail = raw.trim_end().len();
+        let text = trimmed.to_owned();
+        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = hit
+            .ranges
+            .iter()
+            .filter_map(|range| {
+                let start = range.start.max(lead);
+                let end = range.end.min(tail);
+                if start < end {
+                    let style = HighlightStyle {
+                        background_color: Some(p.find_bg),
+                        color: Some(p.fg),
+                        ..Default::default()
+                    };
+                    Some(((start - lead)..(end - lead), style))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let tip: SharedString = format!(
+            "{relative}:{line}
+
+{text}"
+        )
+        .into();
+        let mono: SharedString = editor_font_family_from_app(&self.settings, cx).into();
+        div()
+            .id(("search-hit", index))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(8. + indent))
+            .pr(px(8.))
+            .py(px(2.))
+            // 树形下作为文件分组的子项：左侧竖线表示层级
+            .when(indent > 0., |el| el.border_l_1().border_color(p.border))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(p.surface3))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.search_hit_open(path.clone(), line as usize - 1, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .font_family(mono)
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg2)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(StyledText::new(text).with_highlights(highlights)),
+            )
+    }
+
+    /// 结果在工作区内的相对路径（远端工作区直接用远端路径）。
+    fn search_relative_path(&self, path: &Path) -> String {
+        if self.search.remote || self.remote.session.is_some() {
+            path.to_string_lossy().replace('\\', "/")
+        } else {
+            self.workspace
+                .root()
+                .map(|root| crate::workspace::relative_path(root, path))
+                .unwrap_or_else(|| path.display().to_string())
+        }
+    }
+
     fn render_search_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = div()
             .flex()
@@ -7461,134 +9311,228 @@ impl AppShell {
             .p(px(12.))
             .gap(px(8.));
 
-        panel = panel
-            .child(Input::new(&self.search_query).small())
-            .child(Input::new(&self.search_replace).small())
-            .child(Input::new(&self.search_include).small())
-            .child(Input::new(&self.search_exclude).small());
+        // 查找 / 替换输入框：常规高度并带边框
+        panel = panel.child(self.search_field(&self.search_query, p));
+        panel = panel.child(self.search_field(&self.search_replace, p));
 
-        // 选项行
-        let options = h_flex().gap(px(4.)).items_center().text_size(ui_px(11.));
-        let options = options
+        // 选项行：带悬停气泡的开关
+        let case = self.search.case_sensitive;
+        let regex = self.search.regex;
+        let word = self.search.whole_word;
+        let options = h_flex()
+            .gap(px(4.))
+            .items_center()
+            .text_size(ui_px(11.))
+            .child(self.search_toggle(
+                "search-case",
+                "Aa",
+                "区分大小写",
+                case,
+                cx,
+                |this, cx| {
+                    this.search.case_sensitive = !this.search.case_sensitive;
+                    cx.notify();
+                },
+            ))
             .child(
-                div()
-                    .id("search-case")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.case_sensitive {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.case_sensitive {
-                        p.fg
-                    } else {
-                        p.fg2
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.case_sensitive = !this.search.case_sensitive;
-                        cx.notify();
-                    }))
-                    .child("Aa"),
+                self.search_toggle("search-word", "ab", "全词匹配", word, cx, |this, cx| {
+                    this.search.whole_word = !this.search.whole_word;
+                    cx.notify();
+                }),
             )
-            .child(
-                div()
-                    .id("search-regex")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.regex {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.regex { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.regex = !this.search.regex;
-                        cx.notify();
-                    }))
-                    .child(".*"),
-            )
-            .child(
-                div()
-                    .id("search-word")
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(if self.search.whole_word {
-                        p.surface3
-                    } else {
-                        p.surface2
-                    })
-                    .text_color(if self.search.whole_word { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.search.whole_word = !this.search.whole_word;
-                        cx.notify();
-                    }))
-                    .child("ab"),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("search-run")
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(p.accent)
-                    .text_color(gpui::white())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.run_search(cx)))
-                    .child(if self.search.searching {
-                        "搜索中…"
-                    } else {
-                        "搜索"
-                    }),
-            )
-            .when(self.search.searching, |this| {
-                this.child(
-                    div()
-                        .id("search-cancel")
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(p.surface2)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_search(cx)))
-                        .child("取消"),
-                )
-            })
-            .child(
-                div()
-                    .id("search-replace-all")
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(p.surface2)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.run_replace_all(cx)))
-                    .child("全部替换"),
-            );
+            .child(self.search_toggle(
+                "search-regex",
+                ".*",
+                "正则表达式",
+                regex,
+                cx,
+                |this, cx| {
+                    this.search.regex = !this.search.regex;
+                    cx.notify();
+                },
+            ));
         panel = panel.child(options);
 
-        if let Some(feedback) = &self.search.feedback {
-            panel = panel.child(
-                div()
-                    .text_size(ui_px(11.))
-                    .text_color(p.fg_muted)
-                    .child(feedback.clone()),
-            );
+        // 操作行：搜索（进行中显示 loading）/ 取消 / 全部替换（需确认）
+        let searching = self.search.searching;
+        let frame = SEARCH_SPINNER_FRAMES[self.search.spinner];
+        let run_label = if searching {
+            h_flex()
+                .gap(px(6.))
+                .text_color(gpui::white())
+                .child(frame)
+                .child("搜索中")
+                .into_any_element()
+        } else {
+            "搜索".to_owned().into_any_element()
+        };
+        let mut actions = h_flex().gap(px(6.)).items_center().child(
+            div()
+                .id("search-run")
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(12.))
+                .rounded(px(6.))
+                .text_size(ui_px(12.))
+                .bg(p.accent)
+                .text_color(gpui::white())
+                .when(searching, |this| this.opacity(0.75))
+                .when(!searching, |this| this.cursor_pointer())
+                .hover(move |style| {
+                    if searching {
+                        style
+                    } else {
+                        style.bg(p.accent).opacity(0.9)
+                    }
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.search.searching {
+                        return;
+                    }
+                    this.run_search(cx);
+                }))
+                .child(run_label),
+        );
+        if searching {
+            actions = actions.child(self.search_button(
+                "search-cancel",
+                "取消".to_owned().into_any_element(),
+                false,
+                p,
+                cx,
+                |this, cx| this.cancel_search(cx),
+            ));
         }
+        actions = actions.child(self.search_button(
+            "search-replace-all",
+            "全部替换".to_owned().into_any_element(),
+            false,
+            p,
+            cx,
+            |this, cx| this.request_replace_all(cx),
+        ));
+        panel = panel.child(actions);
 
-        let result_count = self.search.hits.len();
+        // 包含 / 排除文件（可展开）
+        let more_open = self.search.more;
         panel = panel.child(
             div()
+                .id("search-more")
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .text_size(ui_px(11.))
+                .text_color(p.fg_muted)
+                .hover(move |style| style.text_color(p.fg))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.search.more = !this.search.more;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if more_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .with_size(px(12.)),
+                )
+                .child("包含与排除的文件"),
+        );
+        if self.search.more {
+            panel = panel
+                .child(self.search_field(&self.search_include, p))
+                .child(self.search_field(&self.search_exclude, p));
+        }
+
+        // 结果统计 + 工具（清除 / 树形 / 全部折叠）
+        let result_count = self.search.hits.len();
+        let file_count = self
+            .search
+            .hits
+            .iter()
+            .map(|hit| &hit.path)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let tree = self.search.tree;
+        let name_count = self.search.name_hits.len();
+        let summary = match (result_count, name_count) {
+            (0, 0) => "无结果".to_owned(),
+            (0, _) => format!("{name_count} 个文件名匹配"),
+            (_, 0) => format!("{result_count} 个结果，来自 {file_count} 个文件"),
+            (_, _) => {
+                format!("{result_count} 个结果，来自 {file_count} 个文件 · {name_count} 个文件名")
+            }
+        };
+        let feedback = self.search.feedback.clone();
+        panel = panel.child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
                 .text_size(ui_px(12.))
                 .text_color(p.fg_muted)
-                .child(format!("{result_count} 个结果")),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if let Some(text) = feedback {
+                            text
+                        } else {
+                            summary
+                        }),
+                )
+                .child(self.search_tool(
+                    "search-clear",
+                    IconName::X,
+                    "清除搜索结果",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.search.hits.clear();
+                        this.search.name_hits.clear();
+                        this.search.feedback = None;
+                        this.search.collapsed.clear();
+                        cx.notify();
+                    },
+                ))
+                .child(self.search_tool(
+                    "search-view",
+                    IconName::ListTree,
+                    if tree {
+                        "以列表查看"
+                    } else {
+                        "以树形式查看"
+                    },
+                    tree,
+                    cx,
+                    |this, cx| {
+                        this.search.tree = !this.search.tree;
+                        cx.notify();
+                    },
+                ))
+                .child(self.search_tool(
+                    "search-collapse",
+                    IconName::ChevronUp,
+                    "全部折叠",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.search.tree = true;
+                        this.search.names_collapsed = true;
+                        this.search.collapsed = this
+                            .search
+                            .hits
+                            .iter()
+                            .map(|hit| hit.path.clone())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
         );
 
         let mut results = div()
@@ -7598,49 +9542,1346 @@ impl AppShell {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .gap(px(2.));
-        for (index, hit) in self.search.hits.iter().enumerate() {
-            let path = hit.path.clone();
-            let line = hit.line_number;
-            let relative = if self.search.remote || self.remote.session.is_some() {
-                hit.path.to_string_lossy().replace('\\', "/")
-            } else {
-                self.workspace
-                    .root()
-                    .map(|root| crate::workspace::relative_path(root, &hit.path))
-                    .unwrap_or_else(|| hit.path.display().to_string())
-            };
+            .scrollbar_width(px(0.))
+            .pr(px(8.))
+            .track_scroll(&self.search_scroll)
+            .gap(px(1.));
+
+        // 文件名匹配分组：排在内容结果之前，平铺与树形下都显示
+        let names = self.search.name_hits.clone();
+        if !names.is_empty() {
+            let open = !self.search.names_collapsed;
             results = results.child(
                 div()
-                    .id(("search-hit", index))
+                    .id("search-names")
                     .flex()
-                    .flex_col()
-                    .px(px(6.))
-                    .py(px(4.))
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .py(px(3.))
+                    .min_h(px(24.))
                     .rounded(px(6.))
                     .cursor_pointer()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg)
                     .hover(move |style| style.bg(p.surface3))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.search_hit_open(path.clone(), line as usize - 1, window, cx);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.search.names_collapsed = !this.search.names_collapsed;
+                        cx.notify();
                     }))
                     .child(
-                        div()
-                            .text_size(ui_px(11.))
-                            .text_color(p.fg_muted)
-                            .child(format!("{relative}:{line}")),
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.))
+                        .text_color(p.fg_muted),
                     )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("文件名匹配"))
+                    .child(div().flex_1())
+                    .child(self.search_count_badge(names.len(), p)),
+            );
+            if open {
+                for path in names {
+                    let relative = self.search_relative_path(&path);
+                    let (dir, file) = match relative.rfind('/') {
+                        Some(at) => (&relative[..at + 1], &relative[at + 1..]),
+                        None => ("", relative.as_str()),
+                    };
+                    let open_path = path.clone();
+                    let open_file = file.to_owned();
+                    let name_tip: SharedString = relative.clone().into();
+                    results = results.child(
+                        div()
+                            .id(SharedString::from(format!("search-name-{relative}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .pl(px(20.))
+                            .ml(px(14.))
+                            // 「文件名匹配」分组的子项：左侧竖线表示层级
+                            .border_l_1()
+                            .border_color(p.border)
+                            .pr(px(6.))
+                            .py(px(2.))
+                            .min_h(px(22.))
+                            .cursor_pointer()
+                            .text_size(ui_px(12.))
+                            .hover(move |style| style.bg(p.surface3))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(name_tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.search_hit_open(open_path.clone(), 0, window, cx);
+                            }))
+                            .child(file_type_icon(open_file.as_ref(), p))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(150.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(open_file),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(ui_px(11.))
+                                    .text_color(p.fg_muted)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(dir.to_owned()),
+                            ),
+                    );
+                }
+            }
+        }
+
+        if !tree {
+            for index in 0..self.search.hits.len() {
+                let relative = self.search_relative_path(&self.search.hits[index].path);
+                results = results.child(self.search_hit_row(index, relative, 0., p, cx));
+            }
+            return panel
+                .child(self.search_results_scrollbar(results))
+                .into_any_element();
+        }
+
+        // 树形：按文件分组，组可折叠
+        let mut files: Vec<PathBuf> = Vec::new();
+        for hit in &self.search.hits {
+            if !files.contains(&hit.path) {
+                files.push(hit.path.clone());
+            }
+        }
+        for file in files {
+            let relative = self.search_relative_path(&file);
+            let (dir, fname) = match relative.rfind('/') {
+                Some(at) => (relative[..at].to_owned(), relative[at + 1..].to_owned()),
+                None => (String::new(), relative.clone()),
+            };
+            let count = self
+                .search
+                .hits
+                .iter()
+                .filter(|hit| hit.path == file)
+                .count();
+            let open = !self.search.collapsed.contains(&file);
+            let toggle_file = file.clone();
+            let file_tip: SharedString = relative.clone().into();
+            results = results.child(
+                div()
+                    .id(SharedString::from(format!("search-file-{relative}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .py(px(3.))
+                    .min_h(px(24.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg)
+                    .hover(move |style| style.bg(p.surface3))
+                    .tooltip(move |window, cx| Tooltip::new(file_tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.search.collapsed.remove(&toggle_file) {
+                            this.search.collapsed.insert(toggle_file.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.))
+                        .text_color(p.fg_muted),
+                    )
+                    .child(file_type_icon(fname.as_ref(), p))
                     .child(
                         div()
-                            .text_size(ui_px(12.))
-                            .text_color(p.fg2)
+                            .flex_none()
+                            .max_w(px(150.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(hit.line.trim().to_owned()),
+                            .child(fname),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(ui_px(11.))
+                            .text_color(p.fg_muted)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(dir),
+                    )
+                    .child(self.search_count_badge(count, p)),
+            );
+            if !open {
+                continue;
+            }
+            for (index, hit) in self.search.hits.iter().enumerate() {
+                if hit.path != file {
+                    continue;
+                }
+                results = results.child(self.search_hit_row(index, relative.clone(), 28., p, cx));
+            }
+        }
+        panel
+            .child(self.search_results_scrollbar(results))
+            .into_any_element()
+    }
+
+    /// 搜索结果滚动容器：内容区滚动，并叠加侧栏悬停显示的自绘滚动条。
+    fn search_results_scrollbar(&self, results: impl IntoElement) -> impl IntoElement {
+        let p = self.palette();
+        let side_hovered = self.side_hovered;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .child(results)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .w(px(8.))
+                    .child(
+                        gpui_component::scroll::Scrollbar::vertical(&self.search_scroll)
+                            .mode(gpui_component::scroll::ScrollbarMode::Always)
+                            .viewport_from_layout()
+                            .styles(move |styles| {
+                                let thumb_alpha = if side_hovered { 0.45 } else { 0.0 };
+                                styles
+                                    .track(|track| {
+                                        track.width(px(8.)).bg(gpui::transparent_black())
+                                    })
+                                    .thumb(move |thumb| {
+                                        thumb
+                                            .width(px(4.))
+                                            .radius(px(2.))
+                                            .inset(px(2.))
+                                            .min_length(px(28.))
+                                            .bg(p.fg_muted.opacity(thumb_alpha))
+                                    })
+                                    .thumb_hover(|thumb| {
+                                        thumb.width(px(6.)).radius(px(3.)).inset(px(1.)).bg(p.fg2)
+                                    })
+                            }),
                     ),
+            )
+    }
+
+    /// Git 列表滚动容器：悬停侧栏时在面板内边距处显示自定义滚动条，不遮挡行内操作按钮。
+    fn git_list_scrollbar(&self, content: impl IntoElement) -> impl IntoElement {
+        let p = self.palette();
+        let side_hovered = self.side_hovered;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .child(content)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .w(px(8.))
+                    .child(
+                        gpui_component::scroll::Scrollbar::vertical(&self.git_scroll)
+                            .mode(gpui_component::scroll::ScrollbarMode::Always)
+                            .viewport_from_layout()
+                            .styles(move |styles| {
+                                let thumb_alpha = if side_hovered { 0.45 } else { 0.0 };
+                                styles
+                                    .track(|track| {
+                                        track.width(px(8.)).bg(gpui::transparent_black())
+                                    })
+                                    .thumb(move |thumb| {
+                                        thumb
+                                            .width(px(4.))
+                                            .radius(px(2.))
+                                            .inset(px(2.))
+                                            .min_length(px(28.))
+                                            .bg(p.fg_muted.opacity(thumb_alpha))
+                                    })
+                                    .thumb_hover(|thumb| {
+                                        thumb.width(px(6.)).radius(px(3.)).inset(px(1.)).bg(p.fg2)
+                                    })
+                            }),
+                    ),
+            )
+    }
+
+    /// 危险操作确认框：标题、说明与「取消 / 确认」。
+    fn render_confirm_dialog(
+        &self,
+        request: ConfirmRequest,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let confirm_label = match &request.action {
+            ConfirmAction::ReplaceAll => "全部替换",
+            ConfirmAction::CheckoutBranch(_) => "签出",
+            ConfirmAction::DeleteBranch(_) => "删除",
+            ConfirmAction::RollbackFile(_) => "确认回滚",
+            ConfirmAction::MergeBranch(_) => "合并",
+            ConfirmAction::GitCommand(_) => "确认",
+        };
+        let choose = request.choose;
+        let confirm_label = if choose { "更新" } else { confirm_label };
+        let alternate_label = request
+            .alternate
+            .as_ref()
+            .map(|(label, _)| *label)
+            .unwrap_or("");
+        let selected_alternate = self.confirm_choice;
+        let radio = |id: &'static str, label: &'static str, selected: bool, p: Palette| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if selected {
+                    p.accent.opacity(0.7)
+                } else {
+                    p.border
+                })
+                .bg(if selected { p.tint } else { p.surface2 })
+                .cursor_pointer()
+                .text_size(ui_px(12.))
+                .hover(move |style| style.bg(p.surface3))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(14.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected {
+                            p.accent
+                        } else {
+                            p.fg_muted.opacity(0.5)
+                        })
+                        .when(selected, |this| {
+                            this.child(div().size(px(7.)).rounded_full().bg(p.accent))
+                        }),
+                )
+                .child(label)
+        };
+        let primary_radio = radio(
+            "confirm-choice-merge",
+            "合并（merge）",
+            !selected_alternate,
+            p,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.confirm_choice = false;
+            cx.notify();
+        }));
+        let alternate_radio = radio(
+            "confirm-choice-rebase",
+            alternate_label,
+            selected_alternate,
+            p,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.confirm_choice = true;
+            cx.notify();
+        }));
+        div()
+            .id("confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(120.))
+            .bg(gpui::rgba(0x00000080))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.confirm_dialog_close(cx)),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(request.title))
+                    .child(div().text_size(ui_px(12.)).child(request.message))
+                    .when(choose, |this| {
+                        this.child(
+                            h_flex()
+                                .gap(px(8.))
+                                .child(primary_radio)
+                                .child(alternate_radio),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("confirm-cancel")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(p.surface2)
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.confirm_dialog_close(cx)),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-ok")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(p.accent)
+                                    .text_color(gpui::white())
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm_dialog_accept(cx)
+                                        }),
+                                    )
+                                    .child(confirm_label),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 根层分支选择弹框（VS Code 快速选择风格）：搜索 + 动作 + 最近/本地/远程/标签分组。
+    fn render_branch_popup(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if !self.git.branch_popover {
+            return div().into_any_element();
+        }
+        let Some(anchor) = self.git_branch_anchor.get() else {
+            return div().into_any_element();
+        };
+        let window_width = f32::from(window.viewport_size().width);
+        let width = 392f32;
+        let left = f32::from(anchor.left())
+            .min((window_width - width - 8.).max(8.))
+            .max(8.);
+        let top = f32::from(anchor.bottom()) + 4.;
+        let query = self.git_branch_filter.read(cx).value().to_lowercase();
+        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
+
+        let mut list: gpui::Div = div().flex().flex_col().gap(px(1.));
+
+        // 顶部搜索框 + 刷新 / 设置图标
+        let search_row = h_flex()
+            .items_center()
+            .gap(px(6.))
+            .pb(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.fg_muted.opacity(0.55))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .with_size(px(14.))
+                            .text_color(p.fg_muted),
+                    )
+                    .child(
+                        Input::new(&self.git_branch_filter)
+                            .appearance(false)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px(px(0.)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("branch-popup-refresh")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_color(p.fg_muted)
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .tooltip(|window, cx| Tooltip::new("刷新").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_git(cx);
+                        cx.notify();
+                    }))
+                    .child(Icon::new(IconName::RefreshCw).with_size(px(15.))),
+            )
+            .child(
+                div()
+                    .id("branch-popup-settings")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_color(p.fg_muted)
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .tooltip(|window, cx| Tooltip::new("分支设置").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_toast("分支设置暂不可用");
+                        cx.notify();
+                    }))
+                    .child(Icon::new(IconName::Settings2).with_size(px(15.))),
+            );
+        list = list.child(search_row);
+
+        let mut any = false;
+        // 顶部动作项
+        let actions: Vec<(&'static str, IconName, &'static str, &'static str)> = vec![
+            ("update", IconName::RefreshCw, "更新项目...", "Ctrl+T"),
+            ("commit", IconName::CircleCheck, "提交...", "Ctrl+K"),
+            ("push", IconName::ArrowUp, "推送...", "Ctrl+Shift+K"),
+            ("newbranch", IconName::Plus, "新建分支...", "Ctrl+Alt+N"),
+            ("checkout-ref", IconName::Tag, "签出标记或修订...", ""),
+            ("stash", IconName::Inbox, "Stash 当前变更...", ""),
+        ];
+        for (index, (id, icon, label, key)) in actions.into_iter().enumerate() {
+            if !matches(label) && !matches(key) {
+                continue;
+            }
+            any = true;
+            let action_id = id.to_owned();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("branch-action-{index}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg)
+                    .hover(move |style| style.bg(p.tint))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.branch_popup_action(&action_id, window, cx);
+                    }))
+                    .child(Icon::new(icon).with_size(px(15.)).text_color(p.fg_muted))
+                    .child(div().flex_1().child(label))
+                    .when(!key.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(ui_px(11.))
+                                .text_color(p.fg_muted)
+                                .font_family("monospace")
+                                .child(key),
+                        )
+                    }),
+            );
+            if id == "push" {
+                list = list.child(div().h(px(1.)).bg(p.border).my(px(3.)));
+            }
+        }
+
+        // 分组：最近 / 本地 / 远程（按远端目录分组）/ 标签
+        let collapsed = &self.git.branch_collapsed;
+        let recent: Vec<openstark_git::BranchInfo> = self
+            .git
+            .branch_recent
+            .iter()
+            .filter_map(|name| {
+                self.git
+                    .branches
+                    .iter()
+                    .find(|b| !b.remote && !b.tag && &b.name == name)
+                    .cloned()
+            })
+            .filter(|b| matches(&b.name))
+            .collect();
+        let local: Vec<openstark_git::BranchInfo> = self
+            .git
+            .branches
+            .iter()
+            .filter(|b| !b.remote && !b.tag && matches(&b.name))
+            .cloned()
+            .collect();
+        let remote_names: Vec<String> = {
+            let mut remotes: Vec<String> = Vec::new();
+            for b in self.git.branches.iter().filter(|b| b.remote && !b.tag) {
+                if let Some((remote, branch)) = b.name.split_once('/')
+                    && (matches(branch) || matches(&b.name))
+                {
+                    let key = format!("remote:{remote}");
+                    if !remotes.contains(&key) {
+                        remotes.push(key);
+                    }
+                }
+            }
+            remotes
+        };
+        let tags: Vec<openstark_git::BranchInfo> = self
+            .git
+            .branches
+            .iter()
+            .filter(|b| b.tag && matches(&b.name))
+            .cloned()
+            .collect();
+
+        let add_group = |list: &mut gpui::Div,
+                         key: String,
+                         label: String,
+                         rows: Vec<openstark_git::BranchInfo>| {
+            let open = !collapsed.contains(&key);
+            let toggle_key = key.clone();
+            let mut group = div().flex().flex_col().child(
+                div()
+                    .id(SharedString::from(format!("branch-group-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(ui_px(11.))
+                    .text_color(p.fg_muted)
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.git.branch_collapsed.remove(&toggle_key) {
+                            this.git.branch_collapsed.insert(toggle_key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.)),
+                    )
+                    .child(label),
+            );
+            if open {
+                for branch in rows {
+                    let name = branch.name.clone();
+                    let is_head = branch.is_head;
+                    let remote = branch.remote;
+                    let tag = branch.tag;
+                    let upstream = branch.upstream.clone();
+                    let display_name = if let Some((remote_name, short)) = name.split_once('/')
+                        && remote_name.char_indices().next().is_some()
+                        && !is_head
+                    {
+                        short.to_owned()
+                    } else {
+                        name.clone()
+                    };
+                    let icon = if is_head {
+                        IconName::StarFill
+                    } else if tag {
+                        IconName::Tag
+                    } else {
+                        IconName::GitBranch
+                    };
+                    let menu_anchor = self.git_branch_menu_anchor.clone();
+                    let menu_name = name.clone();
+                    let id_name = name.clone();
+                    let menu_remote = if remote {
+                        name.split_once('/').map(|(r, _)| r.to_owned())
+                    } else {
+                        None
+                    };
+                    let row = div()
+                        .id(SharedString::from(format!("branch-row-{key}-{id_name}")))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .hover(move |style| style.bg(p.tint))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("branch-item-{key}-{id_name}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(28.))
+                                .px(px(8.))
+                                .cursor_pointer()
+                                .text_size(ui_px(12.))
+                                .text_color(p.fg)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.git.branch_popover = false;
+                                    this.git.branch_menu = None;
+                                    if tag {
+                                        this.checkout_branch_action(name.clone(), cx);
+                                        return;
+                                    }
+                                    let target_clone = name.clone();
+                                    this.git.branch_recent.retain(|item| item != &target_clone);
+                                    this.git.branch_recent.insert(0, target_clone.clone());
+                                    this.git.branch_recent.truncate(5);
+                                    this.checkout_branch_action(target_clone, cx);
+                                }))
+                                .child(Icon::new(icon).with_size(px(14.)).text_color(if is_head {
+                                    p.accent_text
+                                } else {
+                                    p.fg_muted
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(display_name),
+                                )
+                                .when_some(upstream, |this, upstream| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(ui_px(11.))
+                                            .text_color(p.fg_muted)
+                                            .child(upstream),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("branch-arrow-{key}-{id_name}")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_color(p.fg_muted)
+                                .opacity(0.35)
+                                .hover(move |style| {
+                                    style.opacity(1.).bg(p.surface3).text_color(p.fg)
+                                })
+                                .on_prepaint(move |bounds, _, _| menu_anchor.set(Some(bounds)))
+                                .on_click(cx.listener({
+                                    let menu_name = menu_name.clone();
+                                    let menu_remote = menu_remote.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.git.branch_menu =
+                                            Some((menu_name.clone(), is_head, menu_remote.clone()));
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(Icon::new(IconName::ChevronRight).with_size(px(13.))),
+                        );
+                    group = group.child(row);
+                }
+            }
+            *list = std::mem::replace(list, div()).child(group);
+        };
+
+        if !recent.is_empty() && (matches("最近") || !query.is_empty()) {
+            any = true;
+            add_group(&mut list, "recent".into(), "最近".into(), recent);
+        }
+        if !local.is_empty() && (matches("本地") || !query.is_empty()) {
+            any = true;
+            add_group(&mut list, "local".into(), "本地".into(), local);
+        }
+        // 远程：先渲染“远程”分组，再按远端目录分组
+        if !remote_names.is_empty() && (matches("远程") || !query.is_empty()) {
+            any = true;
+            let remote_open = !collapsed.contains("remote");
+            let toggle = "remote".to_owned();
+            let mut remote_group = div().flex().flex_col().child(
+                div()
+                    .id("branch-group-remote")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(ui_px(11.))
+                    .text_color(p.fg_muted)
+                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.git.branch_collapsed.remove(&toggle) {
+                            this.git.branch_collapsed.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if remote_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .with_size(px(12.)),
+                    )
+                    .child("远程"),
+            );
+            if remote_open {
+                for key in remote_names {
+                    let remote_name = key.strip_prefix("remote:").unwrap_or(&key).to_owned();
+                    let remote_label = remote_name.clone();
+                    let rows: Vec<openstark_git::BranchInfo> = self
+                        .git
+                        .branches
+                        .iter()
+                        .filter(|b| {
+                            b.remote
+                                && !b.tag
+                                && b.name.split_once('/').is_some_and(|(r, branch)| {
+                                    r == remote_name && (matches(branch) || matches(&b.name))
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let dir_open = !collapsed.contains(&key);
+                    let dir_toggle = key.clone();
+                    let mut dir_group = div().flex().flex_col().pl(px(12.)).child(
+                        div()
+                            .id(SharedString::from(format!("branch-remote-{remote_name}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg)
+                            .hover(move |style| style.bg(p.surface3))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.git.branch_collapsed.remove(&dir_toggle) {
+                                    this.git.branch_collapsed.insert(dir_toggle.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(if dir_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .with_size(px(12.))
+                                .text_color(p.fg_muted),
+                            )
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .with_size(px(14.))
+                                    .text_color(p.fg_muted),
+                            )
+                            .child(remote_label),
+                    );
+                    if dir_open {
+                        for branch in rows {
+                            let branch_name = branch
+                                .name
+                                .split_once('/')
+                                .map(|(_, b)| b.to_owned())
+                                .unwrap_or_else(|| branch.name.clone());
+                            let full_name = branch.name.clone();
+                            let is_head = branch.is_head;
+                            let menu_anchor = self.git_branch_menu_anchor.clone();
+                            let menu_name = full_name.clone();
+                            let id_full = full_name.clone();
+                            let remote_for_menu = remote_name.clone();
+                            dir_group = dir_group.child(
+                                div()
+                                    .id(SharedString::from(format!("branch-row-{key}-{id_full}")))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .hover(move |style| style.bg(p.tint))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "branch-item-{key}-{id_full}"
+                                            )))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h(px(28.))
+                                            .px(px(8.))
+                                            .cursor_pointer()
+                                            .text_size(ui_px(12.))
+                                            .text_color(p.fg)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.git.branch_popover = false;
+                                                this.git.branch_menu = None;
+                                                this.checkout_branch_action(full_name.clone(), cx);
+                                            }))
+                                            .child(
+                                                Icon::new(if is_head {
+                                                    IconName::StarFill
+                                                } else {
+                                                    IconName::GitBranch
+                                                })
+                                                .with_size(px(14.))
+                                                .text_color(if is_head {
+                                                    p.accent_text
+                                                } else {
+                                                    p.fg_muted
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(branch_name),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "branch-arrow-{key}-{id_full}"
+                                            )))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(22.))
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .text_color(p.fg_muted)
+                                            .opacity(0.35)
+                                            .hover(move |style| {
+                                                style.opacity(1.).bg(p.surface3).text_color(p.fg)
+                                            })
+                                            .on_prepaint(move |bounds, _, _| {
+                                                menu_anchor.set(Some(bounds))
+                                            })
+                                            .on_click(cx.listener({
+                                                let menu_name = menu_name.clone();
+                                                let remote_for_menu = remote_for_menu.clone();
+                                                move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.git.branch_menu = Some((
+                                                        menu_name.clone(),
+                                                        is_head,
+                                                        Some(remote_for_menu.clone()),
+                                                    ));
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                Icon::new(IconName::ChevronRight)
+                                                    .with_size(px(13.)),
+                                            ),
+                                    ),
+                            );
+                        }
+                    }
+                    remote_group = remote_group.child(dir_group);
+                }
+            }
+            list = list.child(remote_group);
+        }
+        if !tags.is_empty() && (matches("标签") || !query.is_empty()) {
+            any = true;
+            add_group(&mut list, "tags".into(), "标签".into(), tags);
+        }
+
+        if !any {
+            list = list.child(
+                div()
+                    .py(px(16.))
+                    .text_center()
+                    .text_size(ui_px(12.))
+                    .text_color(p.fg_muted)
+                    .child("没有匹配的分支或操作"),
             );
         }
-        panel.child(results)
+
+        let pop = div()
+            .id("branch-popup")
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .w(px(width))
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(list);
+
+        // 分支行右侧操作子菜单（根层定位在箭头右侧）
+        let mut menu_el: gpui::AnyElement = div().into_any_element();
+        if let Some((branch, is_head, remote)) = self.git.branch_menu.clone() {
+            let base = self.git.branch.clone();
+            let label = branch.clone();
+            let short = remote
+                .as_deref()
+                .and_then(|r| label.strip_prefix(&format!("{r}/")))
+                .unwrap_or(&label)
+                .to_owned();
+            let items: Vec<(&'static str, String, bool, bool)> = vec![
+                ("checkout", "签出".into(), true, false),
+                (
+                    "new-from",
+                    format!("从 '{label}' 新建分支..."),
+                    false,
+                    false,
+                ),
+                (
+                    "checkout-rebase",
+                    format!("签出并变基到 '{base}'"),
+                    false,
+                    false,
+                ),
+                ("compare", format!("与 '{base}' 比较"), false, false),
+                ("worktree-diff", "显示与工作树的差异".into(), false, false),
+                (
+                    "rebase-base-to",
+                    format!("将 '{base}' 变基到 '{label}'"),
+                    false,
+                    false,
+                ),
+                (
+                    "merge-into-base",
+                    format!("将 '{label}' 合并到 '{base}' 中"),
+                    false,
+                    false,
+                ),
+                (
+                    "new-worktree",
+                    format!("来自 '{label}' 的新工作树..."),
+                    false,
+                    false,
+                ),
+                (
+                    "pull-rebase",
+                    format!("使用“变基”拉入 '{base}'"),
+                    false,
+                    false,
+                ),
+                (
+                    "pull-merge",
+                    format!("使用“合并”拉入 '{base}'"),
+                    false,
+                    false,
+                ),
+                ("delete", "删除".into(), false, true),
+            ];
+            let anchor = self.git_branch_menu_anchor.get();
+            if let Some(anchor) = anchor {
+                let window_width = f32::from(window.viewport_size().width);
+                let menu_width = 240f32;
+                let mut left = f32::from(anchor.right()) + 4.;
+                if left + menu_width > window_width - 8. {
+                    left = (f32::from(anchor.left()) - menu_width - 4.).max(8.);
+                }
+                let top = f32::from(anchor.top()).max(8.);
+                let mut menu = div()
+                    .id("branch-submenu")
+                    .absolute()
+                    .top(px(top))
+                    .left(px(left))
+                    .w(px(menu_width))
+                    .p(px(5.))
+                    .rounded(px(10.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for (index, (id, label, selected, danger)) in items.into_iter().enumerate() {
+                    if matches!(
+                        id,
+                        "new-from" | "new-worktree" | "pull-rebase" | "pull-merge"
+                    ) {
+                        // 分组分隔：在比较类动作和拉入动作前留分隔
+                        if matches!(id, "new-from" | "pull-rebase") {
+                            menu = menu.child(div().h(px(1.)).bg(p.border).my(px(3.)));
+                        }
+                    }
+                    let action_id = id.to_owned();
+                    let target = short.clone();
+                    let remote_bg = remote.clone();
+                    menu = menu.child(
+                        div()
+                            .id(SharedString::from(format!("branch-menu-{index}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(27.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(ui_px(12.))
+                            .whitespace_nowrap()
+                            .when(selected, |this| this.bg(p.tint))
+                            .text_color(if danger { p.danger } else { p.fg })
+                            .hover(move |style| style.bg(p.tint))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let id = action_id.clone();
+                                this.git.branch_menu = None;
+                                this.branch_submenu_action(
+                                    &id,
+                                    &target,
+                                    is_head,
+                                    remote_bg.as_deref(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(label),
+                    );
+                }
+                menu_el = menu.into_any_element();
+            }
+        }
+        div()
+            .id("branch-popup-backdrop")
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("branch-popup-dismiss")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.git.branch_popover = false;
+                            this.git.branch_menu = None;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(pop)
+            .child(menu_el)
+            .into_any_element()
+    }
+
+    /// 分支弹框顶部动作（更新 / 提交 / 推送 / 新建分支 / 签出标记或修订）。
+    fn branch_popup_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.git.branch_popover = false;
+        self.git.branch_menu = None;
+        match id {
+            "update" => {
+                self.confirm_choice = false;
+                self.confirm = Some(ConfirmRequest {
+                    title: "更新项目",
+                    message: format!(
+                        "将从远程拉取更新到当前分支 “{}”。请选择整合方式：",
+                        self.git.branch
+                    ),
+                    action: ConfirmAction::GitCommand(vec!["pull".into(), "--no-rebase".into()]),
+                    alternate: Some((
+                        "变基（rebase）",
+                        ConfirmAction::GitCommand(vec!["pull".into(), "--rebase".into()]),
+                    )),
+                    choose: true,
+                });
+            }
+            "commit" => self.open_git_commit(cx),
+            "push" => {
+                self.confirm = Some(ConfirmRequest::new(
+                    "推送",
+                    format!("将把当前分支 “{}” 的提交推送到远程。", self.git.branch),
+                    ConfirmAction::GitCommand(vec!["push".into()]),
+                ));
+            }
+            "newbranch" => self.prompt_new_branch(window, cx),
+            "checkout-ref" => {
+                self.open_prompt(
+                    "签出标记或修订",
+                    "分支名 / 标签 / 提交哈希",
+                    "",
+                    PromptAction::CheckoutRef,
+                    window,
+                    cx,
+                );
+            }
+            "stash" => self.stash_save_action(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 分支行右侧子菜单动作。
+    fn branch_submenu_action(
+        &mut self,
+        id: &str,
+        target: &str,
+        is_head: bool,
+        remote: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let full = match remote {
+            Some(r) if !target.contains('/') => format!("{r}/{target}"),
+            _ => target.to_owned(),
+        };
+        self.git.branch_popover = false;
+        match id {
+            "checkout" => {
+                if !is_head {
+                    self.git.branch_recent.retain(|item| item != target);
+                    self.git.branch_recent.insert(0, target.to_owned());
+                    self.git.branch_recent.truncate(5);
+                }
+                self.checkout_branch_action(full, cx);
+            }
+            "new-from" => {
+                self.open_prompt(
+                    "新建分支",
+                    "分支名，如 feature/login",
+                    "",
+                    PromptAction::NewBranchFrom(full),
+                    window,
+                    cx,
+                );
+            }
+            "checkout-rebase" => {
+                let branch = self.git.branch.clone();
+                self.confirm = Some(ConfirmRequest::new(
+                    "签出并变基",
+                    format!("将对 “{full}” 执行变基并签出到该分支。"),
+                    ConfirmAction::GitCommand(vec!["rebase".into(), branch]),
+                ));
+            }
+            "compare" => {
+                let base = self.git.branch.clone();
+                self.git_cli_action(&["diff", "--stat", &format!("{base}...{full}")], cx);
+            }
+            "worktree-diff" => {
+                self.git_cli_action(&["diff", "--stat", &full], cx);
+            }
+            "rebase-base-to" => {
+                self.open_rebase_dialog(&full, cx);
+            }
+            "merge-into-base" => {
+                self.confirm = Some(ConfirmRequest {
+                    title: "合并分支",
+                    message: format!("将把 “{full}” 合并到当前分支 “{}”。", self.git.branch),
+                    action: ConfirmAction::MergeBranch(full),
+                    alternate: None,
+                    choose: false,
+                });
+                self.git.branch_popover = false;
+            }
+            "new-worktree" => {
+                self.show_toast("工作树暂不支持");
+            }
+            "pull-rebase" => {
+                self.confirm = Some(ConfirmRequest::new(
+                    "拉入并变基",
+                    format!(
+                        "将从远程拉取 “{full}” 并以变基方式整合到当前分支 “{}”。",
+                        self.git.branch
+                    ),
+                    ConfirmAction::GitCommand(vec!["pull".into(), "--rebase".into(), full]),
+                ));
+            }
+            "pull-merge" => {
+                self.confirm = Some(ConfirmRequest::new(
+                    "拉入并合并",
+                    format!(
+                        "将从远程拉取 “{full}” 并以合并方式整合到当前分支 “{}”。",
+                        self.git.branch
+                    ),
+                    ConfirmAction::GitCommand(vec!["pull".into(), "--no-rebase".into(), full]),
+                ));
+            }
+            "delete" => self.delete_branch_action(full, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 删除分支：当前分支给出提示，其它分支先确认再执行 `git branch -D`。
+    fn delete_branch_action(&mut self, name: String, cx: &mut Context<Self>) {
+        if name == self.git.branch {
+            self.show_toast("不能删除当前分支");
+            cx.notify();
+            return;
+        }
+        self.confirm = Some(ConfirmRequest {
+            title: "删除分支",
+            message: format!("将删除分支 “{name}”，此操作不可撤销。"),
+            action: ConfirmAction::DeleteBranch(name),
+            alternate: None,
+            choose: false,
+        });
+        cx.notify();
     }
 
     fn render_git_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7651,10 +10892,7 @@ impl AppShell {
                 .child("请先打开文件夹")
                 .into_any_element();
         };
-        let commit_tab_active = self
-            .tabs
-            .get(self.active_tab)
-            .is_some_and(|tab| matches!(tab.content, TabContent::GitCommit));
+        let _ = root;
         let mut panel = div()
             .flex()
             .flex_col()
@@ -7663,444 +10901,264 @@ impl AppShell {
             .p(px(12.))
             .gap(px(8.));
 
-        // 分支选择器
+        // 分支选择器：带底色与描边，点击在根层弹出 VS Code 风格分支/操作弹框
         let branch_label = if self.git.branch.is_empty() {
             "HEAD".to_owned()
         } else {
             self.git.branch.clone()
         };
+        let branch_anchor = self.git_branch_anchor.clone();
         panel = panel.child(
             div()
                 .id("git-branch-button")
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(8.))
-                .py(px(6.))
+                .px(px(10.))
+                .py(px(7.))
                 .rounded(px(8.))
                 .bg(p.surface2)
+                .border_1()
+                .border_color(p.fg_muted.opacity(0.35))
                 .cursor_pointer()
                 .text_color(p.fg)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .hover(move |style| style.bg(p.surface3))
+                .on_prepaint(move |bounds, _, _| branch_anchor.set(Some(bounds)))
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.git.branch_popover = !this.git.branch_popover;
+                    if this.git.branch_popover {
+                        this.git.branch_menu = None;
+                        this.git_branch_filter.update(cx, |state, cx| {
+                            state.set_value("", window, cx);
+                        });
+                    }
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::GitBranch).with_size(px(14.)))
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .with_size(px(14.))
+                        .text_color(p.accent_text),
+                )
                 .child(div().flex_1().child(branch_label))
                 .child(Icon::new(IconName::ChevronDown).with_size(px(12.))),
         );
 
-        if self.git.branch_popover {
-            let filter = self.git_branch_filter.read(cx).value().to_lowercase();
-            let branches: Vec<_> = self
-                .git
-                .branches
-                .iter()
-                .filter(|branch| branch.name.to_lowercase().contains(&filter))
-                .cloned()
-                .collect();
-            let mut pop = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p(px(6.))
-                .rounded(px(10.))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border);
-            pop = pop
-                .child(Input::new(&self.git_branch_filter).small())
-                .child(
-                    div()
-                        .id("git-new-branch")
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(ui_px(12.))
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prompt_new_branch(window, cx);
-                        }))
-                        .child("＋ 新建分支"),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .id("git-pull")
-                                .flex_1()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(ui_px(12.))
-                                .hover(move |style| style.bg(p.surface3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git_cli_action(&["pull"], cx);
-                                }))
-                                .child("拉取"),
-                        )
-                        .child(
-                            div()
-                                .id("git-push")
-                                .flex_1()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(ui_px(12.))
-                                .hover(move |style| style.bg(p.surface3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git_cli_action(&["push"], cx);
-                                }))
-                                .child("推送"),
-                        )
-                        .child(
-                            div()
-                                .id("git-fetch")
-                                .flex_1()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(ui_px(12.))
-                                .hover(move |style| style.bg(p.surface3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git_cli_action(&["fetch"], cx);
-                                }))
-                                .child("获取"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("git-open-commit")
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(ui_px(12.))
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.git.branch_popover = false;
-                            this.open_git_commit(cx);
-                        }))
-                        .child("提交 / 日志窗口…"),
-                )
-                .child(
-                    div()
-                        .id("git-stash-save")
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_size(ui_px(12.))
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.stash_save_action(cx);
-                        }))
-                        .child("Stash 当前变更"),
-                );
-            let sections: [(&str, Vec<&openstark_git::BranchInfo>); 3] = [
-                (
-                    "本地分支",
-                    branches
-                        .iter()
-                        .filter(|branch| !branch.tag && !branch.remote)
-                        .collect(),
-                ),
-                (
-                    "远程分支",
-                    branches
-                        .iter()
-                        .filter(|branch| !branch.tag && branch.remote)
-                        .collect(),
-                ),
-                (
-                    "标签",
-                    branches.iter().filter(|branch| branch.tag).collect(),
-                ),
-            ];
-            for (section_index, (section_label, items)) in sections.into_iter().enumerate() {
-                if items.is_empty() {
-                    continue;
-                }
-                pop = pop.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(4.))
-                        .text_size(ui_px(10.))
-                        .text_color(p.fg_muted)
-                        .child(section_label),
-                );
-                for (index, branch) in items.into_iter().enumerate() {
-                    let name = branch.name.clone();
-                    let is_head = branch.is_head;
-                    let remote = branch.remote;
-                    let tag = branch.tag;
-                    let row_id = format!("git-branch-{section_index}-{index}");
-                    pop = pop.child(
-                        div()
-                            .id(row_id)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(ui_px(12.))
-                            .text_color(if is_head { p.accent_text } else { p.fg2 })
-                            .hover(move |style| style.bg(p.surface3))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.checkout_branch_action(name.clone(), cx);
-                            }))
-                            .child(if is_head { "✓ " } else { "" })
-                            .when(tag, |this| {
-                                this.child(
-                                    Icon::new(IconName::Tag)
-                                        .with_size(px(12.))
-                                        .text_color(p.fg_muted),
-                                )
-                            })
-                            .child(div().flex_1().child(format!(
-                                "{}{}",
-                                branch.name,
-                                if remote { " (远程)" } else { "" }
-                            )))
-                            .when(!is_head && !tag, |this| {
-                                let merge_name = branch.name.clone();
-                                this.child(tool_button(
-                                    SharedString::from(format!(
-                                        "git-merge-{section_index}-{index}"
-                                    )),
-                                    IconName::GitMerge,
-                                    p,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.git_merge_branch_action(merge_name.clone(), cx);
-                                    }),
-                                ))
-                                .child(tool_button(
-                                    SharedString::from(format!(
-                                        "git-rebase-{section_index}-{index}"
-                                    )),
-                                    IconName::GitBranch,
-                                    p,
-                                    cx.listener({
-                                        let base = branch.name.clone();
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.open_rebase_dialog(&base, cx);
-                                        }
-                                    }),
-                                ))
-                            }),
-                    );
-                }
-            }
-            panel = panel.child(pop);
-        }
-
-        // 本地更改 / 历史 分段控件
-        let sidebar_tab = self.git.sidebar_tab;
-        panel = panel.child(
-            h_flex()
-                .gap(px(4.))
-                .items_center()
-                .child(
-                    div()
-                        .id("git-sidebar-local")
-                        .flex_1()
-                        .text_center()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .text_size(ui_px(11.))
-                        .cursor_pointer()
-                        .bg(if sidebar_tab == 0 {
-                            p.surface3
-                        } else {
-                            p.surface2
-                        })
-                        .text_color(if sidebar_tab == 0 { p.fg } else { p.fg2 })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.git.sidebar_tab = 0;
-                            cx.notify();
-                        }))
-                        .child(format!("本地更改（{}）", self.git.changes.len())),
-                )
-                .child(
-                    div()
-                        .id("git-sidebar-history")
-                        .flex_1()
-                        .text_center()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .text_size(ui_px(11.))
-                        .cursor_pointer()
-                        .bg(if sidebar_tab == 1 {
-                            p.surface3
-                        } else {
-                            p.surface2
-                        })
-                        .text_color(if sidebar_tab == 1 { p.fg } else { p.fg2 })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.git.sidebar_tab = 1;
-                            cx.notify();
-                        }))
-                        .child(format!("历史（{}）", self.git.log.len())),
-                ),
-        );
-
         let changes = self.git.changes.clone();
         let checked_count = self.git.checked.len();
-        if sidebar_tab == 1 {
-            // 历史：最近提交列表
-            let mut history = div()
-                .id("git-sidebar-history-list")
+        let tracked_paths: Vec<String> = changes
+            .iter()
+            .filter(|change| !change.is_untracked())
+            .map(|change| change.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let tracked_count = tracked_paths.len();
+        let tracked_checked = !tracked_paths.is_empty()
+            && tracked_paths
+                .iter()
+                .all(|path| self.git.checked.contains(path));
+        let untracked_count = changes
+            .iter()
+            .filter(|change| change.is_untracked())
+            .count();
+
+        let metrics = GitTreeMetrics {
+            indent: self.settings.appearance.explorer_indent.clamp(8.0, 28.0),
+            row_height: self
+                .settings
+                .appearance
+                .explorer_row_height
+                .clamp(20.0, 36.0),
+        };
+        let checkbox = |id: &'static str, checked: bool, p: Palette| {
+            div()
+                .id(id)
                 .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .gap(px(2.));
-            if self.git.log.is_empty() {
-                history = history.child(
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .size(px(14.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if checked {
+                    p.accent
+                } else {
+                    p.fg_muted.opacity(0.35)
+                })
+                .bg(if checked { p.accent } else { p.surface })
+                .text_size(ui_px(10.))
+                .text_color(gpui::white())
+                .when(checked, |this| this.child("✓"))
+        };
+        // 分组标题行：展开/收起箭头（与资源管理器文件夹行一致）+ 可选多选框 + 标题 + 数量
+        let section_header = |id: &'static str,
+                              title: &'static str,
+                              count: usize,
+                              collapsed: bool,
+                              toggle: Option<gpui::AnyElement>,
+                              p: Palette| {
+            h_flex()
+                .id(id)
+                .items_center()
+                .gap(px(4.))
+                .w_full()
+                .pl(px(4.))
+                .pr(px(6.))
+                .h(px(metrics.row_height))
+                .min_h(px(metrics.row_height))
+                .max_h(px(metrics.row_height))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.surface3))
+                .text_size(ui_px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg)
+                .child(
+                    Icon::new(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .with_size(px(13.))
+                    .text_color(p.fg_muted),
+                )
+                .when_some(toggle, |this, toggle| this.child(toggle))
+                .child(div().flex_1().min_w(px(0.)).child(title))
+                .child(
                     div()
-                        .px(px(6.))
-                        .py(px(4.))
-                        .text_size(ui_px(11.))
-                        .text_color(p.fg_muted)
-                        .child("暂无提交记录"),
-                );
-            }
-            for (index, commit) in self.git.log.iter().enumerate() {
-                let summary = commit.summary.clone();
-                let id = commit.id.clone();
-                let author = commit.author.clone();
-                history = history.child(
-                    div()
-                        .id(("git-sidebar-log", index))
+                        .flex_none()
+                        .min_w(px(18.))
+                        .h(px(16.))
+                        .px(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.surface2)
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.git.selected_tab = 1;
-                            this.open_git_commit(cx);
-                        }))
-                        .child(
-                            div()
-                                .w(px(54.))
-                                .text_size(ui_px(11.))
-                                .text_color(p.warn)
-                                .child(id),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(ui_px(12.))
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_px(10.))
-                                .text_color(p.fg_muted)
-                                .child(author),
-                        ),
-                );
-            }
-            panel = panel.child(history);
-        } else {
-            panel = panel.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_size(ui_px(11.)).text_color(p.fg_muted).child(
-                        if checked_count > 0 {
-                            format!("已勾选 {checked_count}")
-                        } else {
-                            String::new()
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("git-check-all")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(p.surface2)
-                            .text_size(ui_px(11.))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.git.checked.len() == this.git.changes.len() {
-                                    this.git.checked.clear();
-                                } else {
-                                    this.git.checked = this
-                                        .git
-                                        .changes
-                                        .iter()
-                                        .map(|change| {
-                                            change.path.to_string_lossy().replace(['\\', '/'], "/")
-                                        })
-                                        .collect();
-                                }
-                                cx.notify();
-                            }))
-                            .child(if checked_count == changes.len() && !changes.is_empty() {
-                                "取消全选"
-                            } else {
-                                "全选"
-                            }),
-                    ),
-            );
-            let mut list = div()
-                .id("git-changes")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .gap(px(1.));
-            for element in git_change_tree_elements(&self.git, &changes, p, cx) {
-                list = list.child(element);
-            }
-            panel = panel.child(list);
-        }
-
-        // 提交信息 + 提交按钮
-        panel = panel.child(
-            div()
-                .h(px(104.))
-                .w_full()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .overflow_hidden()
-                .when(commit_tab_active, |this| {
-                    this.flex()
-                        .items_center()
                         .justify_center()
-                        .px(px(8.))
                         .text_size(ui_px(11.))
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(p.fg_muted)
-                        .child("提交信息在提交窗口中填写")
-                })
-                .when(!commit_tab_active, |this| {
-                    this.child(Textarea::new(&self.git_message).size_full())
-                }),
-        );
+                        .child(count.to_string()),
+                )
+        };
+
+        let mut list = div()
+            .id("git-changes")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .scrollbar_width(px(0.))
+            .track_scroll(&self.git_scroll)
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .py(px(4.))
+            .pl(px(2.))
+            .pr(px(8.))
+            .gap(px(0.));
+        if tracked_count > 0 {
+            let tracked_collapsed = self.git.tracked_collapsed;
+            let toggle = checkbox("git-check-all", tracked_checked, p)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let paths: Vec<String> = this
+                        .git
+                        .changes
+                        .iter()
+                        .filter(|change| !change.is_untracked())
+                        .map(|change| change.path.to_string_lossy().replace(['\\', '/'], "/"))
+                        .collect();
+                    let all_checked = !paths.is_empty()
+                        && paths.iter().all(|path| this.git.checked.contains(path));
+                    if all_checked {
+                        for path in &paths {
+                            this.git.checked.remove(path);
+                        }
+                    } else {
+                        for path in &paths {
+                            this.git.checked.insert(path.clone());
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element();
+            list = list.child(
+                section_header(
+                    "git-section-tracked",
+                    "未提交",
+                    tracked_count,
+                    tracked_collapsed,
+                    Some(toggle),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git.tracked_collapsed = !this.git.tracked_collapsed;
+                    cx.notify();
+                })),
+            );
+            if !tracked_collapsed {
+                for element in git_change_tree_elements(
+                    &self.git,
+                    &changes,
+                    |change| !change.is_untracked(),
+                    0,
+                    metrics,
+                    p,
+                    cx,
+                ) {
+                    list = list.child(element);
+                }
+            }
+        }
+        if untracked_count > 0 {
+            let untracked_collapsed = self.git.untracked_collapsed;
+            if tracked_count > 0 && !self.git.tracked_collapsed {
+                list = list.child(div().h(px(1.)).bg(p.border).my(px(3.)).into_any_element());
+            }
+            list = list.child(
+                section_header(
+                    "git-section-untracked",
+                    "未管理",
+                    untracked_count,
+                    untracked_collapsed,
+                    None,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git.untracked_collapsed = !this.git.untracked_collapsed;
+                    cx.notify();
+                })),
+            );
+            if !untracked_collapsed {
+                for element in git_change_tree_elements(
+                    &self.git,
+                    &changes,
+                    |change| change.is_untracked(),
+                    0,
+                    metrics,
+                    p,
+                    cx,
+                ) {
+                    list = list.child(element);
+                }
+            }
+        }
+        if changes.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_size(ui_px(11.))
+                    .text_color(p.fg_muted)
+                    .child("没有本地更改"),
+            );
+        }
+        panel = panel.child(self.git_list_scrollbar(list));
+
+        // 提交信息区固定在底部（不随文件列表滚动）
+        let mut footer = div().flex().flex_col().flex_none().gap(px(8.)).pt(px(4.));
         if !self.commit_suggestions.is_empty() {
             let mut suggestions = div()
                 .id("git-commit-suggestions")
@@ -8118,7 +11176,7 @@ impl AppShell {
                     div()
                         .id(("git-commit-suggestion", index))
                         .px(px(8.))
-                        .py(px(4.))
+                        .py(px(5.))
                         .text_size(ui_px(11.))
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
@@ -8128,49 +11186,66 @@ impl AppShell {
                         .child(candidate),
                 );
             }
-            panel = panel.child(suggestions);
+            footer = footer.child(suggestions);
         }
-        panel = panel.child(
-            h_flex()
-                .gap(px(6.))
-                .items_center()
+        footer = footer.child(
+            div()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.fg_muted.opacity(0.35))
+                .bg(p.surface)
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
                 .child(
                     div()
-                        .id("git-commit-button")
-                        .px(px(12.))
-                        .py(px(6.))
+                        .h(px(84.))
+                        .w_full()
                         .rounded(px(8.))
-                        .bg(p.accent)
-                        .text_color(gpui::white())
-                        .text_size(ui_px(12.))
-                        .cursor_pointer()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.git_commit_action(window, cx)),
-                        )
-                        .child("提交"),
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.surface2)
+                        .overflow_hidden()
+                        .child(Textarea::new(&self.git_sidebar_message).size_full()),
                 )
                 .child(
-                    div()
-                        .id("git-open-window-button")
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(p.surface2)
-                        .text_size(ui_px(12.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.open_git_commit(cx)))
-                        .child("提交窗口"),
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .id("git-commit-button")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(28.))
+                                .px(px(12.))
+                                .rounded(px(7.))
+                                .bg(p.accent)
+                                .text_color(gpui::white())
+                                .text_size(ui_px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .hover(move |style| style.opacity(0.9))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.git_commit_action(window, cx)
+                                }))
+                                .child("提交"),
+                        )
+                        .child(div().flex_1())
+                        .when(checked_count > 0, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(ui_px(11.))
+                                    .text_color(p.fg_muted)
+                                    .child(format!("已选 {checked_count}")),
+                            )
+                        }),
                 ),
         );
-        if let Some(feedback) = &self.git.feedback {
-            panel = panel.child(
-                div()
-                    .text_size(ui_px(11.))
-                    .text_color(p.fg_muted)
-                    .child(feedback.clone()),
-            );
-        }
-        let _ = root;
+        panel = panel.child(footer);
         panel.into_any_element()
     }
 
@@ -8191,7 +11266,7 @@ impl AppShell {
     }
 
     /// 按窗口实际宽度计算标签栏能放下几个标签（至少 1 个），记录到 `visible_tab_count`。
-    fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool) {
+    fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool, f32) {
         let total = f32::from(window.viewport_size().width);
         // 固定占用：首端留白 5 + 竖杠 11 + 窗口按钮组 88（3×24 + 2×8）+ 右边距 20
         let mut reserved = 5. + 11. + 88. + 20.;
@@ -8234,6 +11309,7 @@ impl AppShell {
                 if index + 1 < self.tabs.len() && left >= width * 0.5 {
                     placed += 1;
                     squeezes = true;
+                    self.tab_squeeze_width = left;
                 }
                 break;
             }
@@ -8242,7 +11318,11 @@ impl AppShell {
         let count = count.max(1).min(self.tabs.len().max(1));
         self.visible_tab_count = count;
         self.tab_squeeze = squeezes && count > 0;
-        (count, self.tab_squeeze)
+        (
+            count,
+            self.tab_squeeze,
+            if squeezes { self.tab_squeeze_width } else { 0. },
+        )
     }
 
     fn render_tabbar(
@@ -8253,7 +11333,8 @@ impl AppShell {
     ) -> impl IntoElement {
         // 标签栏可见容量：按窗口实际宽度与各标签宽度计算，尽量把标签铺满标签栏；
         // 超出部分收进右侧「更多标签」下拉。
-        let (visible_limit, squeeze_last) = self.fit_tab_limit(window);
+        let (visible_limit, squeeze_last, squeeze_width) = self.fit_tab_limit(window);
+        let title_font = ui_font(&ui_font_family_from_app(&self.settings, cx));
         let mut strip = h_flex()
             .id("tab-strip")
             .flex_none()
@@ -8270,20 +11351,27 @@ impl AppShell {
             let active = self.active_tab == index;
             let hovered = self.tab_hover == Some(index);
             let transient = self.tabs[index].transient;
-            let title = if self.tabs[index].dirty {
+            let squeeze = squeeze_last && index + 1 == visible_limit;
+            let tip_title = self.tabs[index].title.clone();
+            // 标题按可用宽度截断为「文件名前段…扩展名」（放得下时原样显示）
+            let label = if self.tabs[index].dirty {
                 format!("● {}", self.tabs[index].title)
             } else {
                 self.tabs[index].title.clone()
             };
-            let tip_title = self.tabs[index].title.clone();
+            let max_width = if squeeze {
+                (squeeze_width - TAB_CHROME_WIDTH).max(0.)
+            } else {
+                TAB_MAX_TITLE_WIDTH
+            };
+            let title = fit_tab_title(window, &label, max_width, title_font.clone(), ui_px(12.));
             let can_close = true;
-            let squeeze = squeeze_last && index + 1 == visible_limit;
             strip = strip.child(
                 div()
                     .id(("tab", index))
                     .flex()
                     // 剩余空间够一半时，最后一个可见标签压缩到剩余宽度填满轨道
-                    .when(squeeze, |this| this.flex_1().min_w(px(0.)))
+                    .when(squeeze, |this| this.flex_none().w(px(squeeze_width)))
                     .when(!squeeze, |this| this.flex_none())
                     .items_center()
                     .gap(px(2.))
@@ -8346,7 +11434,7 @@ impl AppShell {
                     .child(
                         div()
                             .when(squeeze, |this| this.flex_1().min_w(px(0.)))
-                            .when(!squeeze, |this| this.max_w(px(TAB_MAX_TITLE_WIDTH)))
+                            .when(!squeeze, |this| this.flex_none())
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -8696,6 +11784,9 @@ impl AppShell {
             .flex_col()
             .w(px(196.))
             .flex_shrink_0()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .scrollbar_width(px(0.))
             .gap(px(2.))
             .p(px(12.))
             .bg(p.side_bg)
@@ -9338,7 +12429,7 @@ impl AppShell {
                     ));
                 groups.push(group.into_any_element());
             }
-            5 => {
+            6 => {
                 // 之前下载好的安装包已在 cache/updates 中时，恢复「已下载」状态与打开入口
                 if self.upgrade_download.is_none()
                     && let Some(data_dir) = self.data_dir.clone()
@@ -9594,8 +12685,9 @@ impl AppShell {
                     }
                 }
                 groups.push(upgrade_group.into_any_element());
-
-                let mut recent_card = settings_group("最近项目", p);
+            }
+            7 => {
+                let mut recent_card = settings_group("最近工作区", p);
                 if settings_recent_is_empty(&self.session) {
                     recent_card = recent_card.child(
                         div()
@@ -9603,7 +12695,7 @@ impl AppShell {
                             .py(px(12.))
                             .text_size(ui_px(12.))
                             .text_color(p.fg_muted)
-                            .child("暂无最近项目"),
+                            .child("暂无最近工作区"),
                     );
                 } else {
                     for (index, project) in
@@ -9626,7 +12718,7 @@ impl AppShell {
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(p.surface3))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_folder(target.clone(), cx);
+                                    this.request_open_folder(target.clone(), cx);
                                 }))
                                 .child(
                                     div()
@@ -9656,7 +12748,104 @@ impl AppShell {
                 }
                 groups.push(recent_card.into_any_element());
             }
-            6 => {
+            8 => {
+                let current = crate::upgrade::current_version();
+                let mut about = settings_group("关于 OpenStark", p);
+                about = about.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(12.))
+                        .py(px(12.))
+                        .child(gpui::img(app_icon_image(self.dark)).size(px(40.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(ui_px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("OpenStark {current}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_px(12.))
+                                        .text_color(p.fg_muted)
+                                        .child("个人自用的 Windows 轻量代码编辑器"),
+                                ),
+                        ),
+                );
+                about = about.child(settings_row(
+                    "检查更新",
+                    "跳转到「更新」页并检查新版本",
+                    h_flex()
+                        .items_center()
+                        .child(settings_action_button(
+                            "about-check-upgrade",
+                            "检查更新",
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_category = SETTINGS_UPDATES;
+                                this.check_upgrade_async(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                    p,
+                ));
+                let link = |id: &'static str, label: &'static str, url: &'static str| {
+                    let mut row = h_flex().items_center().gap(px(8.)).min_w(px(0.));
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child(url),
+                    );
+                    row = row.child(settings_action_button(id, label, p, move |_, _, cx| {
+                        cx.open_url(url)
+                    }));
+                    row.into_any_element()
+                };
+                about = about.child(settings_row(
+                    "官网",
+                    "功能介绍、界面截图与安装包下载",
+                    link(
+                        "about-link-site",
+                        "打开官网",
+                        "https://liuzz-plus.github.io/OpenStark/",
+                    ),
+                    p,
+                ));
+                about = about.child(settings_row(
+                    "GitHub",
+                    "源码仓库与 Release",
+                    link(
+                        "about-link-github",
+                        "打开仓库",
+                        "https://github.com/liuzz-plus/OpenStark",
+                    ),
+                    p,
+                ));
+                about = about.child(settings_row(
+                    "Gitee 镜像",
+                    "国内分发镜像",
+                    link(
+                        "about-link-gitee",
+                        "打开镜像",
+                        "https://gitee.com/PlusLZZ/OpenStark",
+                    ),
+                    p,
+                ));
+                groups.push(about.into_any_element());
+            }
+            5 => {
                 let mut group = settings_group("全局快捷键（点击修改，格式如 ctrl-shift-p）", p);
                 for action in crate::settings::ShortcutAction::ALL {
                     let value = settings.shortcuts.get(action).to_owned();
@@ -9712,724 +12901,776 @@ impl AppShell {
         }
         body = body.child(panel);
 
+        // 左右两栏都撑满高度：左栏导航与右栏内容各自独立滚动
         h_flex()
             .size_full()
-            .items_start()
+            .items_stretch()
             .bg(p.side_bg)
             .text_color(p.fg)
             .child(nav)
-            .child(div().flex_1().h_full().bg(p.bg).child(body))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .bg(p.bg)
+                    .child(body),
+            )
     }
 
     fn render_git_commit(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.git.loaded {
             self.refresh_git(cx);
         }
-        let mut page = div()
+        let toolbar = self.render_git_diff_toolbar(p, cx).into_any_element();
+        if self.git.selected_tab == 1 {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(p.bg)
+                .text_color(p.fg)
+                .child(toolbar)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .p(px(12.))
+                        .child(self.render_git_log_view(p, cx)),
+                )
+                .into_any_element();
+        }
+        // 变更视图：IDEA 风格整页并排差异（旧版本 | 当前版本）
+        div()
             .flex()
             .flex_col()
             .size_full()
             .bg(p.bg)
             .text_color(p.fg)
-            .gap(px(10.))
-            .p(px(16.));
+            .child(toolbar)
+            .child(self.render_git_diff_pane(p, cx))
+            .into_any_element()
+    }
 
-        // 顶部工具栏
-        let mut toolbar = h_flex().gap(px(8.)).items_center();
-        for (index, label) in ["提交", "日志"].into_iter().enumerate() {
-            let active = self.git.selected_tab == index;
-            toolbar = toolbar.child(
-                div()
-                    .id(("git-tab", index))
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .text_size(ui_px(12.))
-                    .cursor_pointer()
-                    .bg(if active { p.surface3 } else { p.surface2 })
-                    .text_color(if active { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.git.selected_tab = index;
-                        cx.notify();
-                    }))
-                    .child(label),
-            );
+    /// 变更页顶部工具栏：上一个 / 下一个差异、打开文件、文件切换、折叠全部、统计、视图切换与「更多」菜单。
+    fn render_git_diff_toolbar(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let detailed = self.git.selected_tab == 0;
+        let change_count = self.git_diff_view.change_count;
+        let can_nav = detailed && change_count > 0;
+        let mut step_cursor = self.git.diff_change_cursor;
+        if change_count > 0 {
+            step_cursor %= change_count;
         }
-        toolbar = toolbar.child(div().flex_1()).child(
-            div()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(p.surface2)
-                .text_size(ui_px(12.))
-                .child(format!("分支：{}", self.git.branch)),
-        );
-        page = page.child(toolbar);
-
-        if self.git.selected_tab == 1 {
-            // 日志视图（含提交历史搜索与 cherry-pick）
-            let commits =
-                if !self.git.log_query.trim().is_empty() && !self.git.log_filtered.is_empty() {
-                    self.git.log_filtered.clone()
-                } else {
-                    self.git.log.clone()
-                };
-            let query_label = if self.git.log_query.trim().is_empty() {
-                "搜索提交历史…".to_owned()
-            } else {
-                self.git.log_query.clone()
-            };
-            let toolbar = h_flex()
-                .gap(px(6.))
-                .items_center()
-                .child(
-                    div()
-                        .id("git-log-search-open")
-                        .flex_1()
-                        .px(px(8.))
-                        .py(px(5.))
-                        .rounded(px(8.))
-                        .bg(p.surface2)
-                        .text_size(ui_px(12.))
-                        .text_color(if self.git.log_query.trim().is_empty() {
-                            p.fg_muted
-                        } else {
-                            p.fg
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let current = this.git.log_query.clone();
-                            this.prompt_state = Some(InputPrompt {
-                                title: "搜索提交历史".into(),
-                                action: PromptAction::GitLogSearch,
-                            });
-                            let placeholder: SharedString = "说明关键词 / 作者 / 哈希前缀".into();
-                            this.prompt_input.update(cx, |state, cx| {
-                                state.set_placeholder(placeholder, window, cx);
-                                state.set_value(current, window, cx);
-                                state.focus(window, cx);
-                            });
-                            cx.notify();
-                        }))
-                        .child(query_label),
-                )
-                .when(!self.git.log_query.trim().is_empty(), |this| {
-                    this.child(
-                        div()
-                            .id("git-log-search-clear")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .bg(p.surface2)
-                            .text_size(ui_px(11.))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.git.log_query.clear();
-                                this.git.log_filtered.clear();
-                                if !this.is_remote_session() {
-                                    this.refresh_git(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child("清除"),
-                    )
-                });
-            let mut log_list = div()
-                .id("git-log")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .gap(px(2.));
-            if commits.is_empty() {
-                log_list = log_list.child(
-                    div()
-                        .p(px(8.))
-                        .text_color(p.fg_muted)
-                        .text_size(ui_px(12.))
-                        .child("没有匹配的提交"),
-                );
+        let selected_index = self.git.selected_file.as_ref().and_then(|file| {
+            self.git
+                .changes
+                .iter()
+                .position(|change| change.path.to_string_lossy().replace(['\\', '/'], "/") == *file)
+        });
+        let total = self.git.changes.len();
+        let label = if detailed {
+            match selected_index {
+                Some(index) => format!("{}/{} 个文件", index + 1, total),
+                None if total > 0 => format!("{}/{} 个文件", 1, total),
+                None => "0/0 个文件".to_owned(),
             }
-            let remote = self.is_remote_session();
-            for (index, commit) in commits.into_iter().enumerate() {
-                let graph = if commit.parents.len() > 1 {
-                    "◆"
-                } else {
-                    "●"
-                };
-                let id = commit.id.clone();
-                log_list = log_list.child(
-                    h_flex()
-                        .id(("git-log-row", index))
-                        .gap(px(10.))
-                        .px(px(6.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .items_center()
-                        .hover(move |style| style.bg(p.surface3))
-                        .child(div().text_color(p.accent_text).child(graph))
-                        .child(
-                            div()
-                                .w(px(64.))
-                                .text_color(p.warn)
-                                .text_size(ui_px(12.))
-                                .child(commit.id.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(ui_px(12.))
-                                .child(commit.summary.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(p.fg_muted)
-                                .text_size(ui_px(11.))
-                                .child(commit.author.clone()),
-                        )
-                        .when(!remote, |this| {
-                            this.child(tool_button(
-                                SharedString::from(format!("git-cherry-{index}")),
-                                IconName::GitMerge,
-                                p,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.cherry_pick_commit(id.clone(), cx);
-                                }),
-                            ))
-                        }),
-                );
-            }
-            let mut log_page = page.child(toolbar).child(log_list);
-            if let Some(feedback) = &self.git.feedback {
-                log_page = log_page.child(
-                    div()
-                        .text_size(ui_px(11.))
-                        .text_color(p.fg_muted)
-                        .child(feedback.clone()),
-                );
-            }
-            return log_page;
-        }
-
-        // 提交视图：左变更列表 / 右 Diff
-        let mut left = div()
-            .flex()
-            .flex_col()
-            .w(px(280.))
-            .flex_shrink_0()
-            .gap(px(8.))
-            .border_r_1()
+        } else {
+            format!("日志 · {} 个提交", self.git.log.len())
+        };
+        let all_expanded = self.git.diff_expand_all;
+        let mut bar = h_flex()
+            .items_center()
+            .gap(px(2.))
+            .h(px(32.))
+            .px(px(8.))
+            .flex_none()
+            .border_b_1()
             .border_color(p.border)
-            .pr(px(10.));
-        let changes = self.git.changes.clone();
-        let checked_all = !changes.is_empty() && self.git.checked.len() == changes.len();
-        let checked_count = self.git.checked.len();
-        left = left.child(
-            h_flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(ui_px(11.))
-                .text_color(p.fg_muted)
-                .child(
-                    div()
-                        .id("git-window-check-all")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if checked_all { p.accent } else { p.border })
-                        .when(checked_all, |this| this.bg(p.accent))
-                        .cursor_pointer()
-                        .text_size(ui_px(10.))
-                        .text_color(gpui::white())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.git.checked.len() == this.git.changes.len() {
-                                this.git.checked.clear();
-                            } else {
-                                this.git.checked = this
-                                    .git
-                                    .changes
-                                    .iter()
-                                    .map(|change| {
-                                        change.path.to_string_lossy().replace(['\\', '/'], "/")
-                                    })
-                                    .collect();
-                            }
-                            cx.notify();
-                        }))
-                        .when(checked_all, |this| this.child("✓")),
-                )
-                .child(format!("已勾选 {checked_count}/{}", changes.len())),
-        );
-        let mut changes_list = div()
-            .id("git-commit-changes")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .gap(px(1.));
-        for change in &changes {
-            let file = change.path.to_string_lossy().replace(['\\', '/'], "/");
-            let letter = change.letter();
-            let selected = self.git.selected_file.as_deref() == Some(file.as_str());
-            let checked = self.git.checked.contains(&file);
-            let file_click = file.clone();
-            let file_check = file.clone();
-            changes_list = changes_list.child(
-                div()
-                    .id(SharedString::from(format!("commit-change-{file}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(selected, |this| this.bg(p.surface2))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_git_file(file_click.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("commit-check-{file}")))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(14.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if checked { p.accent } else { p.border })
-                            .when(checked, |this| this.bg(p.accent))
-                            .cursor_pointer()
-                            .text_size(ui_px(10.))
-                            .text_color(gpui::white())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if !this.git.checked.remove(&file_check) {
-                                    this.git.checked.insert(file_check.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .when(checked, |this| this.child("✓")),
-                    )
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .text_color(match letter {
-                                'A' => p.success,
-                                'M' => p.accent_text,
-                                'D' => p.danger,
-                                _ => p.warn,
-                            })
-                            .child(letter.to_string()),
-                    )
-                    .child(div().text_size(ui_px(12.)).child(file)),
-            );
-        }
-        let amend = self.git.amend;
-        left = left.child(changes_list).child(
-            div()
-                .h(px(104.))
-                .w_full()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .overflow_hidden()
-                .child(Textarea::new(&self.git_message).size_full()),
-        );
-        if !self.commit_suggestions.is_empty() {
-            let mut suggestions = div()
-                .id("git-window-suggestions")
-                .flex()
-                .flex_col()
-                .max_h(px(140.))
-                .overflow_y_scroll()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.surface);
-            for (index, candidate) in self.commit_suggestions.clone().into_iter().enumerate() {
-                let candidate_click = candidate.clone();
-                suggestions = suggestions.child(
-                    div()
-                        .id(("git-window-suggestion", index))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_size(ui_px(11.))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.apply_commit_suggestion(candidate_click.clone(), window, cx);
-                        }))
-                        .child(candidate),
-                );
-            }
-            left = left.child(suggestions);
-        }
-        left = left
+            .bg(p.bg)
+            .text_size(ui_px(12.));
+        let _ = step_cursor;
+        let prev_enabled = can_nav;
+        let next_enabled = can_nav;
+        bar = bar
             .child(
-                div()
-                    .id("git-amend-toggle")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .text_size(ui_px(11.))
-                    .text_color(if amend { p.fg } else { p.fg2 })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.git.amend = !this.git.amend;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(14.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if amend { p.accent } else { p.border })
-                            .when(amend, |this| this.bg(p.accent).text_color(gpui::white()))
-                            .when(amend, |this| this.child("✓")),
-                    )
-                    .child("修改上次提交"),
+                diff_toolbar_button("diff-prev", p)
+                    .when(prev_enabled, |this| {
+                        this.cursor_pointer()
+                            .text_color(p.fg2)
+                            .hover(move |style| style.bg(p.surface3))
+                    })
+                    .when(!prev_enabled, |this| {
+                        this.text_color(p.fg_muted.opacity(0.4))
+                    })
+                    .tooltip(|window, cx| Tooltip::new("上一个差异").build(window, cx))
+                    .when(prev_enabled, |this| {
+                        this.on_click(cx.listener(|this, _, _, cx| this.git_diff_step(false, cx)))
+                    })
+                    .child(Icon::new(IconName::ArrowUp).with_size(px(14.))),
             )
             .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(
-                        div()
-                            .id("git-commit-window-submit")
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(if checked_count > 0 {
-                                p.accent
-                            } else {
-                                p.surface3
-                            })
-                            .text_color(if checked_count > 0 {
-                                gpui::white()
-                            } else {
-                                p.fg_muted
-                            })
-                            .text_size(ui_px(12.))
-                            .when(checked_count > 0, |this| this.cursor_pointer())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.git.checked.is_empty() {
-                                    this.git_commit_action(window, cx);
+                diff_toolbar_button("diff-next", p)
+                    .when(next_enabled, |this| {
+                        this.cursor_pointer()
+                            .text_color(p.fg2)
+                            .hover(move |style| style.bg(p.surface3))
+                    })
+                    .when(!next_enabled, |this| {
+                        this.text_color(p.fg_muted.opacity(0.4))
+                    })
+                    .tooltip(|window, cx| Tooltip::new("下一个差异").build(window, cx))
+                    .when(can_nav, |this| {
+                        this.on_click(cx.listener(|this, _, _, cx| this.git_diff_step(true, cx)))
+                    })
+                    .child(Icon::new(IconName::ArrowDown).with_size(px(14.))),
+            )
+            .child(div().w(px(1.)).h(px(16.)).bg(p.border).mx(px(4.)));
+        if detailed {
+            let edit_enabled = selected_index.is_some();
+            bar = bar
+                .child(
+                    diff_toolbar_button("diff-edit-source", p)
+                        .when(edit_enabled, |this| {
+                            this.cursor_pointer()
+                                .text_color(p.fg2)
+                                .hover(move |style| style.bg(p.surface3))
+                        })
+                        .when(!edit_enabled, |this| {
+                            this.text_color(p.fg_muted.opacity(0.4))
+                        })
+                        .tooltip(|window, cx| Tooltip::new("打开文件").build(window, cx))
+                        .when(edit_enabled, |this| {
+                            this.on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(file) = this.git.selected_file.clone() {
+                                    this.context_menu = None;
+                                    if this.remote.session.is_some() {
+                                        this.open_remote_file(file, cx);
+                                    } else {
+                                        let root = this
+                                            .git
+                                            .repo_root
+                                            .clone()
+                                            .or_else(|| this.git.root.clone())
+                                            .or_else(|| {
+                                                this.workspace.root().map(Path::to_path_buf)
+                                            });
+                                        if let Some(root) = root {
+                                            this.open_file(root.join(file), window, cx);
+                                        }
+                                    }
                                 }
                             }))
-                            .child(if checked_count > 0 {
-                                format!("提交（{checked_count}）")
-                            } else {
-                                "提交（未勾选）".to_owned()
+                        })
+                        .child(Icon::new(IconName::Pencil).with_size(px(14.))),
+                )
+                .child(div().w(px(1.)).h(px(16.)).bg(p.border).mx(px(4.)))
+                .child(
+                    diff_toolbar_button("diff-prev-file", p)
+                        .when(total > 0, |this| {
+                            this.cursor_pointer()
+                                .text_color(p.fg2)
+                                .hover(move |style| style.bg(p.surface3))
+                        })
+                        .when(total == 0, |this| this.text_color(p.fg_muted.opacity(0.4)))
+                        .when(total > 0, |this| {
+                            this.on_click(cx.listener(|this, _, _, cx| {
+                                this.git_diff_file_step(false, cx);
+                            }))
+                        })
+                        .child(Icon::new(IconName::ArrowLeft).with_size(px(14.))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(4.))
+                        .text_size(ui_px(12.))
+                        .text_color(p.accent_text)
+                        .child(label),
+                )
+                .child(
+                    diff_toolbar_button("diff-next-file", p)
+                        .when(total > 0, |this| {
+                            this.cursor_pointer()
+                                .text_color(p.fg2)
+                                .hover(move |style| style.bg(p.surface3))
+                        })
+                        .when(total == 0, |this| this.text_color(p.fg_muted.opacity(0.4)))
+                        .when(total > 0, |this| {
+                            this.on_click(cx.listener(|this, _, _, cx| {
+                                this.git_diff_file_step(true, cx);
+                            }))
+                        })
+                        .child(Icon::new(IconName::ArrowRight).with_size(px(14.))),
+                )
+                .child(div().w(px(1.)).h(px(16.)).bg(p.border).mx(px(4.)))
+                .child(
+                    diff_toolbar_button("diff-expand-all", p)
+                        .text_color(p.fg2)
+                        .cursor_pointer()
+                        .when(all_expanded, |this| this.bg(p.diff_mod_inline))
+                        .hover(move |style| style.bg(p.surface3))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("展开/折叠所有未改动片段").build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.git.diff_expand_all = !all_expanded;
+                            if !this.git.diff_expand_all {
+                                this.git.diff_expanded.clear();
+                            }
+                            this.rebuild_git_diff_view();
+                            cx.notify();
+                        }))
+                        .child(Icon::new(IconName::ChevronsUpDown).with_size(px(14.))),
+                );
+        }
+        bar = bar.child(div().flex_1());
+        if detailed {
+            let changes = self.git_diff_view.change_count;
+            let moved = self.git_diff_view.moved_count;
+            let split = self.git.side_by_side;
+            bar = bar
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_px(11.))
+                        .text_color(p.fg_muted)
+                        .child(format!("{changes} 处差异 · 已移动 {moved} 个代码块")),
+                )
+                .child(
+                    // 并排 / 统一视图切换：并排（左）选中为蓝底，统一（右）为描边方框
+                    h_flex()
+                        .items_center()
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.border)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("diff-mode-split")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(24.))
+                                .h_full()
+                                .cursor_pointer()
+                                .bg(if split {
+                                    p.diff_mod_inline
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if split { p.fg } else { p.fg2 })
+                                .hover(move |style| style.bg(p.surface3))
+                                .tooltip(|window, cx| Tooltip::new("并排视图").build(window, cx))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git.side_by_side = true;
+                                    cx.notify();
+                                }))
+                                .child(Icon::new(IconName::Columns2).with_size(px(14.))),
+                        )
+                        .child(div().w(px(1.)).h_full().bg(p.border))
+                        .child(
+                            div()
+                                .id("diff-mode-unified")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(24.))
+                                .h_full()
+                                .cursor_pointer()
+                                .bg(if !split {
+                                    p.diff_mod_inline
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if !split { p.fg } else { p.fg2 })
+                                .hover(move |style| style.bg(p.surface3))
+                                .tooltip(|window, cx| Tooltip::new("统一视图").build(window, cx))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git.side_by_side = false;
+                                    cx.notify();
+                                }))
+                                .child(Icon::new(IconName::Square).with_size(px(13.))),
+                        ),
+                );
+        }
+        bar = bar.child(
+            div()
+                .id("diff-more")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_color(if self.git.diff_menu_open {
+                    p.fg
+                } else {
+                    p.fg_muted
+                })
+                .when(self.git.diff_menu_open, |this| this.bg(p.surface3))
+                .hover(move |style| style.bg(p.surface3))
+                .tooltip(|window, cx| Tooltip::new("更多").build(window, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git.diff_menu_open = !this.git.diff_menu_open;
+                    cx.notify();
+                }))
+                .child(Icon::new(IconName::EllipsisVertical).with_size(px(14.))),
+        );
+        let mut bar = bar.relative();
+        if self.git.diff_menu_open {
+            bar = bar.child(
+                div()
+                    .id("diff-more-menu")
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(30.))
+                    .w(px(150.))
+                    .p(px(5.))
+                    .rounded(px(10.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        diff_menu_item("diff-menu-log", !detailed, p, "日志").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.git.selected_tab = usize::from(this.git.selected_tab == 0);
+                                this.git.diff_menu_open = false;
+                                cx.notify();
                             }),
+                        ),
                     )
                     .child(
-                        div()
-                            .id("git-commit-window-push")
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(if checked_count > 0 {
-                                p.surface2
-                            } else {
-                                p.surface3
-                            })
-                            .text_color(if checked_count > 0 { p.fg } else { p.fg_muted })
-                            .text_size(ui_px(12.))
-                            .when(checked_count > 0, |this| this.cursor_pointer())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.git.checked.is_empty() {
-                                    this.git_commit_and_push(window, cx);
-                                }
-                            }))
-                            .child("提交并推送"),
+                        diff_menu_item(
+                            "diff-menu-ignore-ws",
+                            self.git.ignore_whitespace,
+                            p,
+                            "忽略空白差异",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git.ignore_whitespace = !this.git.ignore_whitespace;
+                            this.git.diff_menu_open = false;
+                            this.refresh_git(cx);
+                            cx.notify();
+                        })),
                     ),
             );
-        if let Some(feedback) = &self.git.feedback {
-            left = left.child(
-                div()
-                    .text_size(ui_px(11.))
-                    .text_color(p.fg_muted)
-                    .child(feedback.clone()),
-            );
         }
+        bar.into_any_element()
+    }
 
-        // 右侧 Diff
-        let mut right = div()
+    /// 变更页差异区域：IDEA 风格并排（旧版本 / 当前版本）或统一视图。
+    fn render_git_diff_pane(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let selected = self.git.selected_file.clone();
+        let diff_owned = self.git.diff.clone();
+        if selected.is_none() || diff_owned.is_none() {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(p.fg_muted)
+                .text_size(ui_px(12.))
+                .child("点击 Git 侧栏的更改文件查看差异")
+                .into_any_element();
+        }
+        let diff = diff_owned.expect("checked");
+        let view = self.git_diff_view.clone();
+        let model = self.git_diff_model.clone().expect("checked");
+        let mono: SharedString = editor_font_family_from_app(&self.settings, cx).into();
+        let editor_size = ui_px(13.);
+        let line_height = px(f32::from(editor_size) * 1.25);
+
+        // 顶部信息行：左栏显示旧版本短哈希 + 文件路径，右栏起点居中显示「当前版本」勾选标签
+        let head_id = diff.head_id.clone().unwrap_or_default();
+        let path_text = diff.path.to_string_lossy().replace('\\', "/");
+        let left_meta = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(8.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(div().flex_none().text_color(p.fg_muted).child(head_id))
+            .child(div().overflow_hidden().text_ellipsis().child(path_text));
+        let right_meta = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .justify_center()
+            .when(self.git.side_by_side, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(ui_px(11.))
+                        .text_color(p.fg2)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(13.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(p.fg_muted.opacity(0.7))
+                                .text_size(px(9.))
+                                .text_color(p.fg2)
+                                .child("✓"),
+                        )
+                        .child("当前版本"),
+                )
+            });
+        let file_header = h_flex()
+            .items_center()
+            .h(px(22.))
+            .px(px(10.))
+            .flex_none()
+            .text_size(ui_px(12.))
+            .text_color(p.fg2)
+            .child(left_meta)
+            .when(self.git.side_by_side, |this| {
+                this.child(div().flex_none().w(px(1.)).h(px(14.)).bg(p.border))
+            })
+            .child(right_meta);
+
+        let split = self.git.side_by_side;
+        let rows = if split {
+            view.rows.len()
+        } else {
+            view.unified.len()
+        };
+        let pane = self.git_diff_view.clone();
+        let model_for_rows = model.clone();
+        let marks = model.overview_marks();
+        let cx_entity = cx.entity();
+
+        let column_header = div().h(px(1.)).flex_none().bg(p.border).into_any_element();
+
+        let list = uniform_list("git-diff-rows", rows, move |range, _window, _app| {
+            let pane = pane.clone();
+            let model = model_for_rows.clone();
+            let mono = mono.clone();
+            let p = p;
+            let shell = cx_entity.clone();
+            range
+                .map(|row_ix| {
+                    render_git_diff_row(
+                        row_ix,
+                        split,
+                        &pane,
+                        &model,
+                        &mono,
+                        editor_size,
+                        line_height,
+                        p,
+                        shell.clone(),
+                    )
+                })
+                .collect()
+        })
+        .track_scroll(&self.git_diff_scroll)
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .px(px(0.));
+
+        // 两侧变更概览条：按行比例显示修改 / 新增 / 删除块
+        let overview_left = diff_overview(marks.clone(), false, line_height, p);
+        let overview_right = diff_overview(marks, true, line_height, p);
+
+        let scroll_wrap = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .pl(px(12.))
+                    .pr(px(16.))
+                    .child(list),
+            )
+            .child(overview_left)
+            .child(overview_right)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(1.))
+                    .bottom(px(0.))
+                    .w(px(8.))
+                    .child(
+                        gpui_component::scroll::Scrollbar::vertical(&self.git_diff_scroll)
+                            .mode(gpui_component::scroll::ScrollbarMode::Scrolling)
+                            .viewport_from_layout()
+                            .styles(move |styles| {
+                                styles
+                                    .track(|track| {
+                                        track.width(px(8.)).bg(gpui::transparent_black())
+                                    })
+                                    .thumb(|thumb| {
+                                        thumb
+                                            .width(px(6.))
+                                            .radius(px(3.))
+                                            .inset(px(1.))
+                                            .bg(p.fg_muted.opacity(0.45))
+                                    })
+                                    .thumb_hover(|thumb| {
+                                        thumb.width(px(8.)).radius(px(4.)).inset(px(0.)).bg(p.fg2)
+                                    })
+                            }),
+                    ),
+            );
+
+        div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .gap(px(8.));
-        if let Some(diff) = &self.git.diff {
-            let mut header = h_flex().gap(px(8.)).items_center();
-            header = header
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(diff.path.to_string_lossy().to_string()),
-                )
-                .child(
-                    div()
-                        .text_color(p.success)
-                        .text_size(ui_px(12.))
-                        .child(format!("+{}", diff.additions)),
-                )
-                .child(
-                    div()
-                        .text_color(p.danger)
-                        .text_size(ui_px(12.))
-                        .child(format!("−{}", diff.deletions)),
-                )
-                .child(div().flex_1())
-                .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .id("diff-unified")
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .text_size(ui_px(11.))
-                                .cursor_pointer()
-                                .bg(if self.git.side_by_side {
-                                    p.surface2
-                                } else {
-                                    p.surface3
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git.side_by_side = false;
-                                    cx.notify();
-                                }))
-                                .child("统一"),
-                        )
-                        .child(
-                            div()
-                                .id("diff-side-by-side")
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .text_size(ui_px(11.))
-                                .cursor_pointer()
-                                .bg(if self.git.side_by_side {
-                                    p.surface3
-                                } else {
-                                    p.surface2
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git.side_by_side = true;
-                                    cx.notify();
-                                }))
-                                .child("并排"),
-                        )
-                        .child(
-                            div()
-                                .id("diff-ignore-whitespace")
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .text_size(ui_px(11.))
-                                .cursor_pointer()
-                                .bg(if self.git.ignore_whitespace {
-                                    p.surface3
-                                } else {
-                                    p.surface2
-                                })
-                                .text_color(if self.git.ignore_whitespace {
-                                    p.fg
-                                } else {
-                                    p.fg2
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.git.ignore_whitespace = !this.git.ignore_whitespace;
-                                    if this.remote.session.is_some() {
-                                        this.refresh_remote_diff(cx);
-                                    } else if let Some(root) = this.git.root.clone() {
-                                        this.refresh_selected_diff(&root);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child("忽略空白"),
-                        ),
-                );
-            right = right.child(header);
-            let mut diff_list = div()
-                .id("git-diff")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .bg(p.surface)
-                .rounded(px(8.));
-            if self.git.side_by_side {
-                // 并排视图：把 hunk 内的删除/新增配对成左右两列
-                let mut pairs: Vec<(
-                    Option<&openstark_git::DiffLine>,
-                    Option<&openstark_git::DiffLine>,
-                )> = Vec::new();
-                let mut idx = 0;
-                while idx < diff.lines.len() {
-                    let line = &diff.lines[idx];
-                    match line.kind {
-                        DiffLineKind::Hunk => {
-                            pairs.push((Some(line), Some(line)));
-                            idx += 1;
-                        }
-                        DiffLineKind::Removed => {
-                            // 收集连续删除，再与后续连续新增配对
-                            let mut removed = Vec::new();
-                            while idx < diff.lines.len()
-                                && diff.lines[idx].kind == DiffLineKind::Removed
-                            {
-                                removed.push(&diff.lines[idx]);
-                                idx += 1;
-                            }
-                            let mut added = Vec::new();
-                            while idx < diff.lines.len()
-                                && diff.lines[idx].kind == DiffLineKind::Added
-                            {
-                                added.push(&diff.lines[idx]);
-                                idx += 1;
-                            }
-                            let max = removed.len().max(added.len());
-                            for i in 0..max {
-                                pairs.push((removed.get(i).copied(), added.get(i).copied()));
-                            }
-                        }
-                        DiffLineKind::Added => {
-                            pairs.push((None, Some(line)));
-                            idx += 1;
-                        }
-                        _ => {
-                            pairs.push((Some(line), Some(line)));
-                            idx += 1;
-                        }
-                    }
+            .bg(p.bg)
+            .child(file_header)
+            .child(column_header)
+            .child(scroll_wrap)
+            .into_any_element()
+    }
+
+    /// 变更页切换到上一个 / 下一个文件（循环）。
+    fn git_diff_file_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let total = self.git.changes.len();
+        if total == 0 {
+            return;
+        }
+        let current = self.git.selected_file.clone().and_then(|file| {
+            self.git
+                .changes
+                .iter()
+                .position(|change| change.path.to_string_lossy().replace(['\\', '/'], "/") == file)
+        });
+        let next = current
+            .map(|index| {
+                if forward {
+                    (index + 1) % total
+                } else if index == 0 {
+                    total - 1
+                } else {
+                    index - 1
                 }
-                for (index, (left_line, right_line)) in pairs.iter().enumerate() {
-                    let mut row = h_flex()
-                        .id(("diff-pair", index))
-                        .gap(px(1.))
-                        .text_size(ui_px(12.))
-                        .items_start();
-                    for (side, line) in [(0, left_line), (1, right_line)] {
-                        let (bg, prefix, content, old_no, new_no) = match line {
-                            Some(line) => match line.kind {
-                                DiffLineKind::Added => (
-                                    Some(p.diff_add_bg),
-                                    "+",
-                                    line.content.clone(),
-                                    String::new(),
-                                    line.new_lineno.map(|n| n.to_string()).unwrap_or_default(),
-                                ),
-                                DiffLineKind::Removed => (
-                                    Some(p.diff_del_bg),
-                                    "-",
-                                    line.content.clone(),
-                                    line.old_lineno.map(|n| n.to_string()).unwrap_or_default(),
-                                    String::new(),
-                                ),
-                                DiffLineKind::Hunk => (
-                                    Some(p.surface2),
-                                    "",
-                                    line.content.clone(),
-                                    String::new(),
-                                    String::new(),
-                                ),
-                                _ => (
-                                    None,
-                                    " ",
-                                    line.content.clone(),
-                                    line.old_lineno.map(|n| n.to_string()).unwrap_or_default(),
-                                    line.new_lineno.map(|n| n.to_string()).unwrap_or_default(),
-                                ),
-                            },
-                            None => (None, "", String::new(), String::new(), String::new()),
-                        };
-                        let no = if side == 0 { old_no } else { new_no };
-                        let _ = prefix;
-                        row = row.child(
-                            div()
-                                .flex()
-                                .gap(px(6.))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .px(px(6.))
-                                .when_some(bg, |this, bg| this.bg(bg))
-                                .child(div().w(px(28.)).text_color(p.fg_muted).child(no))
-                                .child(div().w(px(10.)).child(prefix))
-                                .child(div().flex_1().whitespace_nowrap().child(content)),
-                        );
-                    }
-                    diff_list = diff_list.child(row);
-                }
-            } else {
-                for (index, line) in diff.lines.iter().enumerate() {
-                    let (bg, fg, prefix) = match line.kind {
-                        DiffLineKind::Added => (Some(p.diff_add_bg), p.fg, "+"),
-                        DiffLineKind::Removed => (Some(p.diff_del_bg), p.fg, "-"),
-                        DiffLineKind::Hunk => (Some(p.surface2), p.accent_text, ""),
-                        _ => (None, p.fg2, " "),
-                    };
-                    let old_no = line.old_lineno.map(|n| n.to_string()).unwrap_or_default();
-                    let new_no = line.new_lineno.map(|n| n.to_string()).unwrap_or_default();
-                    diff_list = diff_list.child(
-                        div()
-                            .id(("diff-line", index))
-                            .flex()
-                            .gap(px(8.))
-                            .px(px(8.))
-                            .items_center()
-                            .when_some(bg, |this, bg| this.bg(bg))
-                            .text_color(fg)
-                            .text_size(ui_px(12.))
-                            .child(div().w(px(28.)).text_color(p.fg_muted).child(old_no))
-                            .child(div().w(px(28.)).text_color(p.fg_muted).child(new_no))
-                            .child(div().w(px(10.)).child(prefix))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .whitespace_nowrap()
-                                    .child(line.content.clone()),
-                            ),
-                    );
-                }
-            }
-            right = right.child(diff_list);
+            })
+            .unwrap_or(0);
+        let file = self
+            .git
+            .changes
+            .get(next)
+            .map(|change| change.path.to_string_lossy().replace(['\\', '/'], "/"));
+        if let Some(file) = file {
+            self.select_git_file(file, cx);
+        }
+    }
+
+    /// 上一个 / 下一个差异块跳转（跨改动块循环，并滚动到对应行）。
+    fn git_diff_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let view = &self.git_diff_view;
+        if view.change_rows.is_empty() {
+            return;
+        }
+        let count = view.change_rows.len();
+        // 当前滚动位置对应的改动块：取首个不小于当前顶部的行（简化：按游标循环）。
+        let cursor = self.git.diff_change_cursor % count;
+        let next = if forward {
+            (cursor + 1) % count
+        } else if cursor == 0 {
+            count - 1
         } else {
-            right = right.child(
+            cursor - 1
+        };
+        self.git.diff_change_cursor = next;
+        let row = view.change_rows[next];
+        self.git_diff_scroll
+            .scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// 展开或折叠指定序号的未改动片段并重建视图。
+    fn toggle_git_diff_fold(&mut self, fold_id: usize, cx: &mut Context<Self>) {
+        if self.git.diff_expanded.contains(&fold_id) {
+            self.git.diff_expanded.remove(&fold_id);
+        } else {
+            self.git.diff_expanded.insert(fold_id);
+        }
+        // 记录展开后当前视图首行的锚点：以折叠序号在行列表中的位置近似保持。
+        self.rebuild_git_diff_view();
+        cx.notify();
+    }
+
+    /// 日志视图：提交历史搜索与 cherry-pick。
+    fn render_git_log_view(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // 日志视图（含提交历史搜索与 cherry-pick）
+        let commits = if !self.git.log_query.trim().is_empty() && !self.git.log_filtered.is_empty()
+        {
+            self.git.log_filtered.clone()
+        } else {
+            self.git.log.clone()
+        };
+        let query_label = if self.git.log_query.trim().is_empty() {
+            "搜索提交历史…".to_owned()
+        } else {
+            self.git.log_query.clone()
+        };
+        let toolbar = h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(
                 div()
+                    .id("git-log-search-open")
                     .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .text_size(ui_px(12.))
+                    .text_color(if self.git.log_query.trim().is_empty() {
+                        p.fg_muted
+                    } else {
+                        p.fg
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let current = this.git.log_query.clone();
+                        this.prompt_state = Some(InputPrompt {
+                            title: "搜索提交历史".into(),
+                            action: PromptAction::GitLogSearch,
+                        });
+                        let placeholder: SharedString = "说明关键词 / 作者 / 哈希前缀".into();
+                        this.prompt_input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                            state.set_value(current, window, cx);
+                            state.focus(window, cx);
+                        });
+                        cx.notify();
+                    }))
+                    .child(query_label),
+            )
+            .when(!self.git.log_query.trim().is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("git-log-search-clear")
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(p.surface2)
+                        .text_size(ui_px(11.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git.log_query.clear();
+                            this.git.log_filtered.clear();
+                            if !this.is_remote_session() {
+                                this.refresh_git(cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child("清除"),
+                )
+            });
+        let mut log_list = div()
+            .id("git-log")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .gap(px(2.));
+        if commits.is_empty() {
+            log_list = log_list.child(
+                div()
+                    .p(px(8.))
                     .text_color(p.fg_muted)
-                    .child("选择左侧文件查看差异"),
+                    .text_size(ui_px(12.))
+                    .child("没有匹配的提交"),
             );
         }
-        let _ = &mut left;
-
-        page.child(
-            h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .items_stretch()
-                .gap(px(10.))
-                .child(left)
-                .child(right),
-        )
+        let remote = self.is_remote_session();
+        for (index, commit) in commits.into_iter().enumerate() {
+            let graph = if commit.parents.len() > 1 {
+                "◆"
+            } else {
+                "●"
+            };
+            let id = commit.id.clone();
+            log_list = log_list.child(
+                h_flex()
+                    .id(("git-log-row", index))
+                    .gap(px(10.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .items_center()
+                    .hover(move |style| style.bg(p.surface3))
+                    .child(div().text_color(p.accent_text).child(graph))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_color(p.warn)
+                            .text_size(ui_px(12.))
+                            .child(commit.id.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(ui_px(12.))
+                            .child(commit.summary.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.fg_muted)
+                            .text_size(ui_px(11.))
+                            .child(commit.author.clone()),
+                    )
+                    .when(!remote, |this| {
+                        this.child(tool_button(
+                            SharedString::from(format!("git-cherry-{index}")),
+                            IconName::GitMerge,
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cherry_pick_commit(id.clone(), cx);
+                            }),
+                        ))
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .gap(px(8.))
+            .child(toolbar)
+            .child(log_list)
+            .into_any_element()
     }
 
     /// 逐行 Blame 侧栏（仅当启用且当前文件匹配时显示）。
@@ -10611,7 +13852,7 @@ impl AppShell {
                         .px(px(4.))
                         .text_size(ui_px(11.))
                         .text_color(p.fg_muted)
-                        .child("最近项目"),
+                        .child("最近工作区"),
                 );
             for (index, path) in recent.into_iter().enumerate() {
                 let target = PathBuf::from(&path);
@@ -10633,7 +13874,7 @@ impl AppShell {
                         .cursor_pointer()
                         .hover(move |style| style.bg(p.surface3))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_folder(target.clone(), cx);
+                            this.request_open_folder(target.clone(), cx);
                         }))
                         .child(Icon::new(IconName::Folder).with_size(px(14.)))
                         .child(div().flex_1().child(name))
@@ -10819,15 +14060,27 @@ impl GitFolder {
     }
 }
 
-/// 按文件夹树形展开 Git 侧栏变更行（文件夹可折叠，文件行带类型图标、状态色与操作按钮）。
+/// 按文件夹树形展开 Git 侧栏变更行（与资源管理器一致的缩进、行高与单子目录链合并）。
+#[derive(Clone, Copy)]
+struct GitTreeMetrics {
+    indent: f32,
+    row_height: f32,
+}
+
 fn git_change_tree_elements(
     git: &GitCommitState,
     changes: &[openstark_git::Change],
+    include: impl Fn(&openstark_git::Change) -> bool,
+    depth: usize,
+    metrics: GitTreeMetrics,
     p: Palette,
     cx: &mut Context<AppShell>,
 ) -> Vec<gpui::AnyElement> {
     let mut root = GitFolder::default();
     for (index, change) in changes.iter().enumerate() {
+        if !include(change) {
+            continue;
+        }
         let relative = change.path.to_string_lossy().replace('\\', "/");
         let parts: Vec<&str> = relative.split('/').collect();
         if parts.len() > 1 {
@@ -10836,42 +14089,89 @@ fn git_change_tree_elements(
             root.files.push(index);
         }
     }
+    // 与资源管理器一致：同一层文件夹在前、文件在后，均按名称不区分大小写排序
+    let mut folders: Vec<&GitFolder> = root.children.values().collect();
+    folders.sort_by_key(|folder| folder.name.to_ascii_lowercase());
+    let mut files = root.files.clone();
+    files.sort_by_key(|&index| git_file_sort_key(changes, index));
     let mut out = Vec::new();
-    for &index in &root.files {
-        if let Some(change) = changes.get(index) {
-            out.push(git_change_row(index, change, git, p, cx));
-        }
+    for folder in folders {
+        git_folder_elements(folder, changes, git, depth, metrics, p, cx, &mut out);
     }
-    for folder in root.children.values() {
-        git_folder_elements(folder, changes, git, p, cx, &mut out);
+    for index in files {
+        if let Some(change) = changes.get(index) {
+            out.push(git_change_row(index, change, git, depth, metrics, p, cx));
+        }
     }
     out
 }
 
+/// 文件排序键：文件名小写（用于与资源管理器一致的同层排序）。
+fn git_file_sort_key(changes: &[openstark_git::Change], index: usize) -> String {
+    changes
+        .get(index)
+        .map(|change| {
+            let path = change.path.to_string_lossy().replace('\\', "/");
+            path.rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+/// 合并单子目录链：返回 (链尾目录, 合并显示名, 链上中间目录直接包含的文件下标)。
+fn git_folder_chain(folder: &GitFolder) -> (&GitFolder, String, Vec<usize>) {
+    let mut current = folder;
+    let mut name = folder.name.clone();
+    let mut files = Vec::new();
+    loop {
+        if current.files.is_empty() && current.children.len() == 1 {
+            files.extend(current.files.iter().copied());
+            let child = current.children.values().next().expect("single child");
+            name = format!("{}/{}", name, child.name);
+            current = child;
+        } else {
+            break;
+        }
+    }
+    (current, name, files)
+}
+
+/// 渲染文件夹节点：与资源管理器相同的行高、缩进与图标布局。
+#[allow(clippy::too_many_arguments)]
 fn git_folder_elements(
     folder: &GitFolder,
     changes: &[openstark_git::Change],
     git: &GitCommitState,
+    depth: usize,
+    metrics: GitTreeMetrics,
     p: Palette,
     cx: &mut Context<AppShell>,
     out: &mut Vec<gpui::AnyElement>,
 ) {
-    let collapsed = git.collapsed_folders.contains(&folder.path);
-    let path_toggle = folder.path.clone();
-    let count = folder.file_count();
+    let (tail, display_name, chain_files) = git_folder_chain(folder);
+    let collapsed = git.collapsed_folders.contains(&tail.path);
+    let path_toggle = tail.path.clone();
+    let count = tail.file_count() + chain_files.len();
     out.push(
         div()
-            .id(SharedString::from(format!("git-folder-{}", folder.path)))
+            .id(SharedString::from(format!("git-folder-{}", tail.path)))
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(4.))
-            .py(px(3.))
+            .w_full()
+            .pl(px(8. + depth as f32 * metrics.indent))
+            .pr(px(6.))
+            .h(px(metrics.row_height))
+            .min_h(px(metrics.row_height))
+            .max_h(px(metrics.row_height))
+            .flex_shrink_0()
             .rounded(px(6.))
             .cursor_pointer()
             .text_size(ui_px(12.))
             .text_color(p.fg2)
-            .hover(move |style| style.bg(p.surface3))
+            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.git.collapsed_folders.remove(&path_toggle) {
                     this.git.collapsed_folders.insert(path_toggle.clone());
@@ -10884,7 +14184,8 @@ fn git_folder_elements(
                 } else {
                     IconName::ChevronDown
                 })
-                .with_size(px(12.)),
+                .with_size(px(13.))
+                .text_color(p.fg_muted),
             )
             .child(
                 Icon::new(if collapsed {
@@ -10892,13 +14193,29 @@ fn git_folder_elements(
                 } else {
                     IconName::FolderOpen
                 })
-                .with_size(px(13.))
+                .with_size(px(14.))
                 .text_color(p.accent_text),
             )
-            .child(div().flex_1().child(folder.name.clone()))
             .child(
                 div()
-                    .text_size(ui_px(10.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(display_name.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .min_w(px(18.))
+                    .h(px(16.))
+                    .px(px(5.))
+                    .rounded(px(8.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(count.to_string()),
             )
@@ -10907,21 +14224,40 @@ fn git_folder_elements(
     if collapsed {
         return;
     }
-    for child in folder.children.values() {
-        git_folder_elements(child, changes, git, p, cx, out);
+    // 文件夹在前、文件在后，同层按名称不区分大小写排序
+    let mut subfolders: Vec<&GitFolder> = tail.children.values().collect();
+    subfolders.sort_by_key(|folder| folder.name.to_ascii_lowercase());
+    for child in subfolders {
+        git_folder_elements(child, changes, git, depth + 1, metrics, p, cx, out);
     }
-    for &index in &folder.files {
+    let mut files: Vec<usize> = chain_files
+        .iter()
+        .chain(tail.files.iter())
+        .copied()
+        .collect();
+    files.sort_by_key(|&index| git_file_sort_key(changes, index));
+    for index in files {
         if let Some(change) = changes.get(index) {
-            out.push(git_change_row(index, change, git, p, cx));
+            out.push(git_change_row(
+                index,
+                change,
+                git,
+                depth + 1,
+                metrics,
+                p,
+                cx,
+            ));
         }
     }
 }
 
-/// 渲染 Git 侧栏中的单个变更文件行。
+/// 渲染 Git 侧栏中的单个变更文件行（可点击行带底色与边框，无暂存/回滚图标）。
 fn git_change_row(
     index: usize,
     change: &openstark_git::Change,
     git: &GitCommitState,
+    depth: usize,
+    metrics: GitTreeMetrics,
     p: Palette,
     cx: &mut Context<AppShell>,
 ) -> gpui::AnyElement {
@@ -10938,20 +14274,23 @@ fn git_change_row(
     };
     let is_checked = git.checked.contains(&file);
     let file_for_click = file.clone();
-    let file_for_stage = file.clone();
-    let file_for_rollback = file.clone();
     let file_for_check = file.clone();
+    let file_for_menu = file.clone();
     div()
         .id(("git-change", index))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pl(px(18.))
-        .pr(px(8.))
-        .py(px(4.))
+        .gap(px(4.))
+        .w_full()
+        .pl(px(8. + depth as f32 * metrics.indent))
+        .pr(px(6.))
+        .h(px(metrics.row_height))
+        .min_h(px(metrics.row_height))
+        .max_h(px(metrics.row_height))
+        .flex_shrink_0()
         .rounded(px(6.))
+        .when(is_selected, |this| this.bg(p.tint))
         .cursor_pointer()
-        .when(is_selected, |this| this.bg(p.surface2))
         .hover(move |style| style.bg(p.surface3))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_git_file(file_for_click.clone(), cx);
@@ -10962,17 +14301,36 @@ fn git_change_row(
                 this.open_git_commit(cx);
             }
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.context_menu = Some(ContextMenu {
+                    kind: ContextMenuKind::GitChange {
+                        file: file_for_menu.clone(),
+                    },
+                    x: f32::from(event.position.x) + 2.,
+                    y: f32::from(event.position.y) + 16.,
+                });
+                cx.notify();
+                cx.stop_propagation();
+            }),
+        )
         .child(
             div()
                 .id(("git-check", index))
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_none()
                 .size(px(14.))
-                .rounded(px(3.))
+                .rounded(px(4.))
                 .border_1()
-                .border_color(if is_checked { p.accent } else { p.border })
-                .when(is_checked, |this| this.bg(p.accent))
+                .border_color(if is_checked {
+                    p.accent
+                } else {
+                    p.fg_muted.opacity(0.35)
+                })
+                .bg(if is_checked { p.accent } else { p.surface })
                 .cursor_pointer()
                 .text_size(ui_px(10.))
                 .text_color(gpui::white())
@@ -10999,52 +14357,704 @@ fn git_change_row(
         )
         .child(
             div()
-                .w(px(10.))
+                .flex_none()
+                .w(px(8.))
                 .text_color(color)
                 .text_size(ui_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(letter.to_string()),
         )
-        .child(tool_button(
-            SharedString::from(format!("git-stage-{index}")),
-            if change.staged() {
-                IconName::Minus
-            } else {
-                IconName::Plus
-            },
-            p,
-            cx.listener(move |this, _, _, cx| {
-                this.git_toggle_stage(file_for_stage.clone(), cx);
-            }),
-        ))
-        .child(tool_button(
-            SharedString::from(format!("git-rollback-{index}")),
-            IconName::RotateCcw,
-            p,
-            cx.listener(move |this, _, window, cx| {
-                let _ = &this;
-                let file = file_for_rollback.clone();
-                let rx = window.prompt(
-                    gpui::PromptLevel::Warning,
-                    "回滚文件变更？",
-                    Some(&format!("将丢弃 {file} 的工作区修改（未跟踪文件会被删除）")),
-                    &[
-                        gpui::PromptButton::ok("回滚"),
-                        gpui::PromptButton::cancel("取消"),
-                    ],
-                    cx,
-                );
-                cx.spawn(async move |this, cx| {
-                    if let Ok(0) = rx.await {
-                        let _ = this.update(cx, |shell, cx| {
-                            shell.git_rollback_file(file, cx);
-                        });
-                    }
-                })
-                .detach();
-            }),
-        ))
         .into_any_element()
+}
+
+/// 语法高亮查找：取某行文本在整段文本中的字节范围。
+fn diff_line_highlights(
+    model: &crate::git_diff::GitDiff,
+    side_new: bool,
+    line_index: usize,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    if side_new {
+        model.new_line_highlights(line_index).to_vec()
+    } else {
+        model.old_line_highlights(line_index).to_vec()
+    }
+}
+
+/// 把语法高亮范围裁剪到行文本内并叠加行内改动强调（背景）。
+fn merge_line_highlights(
+    line_len: usize,
+    syntax: &[(std::ops::Range<usize>, HighlightStyle)],
+    inline: &[std::ops::Range<usize>],
+    inline_bg: gpui::Hsla,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut out: Vec<(std::ops::Range<usize>, HighlightStyle)> = syntax
+        .iter()
+        .filter_map(|(range, style)| {
+            let start = range.start.min(line_len);
+            let end = range.end.min(line_len);
+            (start < end).then_some((start..end, *style))
+        })
+        .collect();
+    out.sort_by_key(|(range, _)| range.start);
+    // 行内强调：与语法高亮相交时保留语法颜色并加背景。
+    for inline_range in inline {
+        let start = inline_range.start.min(line_len);
+        let end = inline_range.end.min(line_len);
+        if start >= end {
+            continue;
+        }
+        let mut replacements: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        for (range, style) in &out {
+            if range.end <= start || range.start >= end {
+                continue;
+            }
+            let overlap_start = range.start.max(start);
+            let overlap_end = range.end.min(end);
+            if overlap_start < overlap_end {
+                let mut merged = *style;
+                merged.background_color = Some(inline_bg);
+                replacements.push((overlap_start..overlap_end, merged));
+            }
+        }
+        if replacements.is_empty() {
+            let style = HighlightStyle {
+                background_color: Some(inline_bg),
+                ..Default::default()
+            };
+            replacements.push((start..end, style));
+        }
+        // 移除原有覆盖范围，用弹窗式重建（按位置插入）。
+        let mut rebuilt: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        for (range, style) in &out {
+            if range.end <= start || range.start >= end {
+                rebuilt.push((range.clone(), *style));
+            } else {
+                if range.start < start {
+                    rebuilt.push((range.start..start, *style));
+                }
+                if range.end > end {
+                    rebuilt.push((end..range.end, *style));
+                }
+            }
+        }
+        rebuilt.extend(replacements);
+        rebuilt.sort_by_key(|(range, _)| range.start);
+        out = rebuilt;
+    }
+    out
+}
+
+/// 工具栏图标按钮外框。
+fn diff_toolbar_button(id: &'static str, _p: Palette) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded(px(6.))
+}
+
+/// 「更多」菜单条目。
+fn diff_menu_item(
+    id: &'static str,
+    active: bool,
+    p: Palette,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(ui_px(12.))
+        .text_color(if active { p.fg } else { p.fg2 })
+        .when(active, |this| this.bg(p.surface3))
+        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+        .child(label)
+}
+
+/// 两侧滚动条旁的变更概览条：按行比例绘制修改 / 新增 / 删除块。
+fn diff_overview(
+    marks: Vec<(f32, f32, crate::git_diff::DiffMark)>,
+    right_side: bool,
+    _line_height: gpui::Pixels,
+    p: Palette,
+) -> gpui::AnyElement {
+    use crate::git_diff::DiffMark;
+    let mut bar = div()
+        .absolute()
+        .top(px(2.))
+        .bottom(px(2.))
+        .w(px(5.))
+        .when(right_side, |this| this.right(px(10.)))
+        .when(!right_side, |this| this.left(px(2.)));
+    for (start, span, kind) in marks {
+        let color = match kind {
+            DiffMark::Modify => p.diff_mod_inline,
+            DiffMark::Add => p.success.opacity(0.75),
+            DiffMark::Delete => p.danger.opacity(0.75),
+        };
+        bar = bar.child(
+            div()
+                .absolute()
+                .top(relative(start))
+                .h(relative(span))
+                .left(px(0.))
+                .right(px(0.))
+                .bg(color),
+        );
+    }
+    bar.into_any_element()
+}
+
+/// 渲染并排视图中单侧的一格：代码 + 行号 / 行号 + 勾选框 + 代码。
+#[allow(clippy::too_many_arguments)]
+fn render_git_diff_cell(
+    lineno: Option<u32>,
+    text: Option<&SharedString>,
+    side_new: bool,
+    line_index: Option<usize>,
+    inline: &[std::ops::Range<usize>],
+    model: &crate::git_diff::GitDiff,
+    code_bg: Option<gpui::Hsla>,
+    gutter_bg: Option<gpui::Hsla>,
+    marker: bool,
+    font_size: gpui::Pixels,
+    line_height: gpui::Pixels,
+    p: Palette,
+) -> gpui::AnyElement {
+    let inline_bg = p.diff_mod_inline;
+    let number = lineno
+        .map(|no| format!("{no:>4}"))
+        .unwrap_or_else(|| "    ".to_owned());
+    let gutter = div()
+        .flex_none()
+        .h_full()
+        .w(px(44.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .justify_end()
+        .text_align(gpui::TextAlign::Right)
+        .text_size(px(11.))
+        .text_color(p.fg_muted.opacity(0.85))
+        .when_some(gutter_bg, |this, bg| this.bg(bg))
+        .child(number);
+    let sign = div()
+        .flex_none()
+        .h_full()
+        .w(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(p.fg2)
+        .when_some(gutter_bg, |this, bg| this.bg(bg))
+        .when(marker, |this| {
+            if side_new {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(13.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(p.fg2)
+                        .text_size(px(9.))
+                        .text_color(p.fg2)
+                        .child("✓"),
+                )
+            } else {
+                this.child(div().text_size(px(12.)).child("»"))
+            }
+        });
+    let mut code = div()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .pl(px(6.))
+        .pr(px(4.))
+        .whitespace_nowrap()
+        .when_some(code_bg, |this, bg| this.bg(bg));
+    if let Some(text) = text {
+        let syntax = line_index
+            .map(|index| diff_line_highlights(model, side_new, index))
+            .unwrap_or_default();
+        let highlights = merge_line_highlights(text.len(), &syntax, inline, inline_bg);
+        code = code
+            .text_color(p.fg)
+            .child(StyledText::new(text.clone()).with_highlights(highlights));
+    }
+    if side_new {
+        h_flex()
+            .h_full()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_size(font_size)
+            .line_height(line_height)
+            .child(gutter)
+            .child(sign)
+            .child(code)
+            .into_any_element()
+    } else {
+        h_flex()
+            .h_full()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_size(font_size)
+            .line_height(line_height)
+            .child(code)
+            .child(gutter)
+            .child(sign)
+            .into_any_element()
+    }
+}
+
+/// 渲染变更页并排/统一视图的单行。
+#[allow(clippy::too_many_arguments)]
+fn render_git_diff_row(
+    row_ix: usize,
+    split: bool,
+    view: &crate::git_diff::GitDiffView,
+    model: &crate::git_diff::GitDiff,
+    mono: &SharedString,
+    font_size: gpui::Pixels,
+    line_height: gpui::Pixels,
+    p: Palette,
+    shell: Entity<AppShell>,
+) -> gpui::AnyElement {
+    use crate::git_diff::{GitDiffRow, GitUnifiedRow};
+    let fold_button =
+        |fold_id: usize, count: usize, shell: Entity<AppShell>, id_key: (&'static str, usize)| {
+            div()
+                .id(id_key)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(p.fg))
+                .child(Icon::new(IconName::ChevronDown).with_size(px(11.)))
+                .child(format!("{count} 行未改动"))
+                .on_click(move |_, _, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.toggle_git_diff_fold(fold_id, cx);
+                    });
+                })
+        };
+    let slash_run = || {
+        div()
+            .flex_1()
+            .ml(px(10.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(10.))
+            .text_color(p.fg_muted.opacity(0.45))
+            .child("/".repeat(400))
+    };
+    let fold_bar = |fold_id: usize, count: usize, shell: Entity<AppShell>| {
+        h_flex()
+            .items_center()
+            .h(line_height)
+            .w_full()
+            .text_size(px(11.))
+            .text_color(p.fg_muted)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(8.))
+                    .overflow_hidden()
+                    .child(fold_button(
+                        fold_id,
+                        count,
+                        shell.clone(),
+                        ("diff-fold-l", row_ix),
+                    ))
+                    .child(slash_run()),
+            )
+            .when(split, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w(px(28.))
+                        .h_full()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(p.border.opacity(0.45)),
+                )
+            })
+            .when(split, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .pl(px(84.))
+                        .overflow_hidden()
+                        .child(fold_button(fold_id, count, shell, ("diff-fold-r", row_ix)))
+                        .child(slash_run()),
+                )
+            })
+    };
+
+    if split {
+        match &view.rows[row_ix] {
+            GitDiffRow::Fold { id, count } => {
+                // 折叠条横跨整行，并在中间分隔带处断开视觉
+                let fold_id = *id;
+                let count = *count;
+                fold_bar(fold_id, count, shell).into_any_element()
+            }
+            GitDiffRow::Unchanged {
+                old_no,
+                new_no,
+                old_index,
+                new_index,
+                text,
+                range: _,
+            } => h_flex()
+                .items_center()
+                .h(line_height)
+                .w_full()
+                .font(editor_font(mono.clone()))
+                .text_size(font_size)
+                .line_height(line_height)
+                .child(render_git_diff_cell(
+                    Some(*old_no),
+                    Some(text),
+                    false,
+                    Some(*old_index),
+                    &[],
+                    model,
+                    None,
+                    None,
+                    false,
+                    font_size,
+                    line_height,
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(28.))
+                        .h_full()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(p.border.opacity(0.45)),
+                )
+                .child(render_git_diff_cell(
+                    Some(*new_no),
+                    Some(text),
+                    true,
+                    Some(*new_index),
+                    &[],
+                    model,
+                    None,
+                    None,
+                    false,
+                    font_size,
+                    line_height,
+                    p,
+                ))
+                .into_any_element(),
+            GitDiffRow::Change {
+                old,
+                new,
+                old_inline,
+                new_inline,
+            } => {
+                let modify = old.is_some() && new.is_some();
+                let deleted = old.is_some() && new.is_none();
+                let added = old.is_none() && new.is_some();
+                let (left_code, left_gutter) = if modify {
+                    (Some(p.diff_mod_bg), Some(p.diff_mod_gutter_bg))
+                } else if deleted {
+                    (Some(p.diff_del_bg), Some(p.diff_del_gutter_bg))
+                } else {
+                    (None, None)
+                };
+                let (right_code, right_gutter) = if modify {
+                    (Some(p.diff_mod_bg), Some(p.diff_mod_gutter_bg))
+                } else if added {
+                    (Some(p.diff_add_bg), Some(p.diff_add_gutter_bg))
+                } else {
+                    (None, None)
+                };
+                let mid_bg = if modify {
+                    Some(p.diff_mod_inline)
+                } else if deleted {
+                    Some(p.diff_del_gutter_bg)
+                } else if added {
+                    Some(p.diff_add_gutter_bg)
+                } else {
+                    None
+                };
+                let empty_bg = p.surface2.opacity(0.35);
+                h_flex()
+                    .items_center()
+                    .h(line_height)
+                    .w_full()
+                    .font(editor_font(mono.clone()))
+                    .text_size(font_size)
+                    .line_height(line_height)
+                    .child(match old {
+                        Some(cell) => render_git_diff_cell(
+                            Some(cell.lineno),
+                            Some(&cell.text),
+                            false,
+                            Some(cell.index),
+                            old_inline,
+                            model,
+                            left_code,
+                            left_gutter,
+                            true,
+                            font_size,
+                            line_height,
+                            p,
+                        ),
+                        None => render_git_diff_cell(
+                            None,
+                            None,
+                            false,
+                            None,
+                            &[],
+                            model,
+                            Some(empty_bg),
+                            Some(empty_bg),
+                            false,
+                            font_size,
+                            line_height,
+                            p,
+                        ),
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(28.))
+                            .h_full()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(p.border.opacity(0.45))
+                            .when_some(mid_bg, |this, bg| this.bg(bg)),
+                    )
+                    .child(match new {
+                        Some(cell) => render_git_diff_cell(
+                            Some(cell.lineno),
+                            Some(&cell.text),
+                            true,
+                            Some(cell.index),
+                            new_inline,
+                            model,
+                            right_code,
+                            right_gutter,
+                            true,
+                            font_size,
+                            line_height,
+                            p,
+                        ),
+                        None => render_git_diff_cell(
+                            None,
+                            None,
+                            true,
+                            None,
+                            &[],
+                            model,
+                            Some(empty_bg),
+                            Some(empty_bg),
+                            false,
+                            font_size,
+                            line_height,
+                            p,
+                        ),
+                    })
+                    .into_any_element()
+            }
+        }
+    } else {
+        match &view.unified[row_ix] {
+            GitUnifiedRow::Fold { id, count } => {
+                let fold_id = *id;
+                let count = *count;
+                fold_bar(fold_id, count, shell).into_any_element()
+            }
+            GitUnifiedRow::Unchanged {
+                old_no,
+                new_no,
+                text,
+                old_index,
+                new_index,
+                range: _,
+            } => {
+                let _ = (old_index, new_index);
+                h_flex()
+                    .items_center()
+                    .h(line_height)
+                    .w_full()
+                    .font(editor_font(mono.clone()))
+                    .text_size(font_size)
+                    .line_height(line_height)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .pr(px(8.))
+                            .text_align(gpui::TextAlign::Right)
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted.opacity(0.85))
+                            .child(format!("{old_no:>4}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .pr(px(8.))
+                            .text_align(gpui::TextAlign::Right)
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted.opacity(0.85))
+                            .child(format!("{new_no:>4}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .text_color(p.fg_muted)
+                            .child(" "),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .pl(px(6.))
+                            .text_color(p.fg2)
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
+            GitUnifiedRow::Removed {
+                old_no,
+                text,
+                old_index,
+                range: _,
+                inline,
+            } => {
+                let syntax = diff_line_highlights(model, false, *old_index);
+                let highlights =
+                    merge_line_highlights(text.len(), &syntax, inline, p.diff_mod_inline);
+                h_flex()
+                    .items_center()
+                    .h(line_height)
+                    .w_full()
+                    .bg(p.diff_del_bg)
+                    .font(editor_font(mono.clone()))
+                    .text_size(font_size)
+                    .line_height(line_height)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .pr(px(8.))
+                            .text_align(gpui::TextAlign::Right)
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted.opacity(0.85))
+                            .bg(p.diff_del_gutter_bg)
+                            .child(format!("{old_no:>4}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .h_full()
+                            .bg(p.diff_del_gutter_bg),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .text_color(p.danger)
+                            .bg(p.diff_del_gutter_bg)
+                            .child("−"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .pl(px(6.))
+                            .text_color(p.fg)
+                            .child(StyledText::new(text.clone()).with_highlights(highlights)),
+                    )
+                    .into_any_element()
+            }
+            GitUnifiedRow::Added {
+                new_no,
+                text,
+                new_index,
+                range: _,
+                inline,
+            } => {
+                let syntax = diff_line_highlights(model, true, *new_index);
+                let highlights =
+                    merge_line_highlights(text.len(), &syntax, inline, p.diff_mod_inline);
+                h_flex()
+                    .items_center()
+                    .h(line_height)
+                    .w_full()
+                    .bg(p.diff_add_bg)
+                    .font(editor_font(mono.clone()))
+                    .text_size(font_size)
+                    .line_height(line_height)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .h_full()
+                            .bg(p.diff_add_gutter_bg),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .pr(px(8.))
+                            .text_align(gpui::TextAlign::Right)
+                            .text_size(px(11.))
+                            .text_color(p.fg_muted.opacity(0.85))
+                            .bg(p.diff_add_gutter_bg)
+                            .child(format!("{new_no:>4}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .text_color(p.success)
+                            .bg(p.diff_add_gutter_bg)
+                            .child("+"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .pl(px(6.))
+                            .text_color(p.fg)
+                            .child(StyledText::new(text.clone()).with_highlights(highlights)),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
 }
 
 /// 括号匹配：返回光标处括号及匹配括号的 UTF-8 字节范围（无匹配时为空）。
@@ -11369,40 +15379,34 @@ impl AppShell {
         );
     }
 
-    fn prompt_rename(
-        &mut self,
-        path: PathBuf,
-        relative: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn prompt_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let is_dir = path.is_dir();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
         self.open_prompt(
-            "重命名（相对工作区的路径）",
-            "新路径",
-            &relative,
+            "重命名",
+            "新名称",
+            &name,
             PromptAction::Rename(path),
             window,
             cx,
         );
+        // 文件默认只选中主文件名（不含扩展名），文件夹选中整个名称
+        let select_len = if is_dir {
+            name.len()
+        } else {
+            name.rsplit_once('.')
+                .filter(|(stem, _)| !stem.is_empty())
+                .map(|(stem, _)| stem.len())
+                .unwrap_or(name.len())
+        };
+        self.prompt_input
+            .update(cx, |state, cx| state.set_selected_range(0..select_len, cx));
     }
 
-    fn prompt_new_file_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.root().is_none() {
-            self.prompt_open_folder(cx);
-            return;
-        }
-        let path_label = format!("新建文件 → {}", self.prompt_target_path(&base));
-        self.open_prompt_with_dynamic_title(
-            path_label,
-            "文件名，如 NewFile.java",
-            "",
-            PromptAction::NewFile(base),
-            window,
-            cx,
-        );
-    }
-
-    /// 新建目标目录的可读路径（工作区相对路径前补项目名）。
+    /// 新建目标目录的可读路径（工作区相对路径前补工作区名）。
     fn prompt_target_path(&self, base: &str) -> String {
         let root_name = self.workspace.name();
         if base.is_empty() {
@@ -11410,22 +15414,6 @@ impl AppShell {
         } else {
             format!("{root_name}/{base}/")
         }
-    }
-
-    fn prompt_new_folder_in(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.root().is_none() {
-            self.prompt_open_folder(cx);
-            return;
-        }
-        let path_label = format!("新建文件夹 → {}", self.prompt_target_path(&base));
-        self.open_prompt_with_dynamic_title(
-            path_label,
-            "文件夹名，如 new-folder",
-            "",
-            PromptAction::NewFolder(base),
-            window,
-            cx,
-        );
     }
 
     fn prompt_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -11563,19 +15551,36 @@ impl AppShell {
                     }
                 }
             }
-            PromptAction::Rename(path) => match self.workspace.rename(&path, &value) {
-                Ok(_) => {
-                    self.workspace.refresh_file_index();
-                    for tab in &mut self.tabs {
-                        if tab.path.as_deref() == Some(path.as_path())
-                            && let Some(root) = self.workspace.root().map(Path::to_path_buf)
-                        {
-                            tab.path = Some(root.join(&value));
+            // 输入的是新名称，拼接原所在目录得到新路径
+            PromptAction::Rename(path) => {
+                let parent = path
+                    .parent()
+                    .and_then(|parent| {
+                        parent
+                            .strip_prefix(self.workspace.root().unwrap_or(&path))
+                            .ok()
+                    })
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let new_relative = if parent.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{parent}/{}", value.trim_start_matches(['/', '\\']))
+                };
+                match self.workspace.rename(&path, &new_relative) {
+                    Ok(_) => {
+                        self.workspace.refresh_file_index();
+                        for tab in &mut self.tabs {
+                            if tab.path.as_deref() == Some(path.as_path())
+                                && let Some(root) = self.workspace.root().map(Path::to_path_buf)
+                            {
+                                tab.path = Some(root.join(&new_relative));
+                            }
                         }
                     }
+                    Err(err) => self.show_toast(format!("重命名失败：{err}")),
                 }
-                Err(err) => self.show_toast(format!("重命名失败：{err}")),
-            },
+            }
             PromptAction::NewBranch => {
                 let Some(root) = self.git.root.clone() else {
                     return;
@@ -11585,7 +15590,7 @@ impl AppShell {
                         self.git.feedback = Some(format!("已切换到新分支 {value}"));
                         self.refresh_git(cx);
                     }
-                    Err(err) => self.git.feedback = Some(format!("新建分支失败：{err}")),
+                    Err(err) => self.show_error_notification(format!("新建分支失败：{err}")),
                 }
             }
             PromptAction::LspRename => {
@@ -11706,10 +15711,25 @@ impl AppShell {
                     serde_json::json!({ "name": value }),
                     move |shell, result| match result {
                         Ok(_) => shell.git.feedback = Some(format!("已切换到新分支 {value}")),
-                        Err(err) => shell.git.feedback = Some(format!("新建分支失败：{err}")),
+                        Err(err) => shell.show_error_notification(format!("新建分支失败：{err}")),
                     },
                     cx,
                 );
+            }
+            PromptAction::NewBranchFrom(base) => {
+                let Some(root) = self.git.root.clone() else {
+                    return;
+                };
+                match openstark_git::git_cli(&root, &["checkout", "-b", &value, &base]) {
+                    Ok(_) => {
+                        self.git.feedback = Some(format!("已从 {base} 新建并切换到 {value}"));
+                        self.refresh_git(cx);
+                    }
+                    Err(err) => self.show_toast(format!("新建分支失败：{err}")),
+                }
+            }
+            PromptAction::CheckoutRef => {
+                self.checkout_branch_action(value, cx);
             }
         }
         self.prompt_state = None;
@@ -11733,6 +15753,17 @@ impl AppShell {
     }
 
     fn checkout_branch_action(&mut self, name: String, cx: &mut Context<Self>) {
+        self.confirm = Some(ConfirmRequest {
+            title: "签出分支",
+            message: format!("将签出分支 “{name}”。未提交的工作区修改可能会与新分支冲突。"),
+            action: ConfirmAction::CheckoutBranch(name),
+            alternate: None,
+            choose: false,
+        });
+        cx.notify();
+    }
+
+    fn do_checkout_branch_action(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(root) = self.git.root.clone() else {
             return;
         };
@@ -11752,6 +15783,8 @@ impl AppShell {
             self.show_toast(format!("切换分支失败：{err}"));
         }
         self.git.branch_popover = false;
+        self.git.branch_menu = None;
+        self.git.branch_collapsed.clear();
         if self.remote.session.is_none() {
             self.refresh_git(cx);
         }
@@ -11768,7 +15801,7 @@ impl AppShell {
                 serde_json::json!({ "message": "openstark wip" }),
                 |shell, result| match result {
                     Ok(_) => shell.git.feedback = Some("已保存到 Stash".into()),
-                    Err(err) => shell.git.feedback = Some(format!("Stash 失败：{err}")),
+                    Err(err) => shell.show_error_notification(format!("Stash 失败：{err}")),
                 },
                 cx,
             );
@@ -11779,7 +15812,29 @@ impl AppShell {
             Ok(_) => {
                 self.git.feedback = Some("已保存到 Stash".into());
             }
-            Err(err) => self.git.feedback = Some(format!("Stash 失败：{err}")),
+            Err(err) => self.show_error_notification(format!("Stash 失败：{err}")),
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    fn git_stage_all_action(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
+        if self.remote.session.is_some() {
+            self.call_remote_git(
+                "git_stage_all",
+                serde_json::json!({ "root": root.to_string_lossy() }),
+                |shell, result| {
+                    if let Err(err) = result {
+                        shell.show_error_notification(format!("暂存失败：{err}"));
+                    }
+                },
+                cx,
+            );
+        } else if let Err(err) = openstark_git::stage_all(&root) {
+            self.show_error_notification(format!("暂存失败：{err}"));
         }
         self.refresh_git(cx);
         cx.notify();
@@ -11828,7 +15883,7 @@ impl AppShell {
                 serde_json::json!({ "file": file }),
                 move |shell, result| match result {
                     Ok(_) => shell.git.feedback = Some(format!("已回滚 {file}")),
-                    Err(err) => shell.git.feedback = Some(format!("回滚失败：{err}")),
+                    Err(err) => shell.show_error_notification(format!("回滚失败：{err}")),
                 },
                 cx,
             );
@@ -11837,7 +15892,7 @@ impl AppShell {
         }
         match openstark_git::rollback_file(&root, &file) {
             Ok(()) => self.git.feedback = Some(format!("已回滚 {file}")),
-            Err(err) => self.git.feedback = Some(format!("回滚失败：{err}")),
+            Err(err) => self.show_error_notification(format!("回滚失败：{err}")),
         }
         self.refresh_git(cx);
         cx.notify();
@@ -11845,9 +15900,9 @@ impl AppShell {
 }
 
 impl AppShell {
-    // ---- 会话恢复 / 最近项目 / 升级检查 ----
+    // ---- 会话恢复 / 最近工作区 / 升级检查 ----
 
-    /// 保存当前会话（工作区、打开文件、激活文件、最近项目）到 `data/state/session.toml`。
+    /// 保存当前会话（工作区、打开文件、激活文件、最近工作区）到 `data/state/session.toml`。
     pub fn persist_session(&mut self) {
         let Some(data_dir) = &self.data_dir else {
             return;
@@ -11910,7 +15965,7 @@ impl AppShell {
         }
     }
 
-    /// 记录最近项目（打开文件夹时调用）。
+    /// 记录最近工作区（打开文件夹时调用）。
     fn remember_recent(&mut self, root: &Path) {
         self.session.touch_recent(root);
         if let Some(data_dir) = &self.data_dir {
@@ -12439,7 +16494,7 @@ impl AppShell {
                         .soft_wrap(editor_settings.word_wrap)
                         .folding(true)
                         .line_number(true)
-                        .searchable(true)
+                        .searchable(false)
                         .auto_close(editor_settings.auto_close_brackets)
                         .smart_indent(editor_settings.smart_indent)
                         .default_value(text)
@@ -12507,7 +16562,7 @@ impl AppShell {
                 .soft_wrap(editor_settings.word_wrap)
                 .folding(true)
                 .line_number(true)
-                .searchable(true)
+                .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
                 .default_value(text)
@@ -12671,7 +16726,7 @@ impl AppShell {
                         .join(", ")
                 ));
             }
-            Err(err) => self.git.feedback = Some(format!("变基失败：{err}")),
+            Err(err) => self.show_error_notification(format!("变基失败：{err}")),
         }
         self.refresh_git(cx);
         cx.notify();
@@ -12683,7 +16738,7 @@ impl AppShell {
         };
         match openstark_git::rebase_abort(&root) {
             Ok(()) => self.git.feedback = Some("变基已中止".into()),
-            Err(err) => self.git.feedback = Some(format!("中止变基失败：{err}")),
+            Err(err) => self.show_error_notification(format!("中止变基失败：{err}")),
         }
         self.refresh_git(cx);
         cx.notify();
@@ -12713,7 +16768,7 @@ impl AppShell {
                         .join(", ")
                 ));
             }
-            Err(err) => self.git.feedback = Some(format!("cherry-pick 失败：{err}")),
+            Err(err) => self.show_error_notification(format!("cherry-pick 失败：{err}")),
         }
         self.refresh_git(cx);
         cx.notify();
@@ -12863,7 +16918,7 @@ impl AppShell {
     }
 }
 
-/// 最近项目列表是否为空。
+/// 最近工作区列表是否为空。
 fn settings_recent_is_empty(session: &SessionState) -> bool {
     session.recent_projects.is_empty()
 }
@@ -12883,6 +16938,7 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 统一由当前状态推导预览窗口显隐（浮层出现/消失、标签切换都会在这里生效）
         self.sync_preview_visibility(cx);
+        self.viewport_height = f32::from(window.viewport_size().height);
         if self.pending_split || self.pending_split_right.is_some() {
             self.apply_pending_split(window, cx);
         }
@@ -12914,6 +16970,9 @@ impl Render for AppShell {
         if self.pending_clear_commit_message {
             self.pending_clear_commit_message = false;
             self.git_message.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+            self.git_sidebar_message.update(cx, |state, cx| {
                 state.set_value("", window, cx);
             });
         }
@@ -13133,13 +17192,15 @@ impl Render for AppShell {
                                     )),
                             );
                         }
+                        let find_bar = self.render_find_bar(p, window, cx);
                         let mut page = div()
                             .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(header_row);
+                            .child(header_row)
+                            .child(find_bar);
                         let blame = self.render_blame_column(p, cx);
                         let editor_pane =
                             div()
@@ -14311,12 +18372,55 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| {
                 this.toggle_blame(cx);
             }))
+            .on_action(cx.listener(|this, _: &InputSearch, window, cx| {
+                this.open_find_bar(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InputReplace, window, cx| {
+                this.open_find_bar(true, window, cx);
+            }))
+            .on_drag_move::<NotifResize>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<NotifResize>, _, cx| {
+                    if let Some((origin_x, origin_y, origin_w, origin_h, axis)) =
+                        this.notif_resize_origin
+                    {
+                        let dx = f32::from(event.event.position.x) - origin_x;
+                        let dy = f32::from(event.event.position.y) - origin_y;
+                        let mut next_w = origin_w;
+                        let mut next_h = origin_h;
+                        if axis == 0 || axis == 2 {
+                            next_w = (origin_w + dx).clamp(240., 760.);
+                        }
+                        if axis == 1 || axis == 2 {
+                            next_h = (origin_h - dy).clamp(200., 640.);
+                        }
+                        if (next_w - this.notif_size.0).abs() > 0.5
+                            || (next_h - this.notif_size.1).abs() > 0.5
+                        {
+                            this.notif_size = (next_w, next_h);
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
+            .on_drag_move::<SidebarDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<SidebarDrag>, _, cx| {
+                    if let Some((origin_x, origin_width)) = this.sidebar_drag_origin {
+                        let next = (origin_width + f32::from(event.event.position.x) - origin_x)
+                            .clamp(180., 460.);
+                        if (next - this.sidebar_width).abs() > 0.5 {
+                            this.sidebar_width = next;
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     // 标签栏内的点击（标签、更多标签按钮）不在这里关闭下拉，
                     // 否则会在按钮 on_click 之前把刚打开的下拉立刻复位。
                     let in_tabbar = f32::from(event.position.y) <= TABBAR_HEIGHT;
+                    this.notif_resize_origin = None;
                     if this.notifications_open {
                         this.notifications_open = false;
                         this.sync_preview_visibility(cx);
@@ -14324,6 +18428,10 @@ impl Render for AppShell {
                     }
                     if this.context_menu.is_some() {
                         this.context_menu = None;
+                        cx.notify();
+                    }
+                    if this.git.diff_menu_open {
+                        this.git.diff_menu_open = false;
                         cx.notify();
                     }
                     if this.tab_overflow_open && !in_tabbar {
@@ -14490,6 +18598,9 @@ impl Render for AppShell {
         }
         if self.overlay != OverlayMode::None {
             root = root.child(self.render_overlay(p, cx));
+        }
+        if self.git.branch_popover {
+            root = root.child(self.render_branch_popup(p, window, cx));
         }
 
         if let Some(locations) = self.references.clone() {
@@ -14665,33 +18776,86 @@ impl Render for AppShell {
             root = root.child(prompt_el);
         }
 
+        if self.workspace_switch.is_some() {
+            let dialog = self.render_workspace_switch_dialog(p, cx);
+            root = root.child(dialog);
+        }
+
+        if let Some(request) = self.confirm.clone() {
+            root = root.child(self.render_confirm_dialog(request, p, cx));
+        }
+
         if let Some(toast) = self.toast.as_ref() {
+            let title = toast.title.clone();
             let message = toast.message.clone();
+            let expanded = toast.expanded;
+            let long = notification_is_long(&message);
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(ui_px(12.))
+                        .text_color(p.fg2)
+                        .child(if expanded {
+                            message.clone()
+                        } else {
+                            notification_preview(&message)
+                        }),
+                );
+            if long {
+                body = body.child(
+                    div()
+                        .id("toast-toggle")
+                        .self_start()
+                        .text_size(ui_px(11.))
+                        .text_color(p.accent_text)
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(toast) = this.toast.as_mut() {
+                                toast.expanded = !toast.expanded;
+                                if !toast.expanded {
+                                    toast.expires_at =
+                                        std::time::Instant::now() + Duration::from_millis(3200);
+                                }
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(if expanded { "收起" } else { "展开" }),
+                );
+            }
             let toast_el = div()
                 .id("toast")
                 .absolute()
                 .top(px(TABBAR_HEIGHT + 8.))
                 .right(px(20.))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(8.))
                 .px(px(12.))
-                .py(px(8.))
+                .py(px(9.))
+                .w(px(360.))
                 .rounded(px(12.))
                 .bg(p.surface3)
                 .border_1()
                 .border_color(p.border)
+                .shadow_lg()
                 .text_color(p.fg)
                 .text_size(ui_px(12.))
                 .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.toast = None;
-                        cx.notify();
-                    }),
-                )
-                .child(message)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(body)
                 .child(
                     div()
                         .id("toast-close")
@@ -14736,8 +18900,12 @@ struct UpgradeDownloadState {
 
 /// 右上角浮动通知状态。
 struct ToastState {
-    /// 通知文本。
+    /// 通知标题。
+    title: String,
+    /// 通知内容。
     message: String,
+    /// 是否展开查看全部。
+    expanded: bool,
     /// 自动关闭时间点。
     expires_at: std::time::Instant,
 }
@@ -14746,10 +18914,27 @@ struct ToastState {
 struct NotificationEntry {
     /// 唯一编号。
     id: u64,
-    /// 通知文本。
+    /// 通知标题。
+    title: String,
+    /// 通知内容。
     text: String,
     /// 本地时间（HH:MM）。
     time: String,
+    /// 是否展开查看全部。
+    expanded: bool,
+}
+
+/// 通知弹层拖动改尺寸载荷。
+#[derive(Clone, Copy)]
+struct NotifResize;
+
+/// 通知弹层拖动改尺寸时的空预览。
+struct NotifResizePreview;
+
+impl Render for NotifResizePreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 /// 更新说明的轻量 Markdown 块（标题 / 列表项 / 段落 / 空行）。
@@ -14978,8 +19163,19 @@ fn local_time_hm() -> String {
 enum ContextMenuKind {
     /// 资源管理器文件/文件夹。
     Tree { path: PathBuf, is_dir: bool },
+    /// 资源管理器空白处（作用于工作区根目录）。
+    TreeRoot,
     /// 标签页。
     Tab { index: usize },
+    /// Git 侧栏更改列表中的文件。
+    GitChange { file: String },
+}
+
+/// 待确认的切换工作区目标。
+#[derive(Clone)]
+enum WorkspaceTarget {
+    Local(PathBuf),
+    Remote(RemoteConnection),
 }
 
 /// 右键菜单状态（窗口坐标）。

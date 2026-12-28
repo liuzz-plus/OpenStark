@@ -138,7 +138,7 @@ pub enum RemoteStatus {
     Local,
     /// 正在连接（显示目标名称）。
     Connecting(String),
-    /// 已连接（显示 `SSH host · 项目` 这类标识）。
+    /// 已连接（显示 `SSH host · 工作区` 这类标识）。
     Connected(String),
 }
 
@@ -348,6 +348,9 @@ pub fn to_file_diff(diff: &RemoteFileDiff) -> openstark_git::FileDiff {
         additions: diff.additions,
         deletions: diff.deletions,
         lines: diff.lines.iter().map(to_diff_line).collect(),
+        old_text: diff.old_text.clone(),
+        new_text: diff.new_text.clone(),
+        head_id: diff.head_id.clone(),
     }
 }
 
@@ -387,6 +390,7 @@ pub fn to_branches(branches: &[RemoteBranch]) -> Vec<openstark_git::BranchInfo> 
             remote: branch.remote,
             is_head: branch.is_head,
             tag: branch.tag,
+            upstream: branch.upstream.clone(),
         })
         .collect()
 }
@@ -435,6 +439,11 @@ pub fn to_search_hits(hits: Vec<RemoteHit>) -> Vec<openstark_search::SearchHit> 
             path: PathBuf::from(hit.path),
             line_number: hit.line_number,
             line: hit.line,
+            ranges: hit
+                .ranges
+                .into_iter()
+                .map(|(start, end)| start..end)
+                .collect(),
         })
         .collect()
 }
