@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
-## [0.0.12] - 2026-12-28
+## [0.0.13] - 2026-12-28
 
 ### Added
 
