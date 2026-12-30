@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{font-family:system-ui;background:#f5f6f8;color:#17191d;padding:24px;margin:0}
+h2{font-size:13px;margin:24px 0 8px}
+.row{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.box{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:#666}
+.dark{background:#1b1d22;padding:16px;border-radius:12px}
+.dark .box{color:#aaa}
+</style></head><body>
+<h2>产品系列图标（亮底）</h2><div class="row dark" id="r1"></div>
+<h2>产品系列图标（暗底）</h2><div class="row" id="r2"></div>
+<script>
+const codes = ['os','osb','osc'];
+const sizes = [16,20,24,32,48,64,128];
+const names = { os: 'OpenStark', osb: 'OpenStark-Bus', osc: 'OpenStark-Cache' };
+for (const target of ['r1','r2']) for (const c of codes) {
+  const box = document.createElement('div'); box.className='box';
+  const inner = document.createElement('div'); inner.style.display='flex'; inner.style.gap='8px'; inner.style.alignItems='flex-end';
+  for (const s of sizes) {
+    const src = s <= 20 ? `app-${c}-small.svg` : `app-${c}.svg`;
+    const img = document.createElement('img'); img.src = `brand/${src}`; img.width=s; img.height=s; img.style.display='block';
+    const wrap = document.createElement('div'); wrap.style.textAlign='center'; wrap.style.fontSize='10px';
+    wrap.appendChild(img); wrap.appendChild(document.createTextNode(s+'px')); inner.appendChild(wrap);
+  }
+  box.appendChild(inner); box.appendChild(document.createTextNode(names[c]));
+  document.getElementById(target).appendChild(box);
+}
+</script></body></html>

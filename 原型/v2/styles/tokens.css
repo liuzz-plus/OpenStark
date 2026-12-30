@@ -1,0 +1,181 @@
+/* OpenStark 原型 v2 视觉基线：极简浅色 —— 统一近白画布、白色面板与 1px 边框区分区域、单一可配置强调色（默认克莱因蓝） */
+:root {
+  color-scheme: light;
+  --font-ui: "Noto Sans SC", "PingFang SC", "SF Pro Text", "HarmonyOS Sans SC", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, "Microsoft YaHei Mono", monospace;
+  --font-symbol: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  --sp-1: 2px; --sp-2: 4px; --sp-3: 8px; --sp-4: 12px; --sp-5: 16px; --sp-6: 20px; --sp-7: 24px; --sp-8: 32px;
+
+  --r-sm: 3px; --r-md: 5px; --r-lg: 7px; --r-xl: 9px;
+
+  --bg: #ffffff;            /* 全局统一浅色底 */
+  --bg-subtle: #ffffff;     /* 画布与面板同色，靠边框区分 */
+  --bg-panel: #ffffff;
+  --bg-raised: #ffffff;
+  --bg-inset: #eef1f6;      /* 内嵌区域：代码块、分段轨道、表格头、填充输入 */
+  --bg-hover: #f4f6fc;      /* 悬停底色 */
+  --bg-active: #e8eefc;     /* 激活底色 */
+  --border: #e1e7f3;
+  --border-strong: #c5d0e4;
+
+  --fg: #141a24;
+  --fg-2: #465061;
+  --fg-muted: #7a879c;
+  --fg-inverse: #ffffff;
+
+  /* 强调色：单一 seed，默认克莱因蓝；其余由 seed 派生 */
+  --accent: #002FA7;
+  --accent-hover: color-mix(in oklab, var(--accent) 86%, #000);
+  --accent-text: color-mix(in oklab, var(--accent) 88%, #000);
+  --accent-soft: color-mix(in oklab, var(--accent) 10%, var(--bg));
+  --accent-soft-strong: color-mix(in oklab, var(--accent) 16%, var(--bg));
+
+  --success: #1a7f37;
+  --success-soft: color-mix(in oklab, var(--success) 13%, var(--bg));
+  --warn: #9a5b00;
+  --warn-soft: color-mix(in oklab, var(--warn) 14%, var(--bg));
+  --danger: #c22b2b;
+  --danger-soft: color-mix(in oklab, var(--danger) 12%, var(--bg));
+
+  /* Git 文件状态色：已跟踪变更绿、未跟踪红、排除/忽略黄、删除灰、冲突红加粗 */
+  --git-modified: #1a7f37;
+  --git-added: #15803d;
+  --git-untracked: #c22b2b;
+  --git-deleted: #7a879c;
+  --git-conflict: #c22b2b;
+  --git-ignored: #9a6700;
+  --git-ignored: #9a6700;
+  --row-selected: #eef0f4;
+  /* 文件夹图标：普通/隐藏/github 灰，源码根蓝，测试根绿，排除目录黄 */
+  --folder-fill: #eef0f4; --folder-stroke: #b8bfca;
+  --folder-source-fill: #eef3fb; --folder-source-stroke: #6f9be6;
+  --folder-test-fill: #eef6ef; --folder-test-stroke: #67ad79;
+  --folder-excluded-fill: #fbf6e3; --folder-excluded-stroke: #d4a72c;
+
+  --syn-keyword: #9a2c8f;
+  --syn-string: #a63a14;
+  --syn-number: #1155a3;
+  --syn-type: #0b6a7c;
+  --syn-func: #1f4fa8;
+  --syn-prop: #6d3a9e;
+  --syn-tag: #93430a;
+  --syn-punct: #5b626d;
+  --syn-comment: #7a818c;
+
+  --diff-add-bg: #dff3e4;
+  --diff-add-gutter: #c4e6cd;
+  --diff-del-bg: #fbdfdd;
+  --diff-del-gutter: #f0c2be;
+  --diff-mod-bg: color-mix(in oklab, var(--accent) 7%, var(--bg));
+  --diff-mod-gutter: color-mix(in oklab, var(--accent) 14%, var(--bg));
+  --find-bg: #ffe9a3;
+  --select-bg: color-mix(in oklab, var(--accent) 24%, var(--bg));
+
+  /* 窗口外框（桌面画布上浮起的应用窗口） */
+  --desk-bg: #e9edf5;
+  --win-border: #c9d1de;
+  --win-shadow: 0 18px 50px rgba(28, 38, 62, 0.18), 0 2px 8px rgba(28, 38, 62, 0.08);
+
+  --scroll-thumb: rgba(100, 116, 139, 0.34);
+  --scroll-thumb-hover: rgba(100, 116, 139, 0.55);
+
+  --shadow-float: 0 16px 44px rgba(28, 38, 62, 0.16), 0 2px 6px rgba(28, 38, 62, 0.06);
+  --shadow-card: 0 1px 3px rgba(28, 38, 62, 0.06), 0 4px 14px rgba(28, 38, 62, 0.04);
+  --shadow-sm: 0 1px 2px rgba(28, 38, 62, 0.08);
+  --overlay-bg: rgba(20, 26, 36, 0.32);
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --t-fast: 90ms;
+  --t-base: 150ms;
+
+  --rail-w: 52px;
+  --sidebar-w: 280px;
+  --status-h: 24px;
+  --tabbar-h: 36px;
+  --subbar-h: 32px;
+
+  /* 尺寸：界面三档 13/12/11，代码区独立两档 14/12 */
+  --ui-font: 13px;
+  --ui-font-sm: 12px;
+  --ui-font-xs: 11px;
+  --code-font: 13px;
+  --code-gutter-font: 12px;
+  --tree-row-h: 28px;
+  --list-row-h: 30px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1e24;
+  --bg-subtle: #1c1e24;
+  --bg-panel: #1c1e24;
+  --bg-raised: #23262d;
+  --bg-inset: #17191e;
+  --bg-hover: #262a33;
+  --bg-active: #303643;
+  --border: #2e323c;
+  --border-strong: #4a5160;
+
+  --fg: #eceef3;
+  --fg-2: #bdc4d2;
+  --fg-muted: #7e8797;
+  --fg-inverse: #14161a;
+
+  --accent: #002FA7;
+  --accent-hover: color-mix(in oklab, var(--accent) 82%, #fff);
+  --accent-text: color-mix(in oklab, var(--accent) 62%, #fff);
+  --accent-soft: color-mix(in oklab, var(--accent) 24%, var(--bg));
+  --accent-soft-strong: color-mix(in oklab, var(--accent) 34%, var(--bg));
+
+  --success: #5cc27a;
+  --success-soft: color-mix(in oklab, var(--success) 16%, var(--bg));
+  --warn: #e0a24a;
+  --warn-soft: color-mix(in oklab, var(--warn) 16%, var(--bg));
+  --danger: #f07a76;
+  --danger-soft: color-mix(in oklab, var(--danger) 16%, var(--bg));
+
+  --git-modified: #5cc27a;
+  --git-added: #6bd08a;
+  --git-untracked: #f07a76;
+  --git-deleted: #9aa3b2;
+  --git-conflict: #f07a76;
+  --git-ignored: #e0b04a;
+  --git-ignored: #e0b04a;
+  --row-selected: #2a3140;
+  --folder-fill: #343b49; --folder-stroke: #647086;
+  --folder-source-fill: #263449; --folder-source-stroke: #6f9be6;
+  --folder-test-fill: #24382c; --folder-test-stroke: #67ad79;
+  --folder-excluded-fill: #3a3220; --folder-excluded-stroke: #d4a72c;
+
+  --syn-keyword: #d98fd6;
+  --syn-string: #f2a277;
+  --syn-number: #7fb0f2;
+  --syn-type: #63c5d6;
+  --syn-func: #86b4f5;
+  --syn-prop: #c39ae6;
+  --syn-tag: #e5a76d;
+  --syn-punct: #9aa2af;
+  --syn-comment: #79818f;
+
+  --diff-add-bg: #1f3527;
+  --diff-add-gutter: #294634;
+  --diff-del-bg: #3a2222;
+  --diff-del-gutter: #4e2d2d;
+  --diff-mod-bg: color-mix(in oklab, var(--accent) 14%, var(--bg));
+  --diff-mod-gutter: color-mix(in oklab, var(--accent) 24%, var(--bg));
+  --find-bg: #4d4215;
+  --select-bg: color-mix(in oklab, var(--accent) 36%, var(--bg));
+
+  --desk-bg: #0e1014;
+  --win-border: #363c48;
+  --win-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+
+  --scroll-thumb: rgba(148, 163, 184, 0.32);
+  --scroll-thumb-hover: rgba(148, 163, 184, 0.5);
+
+  --shadow-float: 0 16px 44px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3), 0 4px 14px rgba(0, 0, 0, 0.18);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --overlay-bg: rgba(0, 0, 0, 0.55);
+}

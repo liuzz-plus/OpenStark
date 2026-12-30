@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenStark 可交互原型 v2</title>
+<link rel="icon" type="image/svg+xml" href="brand/app-os-small.svg">
+<style>
+@font-face { font-family: "Noto Sans SC"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/NotoSansSC-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Noto Sans SC"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/NotoSansSC-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Noto Sans SC"; font-weight: 600 700; font-style: normal; font-display: swap; src: url("fonts/NotoSansSC-SemiBold.ttf") format("truetype"); }
+</style>
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/base.css">
+<link rel="stylesheet" href="styles/components.css">
+</head>
+<body>
+<div id="app" data-focus="false">
+  <div class="focus-bar" id="focus-bar"></div>
+  <div class="app-body">
+    <nav class="rail" id="rail" aria-label="应用工具栏"></nav>
+    <aside class="sidebar" id="sidebar" aria-label="侧栏"></aside>
+    <div class="main-col">
+      <main class="main" id="main">
+        <div class="tabs-row"><div class="tabs" id="tabs" role="tablist" aria-label="标签页"></div></div>
+        <div class="subbar" id="subbar" hidden></div>
+        <div id="main-view" style="display:flex;flex-direction:column;flex:1;min-height:0;min-width:0"></div>
+      </main>
+      <section class="problems-dock" id="problems-dock" hidden aria-label="问题面板"></section>
+      <footer class="statusbar" id="statusbar"></footer>
+    </div>
+  </div>
+</div>
+
+<div class="toast-host" id="toast-host" aria-live="polite"></div>
+<div id="proto-root"></div>
+
+<script src="brand/brand.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/file-icons.js"></script>
+<script src="js/java-icon.js"></script>
+<script src="js/data.js"></script>
+<script src="js/core.js"></script>
+<script src="js/panels.js"></script>
+<script src="js/views/editor.js"></script>
+<script src="js/views/preview.js"></script>
+<script src="js/views/git.js"></script>
+<script src="js/views/kb.js"></script>
+<script src="js/views/terminal.js"></script>
+<script src="js/views/connections.js"></script>
+<script src="js/views/db.js"></script>
+<script src="js/problems.js"></script>
+<script src="js/views/settings.js"></script>
+<script src="js/boot.js"></script>
+</body>
+</html>
