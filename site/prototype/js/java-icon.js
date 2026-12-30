@@ -1,0 +1,1 @@
+window.OpenStarkJavaIcon = "<svg class=\"fi\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect x=\"1\" y=\"1\" width=\"14\" height=\"14\" rx=\"3\" fill=\"#e8513a\"/><path d=\"M8.6 3.2h2.2v6.1c0 1.8-.9 2.9-2.9 2.9-1.4 0-2.4-.7-2.7-2.1l1.7-.5c.2.6.4.9.9.9.6 0 .8-.4.8-1.2V3.2Z\" fill=\"#fff\"/></svg>\n";
