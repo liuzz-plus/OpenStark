@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenStark — Windows 桌面代码编辑器</title>
-<meta name="description" content="OpenStark 是面向 Java 全栈开发的 Windows 桌面代码编辑器：Rust + GPUI 原生渲染，内置 LSP、IDEA 风格 Git、终端、SSH/WSL 远端与知识库，不做扩展机制。">
+<meta name="description" content="OpenStark 是面向 Java 全栈开发的 Windows 桌面客户端编辑器：Rust + GPUI 原生渲染，内置 LSP、IDEA 风格 Git、终端、数据库、连接与知识库，不做扩展机制。">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <style>
   :root {
@@ -332,13 +332,13 @@
       <div>
         <p class="eyebrow">Windows · Java 全栈 · 单文件安装</p>
         <h1 id="hero-title">把日常开发，收进一个轻量编辑器。</h1>
-        <p class="lead">给 Java 全栈程序员自用的 Windows 桌面代码编辑器：Rust 与 GPUI 直接绘制界面，补全、Git、终端、SSH/WSL 与知识库全部内置，不装插件，也不带运行时。</p>
+        <p class="lead">给 Java 全栈程序员自用的 Windows 桌面客户端编辑器：极简、极速，可替代记事本与 Notepad++；Rust 与 GPUI 直接绘制界面，补全、Git、终端、数据库、连接与知识库全部内置，不装插件，也不带运行时。</p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.13/OpenStark-0.0.13-x64.msi">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M505.7 661c3.2 4.1 9.4 4.1 12.6 0l112-141.7c4.1-5.2 0.4-12.9-6.3-12.9h-74.1V168c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v338.3H400c-6.7 0-10.4 7.7-6.3 12.9l112 141.8zM878 626h-60c-4.4 0-8 3.6-8 8v154H214V634c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v198c0 17.7 14.3 32 32 32h684c17.7 0 32-14.3 32-32V634c0-4.4-3.6-8-8-8z" /></svg>
             下载 v0.0.13 安装包
           </a>
-          <a class="btn btn-secondary" href="prototype.html">
+          <a class="btn btn-secondary" href="prototype/">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M928 140H96c-17.7 0-32 14.3-32 32v496c0 17.7 14.3 32 32 32h380v112H304c-8.8 0-16 7.2-16 16v48c0 4.4 3.6 8 8 8h432c4.4 0 8-3.6 8-8v-48c0-8.8-7.2-16-16-16H548V700h380c17.7 0 32-14.3 32-32V172c0-17.7-14.3-32-32-32z m-40 488H136V212h752v416z" /></svg>
             打开可交互原型
           </a>
@@ -346,8 +346,8 @@
         <p class="hero-meta"><span>Windows 10/11 x64</span><span>MSI 约 14 MB</span><span>Gitee 镜像下载</span><span>开源</span></p>
       </div>
       <figure class="shot">
-        <img src="assets/screenshot-editor.webp" width="1280" height="800" alt="OpenStark 编辑器界面：左侧资源管理器列出 order-service 工程，中间打开 OrderService.java 与 Order.java 两个标签，底部状态栏显示本地工作区与 Java。">
-        <figcaption>编辑：资源管理器、多标签与括号匹配</figcaption>
+        <img src="assets/screenshot-editor.webp" width="1440" height="900" alt="OpenStark 编辑器界面：左侧资源管理器列出 order-service 工程，编辑区打开 OrderService.java 与 OrderController.java，底部状态栏显示问题计数、语法模式与内存。">
+        <figcaption>编辑：资源管理器、多标签与诊断标记</figcaption>
       </figure>
     </div>
   </section>
@@ -399,28 +399,28 @@
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M740 161c-61.8 0-112 50.2-112 112 0 50.1 33.1 92.6 78.5 106.9v95.9L320 602.4V318.1c44.2-15 76-56.9 76-106.1 0-61.8-50.2-112-112-112s-112 50.2-112 112c0 49.2 31.8 91 76 106.1V706c-44.2 15-76 56.9-76 106.1 0 61.8 50.2 112 112 112s112-50.2 112-112c0-49.2-31.8-91-76-106.1v-27.8l423.5-138.7c20.9-6.8 34.9-26.2 34.9-48.2V378.2c42.9-15.8 73.6-57 73.6-105.2 0-61.8-50.2-112-112-112z m-504 51c0-26.5 21.5-48 48-48s48 21.5 48 48-21.5 48-48 48-48-21.5-48-48z m96 600c0 26.5-21.5 48-48 48s-48-21.5-48-48 21.5-48 48-48 48 21.5 48 48z m408-491c-26.5 0-48-21.5-48-48s21.5-48 48-48 48 21.5 48 48-21.5 48-48 48z" /></svg>
           </div>
           <h3>IDEA 风格 Git</h3>
-          <p>分支浮层按本地/远程/标签分组，提交窗口支持勾选文件、并排 Diff、忽略空白、amend 与提交并推送，提交信息输入 @ 补全路径。</p>
+          <p>分支浮层按最近 / 本地 / 远程 / 标签分组；变更页提供 IDEA 风格并排 Diff、日志提交图与 Stash 三栏，提交信息输入 @ 补全路径。</p>
         </article>
         <article class="feature">
           <div class="feature-mark" aria-hidden="true">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M516 673c0 4.4 3.4 8 7.5 8h185c4.1 0 7.5-3.6 7.5-8v-48c0-4.4-3.4-8-7.5-8h-185c-4.1 0-7.5 3.6-7.5 8v48zM321.1 679.1l192-161c3.8-3.2 3.8-9.1 0-12.3l-192-160.9c-5.2-4.4-13.1-0.7-13.1 6.1v62.7c0 2.4 1 4.6 2.9 6.1L420.7 512l-109.8 92.2c-1.8 1.5-2.9 3.8-2.9 6.1V673c0 6.8 7.9 10.5 13.1 6.1zM880 112H144c-17.7 0-32 14.3-32 32v736c0 17.7 14.3 32 32 32h736c17.7 0 32-14.3 32-32V144c0-17.7-14.3-32-32-32z m-40 728H184V184h656v656z" /></svg>
           </div>
           <h3>终端与任务运行器</h3>
-          <p>内置 ConPTY 终端，多会话列表可切换；按 pom.xml、build.gradle 与 package.json 发现 Maven/Gradle/npm 任务，在终端里执行。</p>
+          <p>内置 ConPTY 终端标签页，多会话、左右分屏与命令块折叠重跑；按 pom.xml、build.gradle 与 package.json 发现 Maven/Gradle/npm 任务。</p>
         </article>
         <article class="feature">
           <div class="feature-mark" aria-hidden="true">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M832 64H192c-17.7 0-32 14.3-32 32v832c0 17.7 14.3 32 32 32h640c17.7 0 32-14.3 32-32V96c0-17.7-14.3-32-32-32z m-600 72h560v208H232V136z m560 480H232V408h560v208z m0 272H232V680h560v208zM496 208H312c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8h184c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8zM312 544h184c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8H312c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8zM680 788m-40 0a40 40 0 1 0 80 0 40 40 0 1 0-80 0Z" /></svg>
           </div>
-          <h3>SSH / WSL 远端工作区</h3>
-          <p>首次连接自动上传 musl 静态链接的 openstark-agent 并校验 sha256，之后文件、搜索、LSP、终端与 Git 都在远端执行，目录监听自动刷新。</p>
+          <h3>数据库与连接</h3>
+          <p>MySQL / PostgreSQL / Oracle / Redis / SQLite / DuckDB / Kafka / S3 等 12 种数据库与 SSH / RDP / Telnet / 隧道 / VNC 连接，连接配置存在安装目录 data/，凭据不写入工作区。</p>
         </article>
         <article class="feature">
           <div class="feature-mark" aria-hidden="true">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M928 161H699.2c-49.1 0-97.1 14.1-138.4 40.7L512 233l-48.8-31.3C422 175.1 373.9 161 324.8 161H96c-17.7 0-32 14.3-32 32v568c0 17.7 14.3 32 32 32h228.8c49.1 0 97.1 14.1 138.4 40.7l44.4 28.6c1.3 0.8 2.8 1.3 4.3 1.3s3-0.4 4.3-1.3l44.4-28.6C602 807.1 650.1 793 699.2 793H928c17.7 0 32-14.3 32-32V193c0-17.7-14.3-32-32-32zM324.8 721H136V233h188.8c35.4 0 69.8 10.1 99.5 29.2l48.8 31.3 6.9 4.5v462c-47.6-25.6-100.8-39-155.2-39z m563.2 0H699.2c-54.4 0-107.6 13.4-155.2 39V298l6.9-4.5 48.8-31.3c29.7-19.1 64.1-29.2 99.5-29.2H888v488zM396.9 361H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM620 368.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0-4.1-3.2-7.5-7.1-7.5H627.1c-3.9 0-7.1 3.4-7.1 7.5zM396.9 501H211.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5zM812.9 501H627.1c-3.9 0-7.1 3.4-7.1 7.5v45c0 4.1 3.2 7.5 7.1 7.5h185.7c3.9 0 7.1-3.4 7.1-7.5v-45c0.1-4.1-3.1-7.5-7-7.5z" /></svg>
           </div>
           <h3>预览与知识库</h3>
-          <p>标签页内用 WebView2 渲染 Markdown、HTML 与图片，支持锁定、缩放与查看源码；Obsidian 式知识库支持双链、标签、反向链接与全文搜索。</p>
+          <p>标签页内用 WebView2 渲染 Markdown、HTML 与图片，支持锁定、缩放与查看源码；Obsidian 式知识库支持双链、标签、反向链接、附件与全文搜索。</p>
         </article>
       </div>
     </div>
@@ -429,50 +429,57 @@
   <section class="section" id="gallery" aria-labelledby="gallery-title">
     <div class="container">
       <div class="section-head">
-        <p class="eyebrow">实际界面</p>
-        <h2 id="gallery-title">五个场景，一套工作流。</h2>
-        <p>点开标签查看 OpenStark 实际运行画面，从本地编辑到远端 SSH 工作区。</p>
+        <p class="eyebrow">界面预览</p>
+        <h2 id="gallery-title">六个场景，一套工作流。</h2>
+        <p>点开标签查看界面画面，从本地编辑、Git 变更到数据库与连接。</p>
       </div>
       <div class="tabs" role="tablist" aria-label="界面场景">
         <button class="tab" role="tab" id="tab-editor" aria-selected="true" aria-controls="panel-editor" data-panel="panel-editor" type="button">编辑</button>
-        <button class="tab" role="tab" id="tab-git" aria-selected="false" aria-controls="panel-git" data-panel="panel-git" tabindex="-1" type="button">Git 提交</button>
+        <button class="tab" role="tab" id="tab-git" aria-selected="false" aria-controls="panel-git" data-panel="panel-git" tabindex="-1" type="button">Git 变更</button>
         <button class="tab" role="tab" id="tab-knowledge" aria-selected="false" aria-controls="panel-knowledge" data-panel="panel-knowledge" tabindex="-1" type="button">知识库</button>
-        <button class="tab" role="tab" id="tab-remote" aria-selected="false" aria-controls="panel-remote" data-panel="panel-remote" tabindex="-1" type="button">远端</button>
+        <button class="tab" role="tab" id="tab-db" aria-selected="false" aria-controls="panel-db" data-panel="panel-db" tabindex="-1" type="button">数据库</button>
+        <button class="tab" role="tab" id="tab-connections" aria-selected="false" aria-controls="panel-connections" data-panel="panel-connections" tabindex="-1" type="button">连接</button>
         <button class="tab" role="tab" id="tab-terminal" aria-selected="false" aria-controls="panel-terminal" data-panel="panel-terminal" tabindex="-1" type="button">终端</button>
       </div>
       <div class="gallery">
         <div class="panel is-active" role="tabpanel" id="panel-editor" aria-labelledby="tab-editor">
           <figure class="shot">
-            <img src="assets/screenshot-editor.webp" width="1280" height="800" alt="编辑器界面：OrderService.java 与 Order.java 标签页、资源管理器和括号匹配高亮。">
+            <img src="assets/screenshot-editor.webp" width="1440" height="900" alt="编辑器界面：OrderService.java 与 OrderController.java 标签页、资源管理器、诊断波浪线与状态栏问题计数。">
           </figure>
-          <p class="panel-caption">多标签、资源管理器状态标色、括号匹配与 10 万行文件降级纯文本模式。</p>
+          <p class="panel-caption">多标签、资源管理器状态标色、诊断波浪线与状态栏问题计数；10 万行文件自动降级纯文本模式。</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-git" aria-labelledby="tab-git" hidden>
           <figure class="shot">
-            <img src="assets/screenshot-git.webp" width="1280" height="800" loading="lazy" alt="Git 提交窗口：左侧勾选变更文件，中间提交信息输入 @ 显示路径补全候选，右侧显示 unified diff。">
+            <img src="assets/screenshot-git.webp" width="1440" height="900" loading="lazy" alt="Git 变更页：左侧更改列表包含本地更改与未跟踪文件，右侧并排 Diff 显示 OrderService.java 的行级修改。">
           </figure>
-          <p class="panel-caption">提交窗口：勾选文件、统一/并排 Diff、忽略空白、修改上次提交与提交并推送。</p>
+          <p class="panel-caption">Git 变更页：并排 Diff、行级与词级差异、忽略空白与高亮单词，顶部提供差异间导航。</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-knowledge" aria-labelledby="tab-knowledge" hidden>
           <figure class="shot">
-            <img src="assets/screenshot-knowledge.webp" width="1280" height="800" loading="lazy" alt="知识库面板：左侧列出默认知识库的三篇笔记与标签，右侧用 WebView2 预览订单超时关闭方案。">
+            <img src="assets/screenshot-knowledge.webp" width="1440" height="900" loading="lazy" alt="知识库预览页：左侧个人知识库列表，右侧以 Markdown 预览打开订单超时关闭方案，含公式与状态流转图。">
           </figure>
-          <p class="panel-caption">知识库：两级目录、标签筛选、双链与反向链接，笔记在标签页内以 Markdown 预览打开。</p>
+          <p class="panel-caption">知识库：两级目录、双链、标签与反向链接，笔记在标签页内以 Markdown 预览打开。</p>
         </div>
-        <div class="panel" role="tabpanel" id="panel-remote" aria-labelledby="tab-remote" hidden>
+        <div class="panel" role="tabpanel" id="panel-db" aria-labelledby="tab-db" hidden>
           <figure class="shot">
-            <img src="assets/screenshot-remote.webp" width="1280" height="800" loading="lazy" alt="远端工作区：状态栏显示 SSH demo-host 与项目 ostark-ui-it，文件树展开 src 并打开远端 app.ts。">
+            <img src="assets/screenshot-db.webp" width="1440" height="900" loading="lazy" alt="数据库工作区：左侧数据库连接树与分组，中间数据库列表，右侧 SQL 控制台编辑器与结果区。">
           </figure>
-          <p class="panel-caption">SSH 远端工作区：远端文件树、远端 LSP 补全与悬停、搜索、终端和 Git 转发，目录变化自动刷新。</p>
+          <p class="panel-caption">数据库：多级连接分组、12 种类型工作区、SQL 控制台与事务模式、结果表格。</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-connections" aria-labelledby="tab-connections" hidden>
+          <figure class="shot">
+            <img src="assets/screenshot-connections.webp" width="1440" height="900" loading="lazy" alt="连接标签页 ssh@10.0.1.21：左侧连接分组树，中间远端文件树，右侧终端。">
+          </figure>
+          <p class="panel-caption">连接：SSH / RDP / Telnet / 隧道 / VNC 分组管理，标签页内提供远端文件树与多终端。</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" hidden>
           <figure class="shot">
-            <img src="assets/screenshot-terminal.webp" width="1280" height="800" loading="lazy" alt="终端标签页：左侧会话列表显示终端 1，右侧 PowerShell 提示符执行 git log 与 git status 输出。">
+            <img src="assets/screenshot-terminal.webp" width="1440" height="900" loading="lazy" alt="终端标签页：顶部会话标签 order-service、mvn test、build，命令块显示 Spring Boot 启动日志。">
           </figure>
-          <p class="panel-caption">内置终端：左侧会话列表 + 右侧 ConPTY 内容区，支持逐键输入、滚轮回滚与选择复制。</p>
+          <p class="panel-caption">内置终端：多会话标签、命令块折叠重跑、逐键输入、滚轮回滚与选择复制。</p>
         </div>
       </div>
-      <p class="gallery-note">截图为实际运行画面；order-service 为演示工程，示例数据不代表真实项目。</p>
+      <p class="gallery-note">截图为可交互原型画面；order-service 为演示工程，示例数据不代表真实项目。</p>
     </div>
   </section>
 
@@ -489,8 +496,8 @@
           <p>能力全部内置，不引入插件进程、脚本运行时或插件市场；没有启动时的扩展扫描与内存膨胀。</p>
         </div>
         <div class="tradeoff">
-          <h3>不做调试器（DAP）与 AI 助手</h3>
-          <p>调试与生成交给外部工具；编辑器只负责编辑、补全、搜索、终端与 Git。</p>
+          <h3>不做调试器（DAP）与内置 AI 助手</h3>
+          <p>调试交给外部工具；AI 能力放在工作台外壳层按需接入，编辑器本体只负责编辑、补全、搜索、终端、Git 与数据工具。</p>
         </div>
         <div class="tradeoff">
           <h3>不做主题市场</h3>
@@ -518,7 +525,7 @@
       <aside class="download-card" aria-label="下载 OpenStark 0.0.13">
         <p class="eyebrow">最新版本 · v0.0.13</p>
         <div class="download-title">OpenStark-0.0.13-x64.msi</div>
-        <p class="download-sub">Windows 10/11 x64 · 约 14 MB · 内含远端 openstark-agent</p>
+        <p class="download-sub">Windows 10/11 x64 · 约 14 MB · Gitee 镜像下载</p>
         <div class="download-actions">
           <a class="btn btn-primary" href="https://gitee.com/PlusLZZ/OpenStark/releases/download/v0.0.13/OpenStark-0.0.13-x64.msi">
             <svg viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M505.7 661c3.2 4.1 9.4 4.1 12.6 0l112-141.7c4.1-5.2 0.4-12.9-6.3-12.9h-74.1V168c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v338.3H400c-6.7 0-10.4 7.7-6.3 12.9l112 141.8zM878 626h-60c-4.4 0-8 3.6-8 8v154H214V634c0-4.4-3.6-8-8-8h-60c-4.4 0-8 3.6-8 8v198c0 17.7 14.3 32 32 32h684c17.7 0 32-14.3 32-32V634c0-4.4-3.6-8-8-8z" /></svg>
@@ -544,7 +551,7 @@
     <span>OpenStark · 个人自用的开源 Windows 代码编辑器</span>
     <nav aria-label="页脚链接">
       <a href="https://github.com/liuzz-plus/OpenStark/tree/main/docs">文档</a>
-      <a href="prototype.html">可交互原型</a>
+      <a href="prototype/">可交互原型</a>
       <a href="https://github.com/liuzz-plus/OpenStark/blob/main/CHANGELOG.md">变更日志</a>
       <a href="https://github.com/liuzz-plus/OpenStark">GitHub</a>
       <a href="https://gitee.com/PlusLZZ/OpenStark">Gitee 镜像</a>
