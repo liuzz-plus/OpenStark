@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 仓库使用 sha256 对象格式，actions/checkout 无法直接拉取提交；用原生 git 按引用取出源码
+  FETCH_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.sha }}
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch sources (sha256 object format)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "$FETCH_REF"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: windows-latest
+    steps:
+      - name: Fetch sources (sha256 object format)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "$FETCH_REF"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: windows-latest
+    steps:
+      - name: Fetch sources (sha256 object format)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "$FETCH_REF"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      # 跳过需要实机 SSH / WSL 的测试（ssh_connect / ssh_lsp / wsl_connect），其余测试自跳过或离线运行
+      - name: Run tests
+        run: cargo test --workspace -- --skip ssh_ --skip wsl_
+
+  bench:
+    name: bench
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Fetch sources (sha256 object format)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "$FETCH_REF"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Install Rust toolchain
+        run: rustup show
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Build release
+        run: |
+          cargo build --release -p openstark-app
+          cargo build --release -p openstark-search --example search_bench
+      - name: Run benchmark
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -SkipBuild
