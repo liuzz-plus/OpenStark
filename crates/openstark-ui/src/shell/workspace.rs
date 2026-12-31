@@ -37,6 +37,10 @@ pub(super) enum ConfirmAction {
     MergeBranch(String),
     /// 执行 git 子命令（推送 / 拉入 / 变基等）。
     GitCommand(Vec<String>),
+    /// 数据库：删除分组。
+    DeleteDbGroup(String),
+    /// 数据库：删除连接。
+    DeleteDbConnection(String),
 }
 
 /// 输入弹层（新建文件/文件夹、重命名、新建分支）。
@@ -58,6 +62,10 @@ pub(super) enum PromptAction {
     BrowserNavigate(usize),
     NewBranchFrom(String),
     CheckoutRef,
+    /// 数据库：新建分组（父分组 id，空串为顶层）。
+    DbNewGroup(String),
+    /// 数据库：重命名分组。
+    DbRenameGroup(String),
 }
 
 /// 轻量输入弹层的状态。
@@ -576,6 +584,8 @@ impl AppShell {
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.git_cli_action(&refs, cx);
             }
+            ConfirmAction::DeleteDbGroup(id) => self.db_delete_group(&id, cx),
+            ConfirmAction::DeleteDbConnection(id) => self.db_delete_connection(&id, cx),
         }
         cx.notify();
     }
@@ -1277,6 +1287,127 @@ impl AppShell {
                     }),
                 ));
             }
+            ContextMenuKind::DbConnection { connection_id } => {
+                let conn_id = connection_id.clone();
+                let conn_id_open = connection_id.clone();
+                let conn_id_edit = connection_id.clone();
+                let conn_id_dup = connection_id.clone();
+                let conn_id_del = connection_id.clone();
+                if let Some(conn) = self.db.config.connection(connection_id).cloned() {
+                    items.push(self.context_menu_item(
+                        "ctx-db-connect",
+                        "连接",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.open_db_tab(&conn_id_open, cx);
+                        }),
+                    ));
+                    items.push(self.context_menu_item(
+                        "ctx-db-edit",
+                        "编辑连接…",
+                        p,
+                        cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_db_conn_dialog(Some(&conn_id_edit), None, window, cx);
+                        }),
+                    ));
+                    items.push(self.context_menu_item(
+                        "ctx-db-duplicate",
+                        "复制连接",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.db_duplicate_connection(&conn_id_dup, cx);
+                        }),
+                    ));
+                    // 移至分组：每个分组一项（平铺，分组名带层级路径）
+                    let groups = self.db.config.groups.clone();
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                    let ungrouped_id = String::new();
+                    let connection_for_ungroup = conn_id.clone();
+                    items.push(self.context_menu_item(
+                        "ctx-db-move-none",
+                        "未分组",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.db_move_connection(&connection_for_ungroup, &ungrouped_id, cx);
+                        }),
+                    ));
+                    for (index, group) in groups.iter().enumerate() {
+                        let gid = group.id.clone();
+                        let path = self.db.config.group_path(&gid);
+                        let cid = conn_id.clone();
+                        let id: &'static str =
+                            Box::leak(format!("ctx-db-move-{index}").into_boxed_str());
+                        let label: &'static str = Box::leak(path.into_boxed_str());
+                        items.push(self.context_menu_item(
+                            id,
+                            label,
+                            p,
+                            cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.db_move_connection(&cid, &gid, cx);
+                            }),
+                        ));
+                    }
+                    items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                    items.push(self.context_menu_item(
+                        "ctx-db-delete",
+                        "删除连接",
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.confirm_db_delete_connection(conn_id_del.clone(), cx);
+                        }),
+                    ));
+                    let _ = conn;
+                }
+            }
+            ContextMenuKind::DbGroup { group_id } => {
+                let gid_new = group_id.clone();
+                let gid_child = group_id.clone();
+                let gid_rename = group_id.clone();
+                let gid_delete = group_id.clone();
+                items.push(self.context_menu_item(
+                    "ctx-db-group-new",
+                    "新建连接…",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.open_db_conn_dialog(None, Some(&gid_new), window, cx);
+                    }),
+                ));
+                items.push(self.context_menu_item(
+                    "ctx-db-group-child",
+                    "新建子分组…",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_db_new_group(gid_child.clone(), window, cx);
+                    }),
+                ));
+                items.push(div().h(px(1.)).bg(p.border).my(px(2.)).into_any_element());
+                items.push(self.context_menu_item(
+                    "ctx-db-group-rename",
+                    "重命名分组…",
+                    p,
+                    cx.listener(move |this, _, window, cx| {
+                        this.context_menu = None;
+                        this.prompt_db_rename_group(gid_rename.clone(), window, cx);
+                    }),
+                ));
+                items.push(self.context_menu_item(
+                    "ctx-db-group-delete",
+                    "删除分组",
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.confirm_db_delete_group(gid_delete.clone(), cx);
+                    }),
+                ));
+            }
             ContextMenuKind::Tab { index } => {
                 let target = *index;
                 let can_close = self.tabs.get(target).is_some();
@@ -1820,6 +1951,38 @@ impl AppShell {
                     cx.listener(|this, _, window, cx| this.prompt_knowledge_new_note(window, cx)),
                 ));
             }
+            Panel::Database => {
+                header = header
+                    .child(tool_button(
+                        "db-new-connection",
+                        IconName::Plus,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_db_conn_dialog(None, None, window, cx)
+                        }),
+                    ))
+                    .child(tool_button(
+                        "db-new-group",
+                        IconName::FolderPlus,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            this.prompt_db_new_group(String::new(), window, cx)
+                        }),
+                    ))
+                    .child(tool_button(
+                        "db-refresh",
+                        IconName::RefreshCw,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let data_dir = this.data_dir.clone();
+                            this.db.config = openstark_db::DbConfig::load(
+                                data_dir.as_deref().unwrap_or(std::path::Path::new("data")),
+                            );
+                            this.db.states.clear();
+                            cx.notify();
+                        }),
+                    ));
+            }
             Panel::Remote => {
                 header = header.child(tool_button(
                     "remote-new-connection",
@@ -1836,6 +1999,7 @@ impl AppShell {
             Panel::Search => self.render_search_panel(p, cx).into_any_element(),
             Panel::Git => self.render_git_panel(p, cx).into_any_element(),
             Panel::Knowledge => self.render_knowledge_panel(p, cx).into_any_element(),
+            Panel::Database => self.render_db_panel(p, cx).into_any_element(),
             Panel::Remote => self.render_remote_panel(p, cx).into_any_element(),
             Panel::Outline => self.render_outline_panel(p, cx).into_any_element(),
             Panel::Tasks => self.render_tasks_panel(p, cx).into_any_element(),
@@ -2358,6 +2522,8 @@ impl AppShell {
             ConfirmAction::RollbackFile(_) => "确认回滚",
             ConfirmAction::MergeBranch(_) => "合并",
             ConfirmAction::GitCommand(_) => "确认",
+            ConfirmAction::DeleteDbGroup(_) => "删除",
+            ConfirmAction::DeleteDbConnection(_) => "删除",
         };
         let choose = request.choose;
         let confirm_label = if choose { "更新" } else { confirm_label };
@@ -3433,6 +3599,28 @@ impl AppShell {
             PromptAction::LspRename => {
                 self.perform_rename(value, cx);
             }
+            PromptAction::DbNewGroup(parent_id) => {
+                let parent = if parent_id.is_empty() {
+                    String::new()
+                } else {
+                    self.db
+                        .config
+                        .group(&parent_id)
+                        .map(|_| parent_id.clone())
+                        .unwrap_or_default()
+                };
+                let id = self.db.config.add_group(value.clone(), parent.clone());
+                if !parent.is_empty() {
+                    self.db.collapsed.remove(&parent);
+                }
+                self.db.save(self.data_dir.as_deref());
+                self.db.selected = None;
+                let _ = id;
+            }
+            PromptAction::DbRenameGroup(group_id) => {
+                self.db.config.rename_group(&group_id, value.clone());
+                self.db.save(self.data_dir.as_deref());
+            }
             PromptAction::Shortcut(action) => {
                 let normalized = value.trim().to_lowercase();
                 if normalized.is_empty() {
@@ -3585,6 +3773,10 @@ pub(super) enum ContextMenuKind {
     Tab { index: usize },
     /// Git 侧栏更改列表中的文件。
     GitChange { file: String },
+    /// 数据库侧栏连接。
+    DbConnection { connection_id: String },
+    /// 数据库侧栏分组。
+    DbGroup { group_id: String },
 }
 
 /// 待确认的切换工作区目标。
@@ -3630,5 +3822,6 @@ pub(super) enum TabVisual {
     Terminal,
     Settings,
     GitCommit,
+    Database,
     Welcome,
 }

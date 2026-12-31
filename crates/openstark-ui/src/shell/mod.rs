@@ -1,6 +1,7 @@
 //! 应用外壳：沉浸式无标题栏，标签栏即顶栏；左侧 60px 应用工具栏 + 248px 侧栏 +
 //! 主区（标签栏 / 面包屑 / 编辑区或面板 / 状态栏）。
 
+mod db;
 mod editor;
 mod git;
 mod knowledge;
@@ -51,6 +52,7 @@ use crate::actions::{
     NewTerminal, NextTab, OpenFolder, OpenSettings, PrevTab, QuickOpen, RenameSymbol, SaveFile,
     ToggleBlame, ToggleFocusMode, ToggleSidebar, ToggleSplitEditor,
 };
+use crate::db::{DbConnForm, DbConnectionState, DbPanelState};
 use crate::knowledge::{KnowledgeBase, Shelf, list_shelves};
 use crate::lsp_bridge::{self, LspManager};
 use crate::outline::{self, Symbol, SymbolKind};
@@ -58,6 +60,7 @@ use crate::preview::PreviewView;
 use crate::session::SessionState;
 use crate::tasks::{self, Task};
 use crate::upgrade::{self, UpgradeCheck, UpgradeState};
+use openstark_db::{ConnGroup, CredentialManager, DbConnection, DbType};
 use openstark_remote::RemoteConnection;
 
 use crate::remote::{ConnectForm, RemotePanelState, RemoteStatus};
@@ -88,6 +91,8 @@ pub enum Panel {
     Git,
     /// 知识库。
     Knowledge,
+    /// 数据库。
+    Database,
     /// 远程资源管理器。
     Remote,
     /// 大纲。
@@ -99,11 +104,12 @@ pub enum Panel {
 }
 
 impl Panel {
-    const ALL: [Panel; 8] = [
+    const ALL: [Panel; 9] = [
         Panel::Files,
         Panel::Search,
         Panel::Git,
         Panel::Knowledge,
+        Panel::Database,
         Panel::Remote,
         Panel::Outline,
         Panel::Tasks,
@@ -116,6 +122,7 @@ impl Panel {
             Panel::Search => "搜索",
             Panel::Git => "源代码管理",
             Panel::Knowledge => "知识库",
+            Panel::Database => "数据库",
             Panel::Remote => "远程资源管理器",
             Panel::Outline => "大纲",
             Panel::Tasks => "任务",
@@ -129,6 +136,7 @@ impl Panel {
             Panel::Search => IconName::Search,
             Panel::Git => IconName::GitBranch,
             Panel::Knowledge => IconName::BookOpen,
+            Panel::Database => IconName::Database,
             Panel::Remote => IconName::Server,
             Panel::Outline => IconName::ListTree,
             Panel::Tasks => IconName::Play,
@@ -205,6 +213,11 @@ pub enum TabContent {
         right_language: LanguageKind,
         /// 右栏文件路径。
         right_path: Option<PathBuf>,
+    },
+    /// 数据库连接标签页（一级标签，每连接一个）。
+    Database {
+        /// 连接标识。
+        connection_id: String,
     },
     /// 欢迎页（未打开文件时的空态）。
     Welcome,
@@ -503,6 +516,33 @@ pub struct AppShell {
     prompt_input: Entity<InputState>,
     prompt_state: Option<InputPrompt>,
     knowledge: KnowledgeState,
+    /// 数据库侧栏：连接配置、分组折叠、状态与连接对话框表单。
+    db: DbPanelState,
+    /// 数据库侧栏搜索框。
+    db_search_input: Entity<InputState>,
+    /// 连接对话框输入框（按字段拆分为独立 InputState）。
+    db_form_name: Entity<InputState>,
+    db_form_host: Entity<InputState>,
+    db_form_port: Entity<InputState>,
+    db_form_user: Entity<InputState>,
+    db_form_password: Entity<InputState>,
+    db_form_timeout: Entity<InputState>,
+    db_form_note: Entity<InputState>,
+    db_form_database: Entity<InputState>,
+    db_form_schema: Entity<InputState>,
+    db_form_service: Entity<InputState>,
+    db_form_sid: Entity<InputState>,
+    db_form_file: Entity<InputState>,
+    db_form_db_index: Entity<InputState>,
+    db_form_endpoints: Entity<InputState>,
+    db_form_endpoint: Entity<InputState>,
+    db_form_region: Entity<InputState>,
+    db_form_bucket: Entity<InputState>,
+    db_form_access_key: Entity<InputState>,
+    db_form_secret: Entity<InputState>,
+    db_form_bootstrap: Entity<InputState>,
+    db_form_nameserver: Entity<InputState>,
+    db_form_vhost: Entity<InputState>,
     remote: RemotePanelState,
     remote_name_input: Entity<InputState>,
     remote_group_input: Entity<InputState>,
@@ -783,6 +823,37 @@ impl AppShell {
                 .placeholder("搜索知识库…")
                 .clean_on_escape()
         });
+        let db_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("搜索连接 / 主机 / 类型 / 分组")
+                .clean_on_escape()
+        });
+        let db_form_input =
+            |window: &mut Window, cx: &mut Context<AppShell>, placeholder: &'static str| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+            };
+        let db_form_name = db_form_input(window, cx, "如 order-mysql");
+        let db_form_host = db_form_input(window, cx, "10.0.1.31 或 host.example.com");
+        let db_form_port = db_form_input(window, cx, "3306");
+        let db_form_user = db_form_input(window, cx, "root / postgres / system");
+        let db_form_password = db_form_input(window, cx, "密码");
+        let db_form_timeout = db_form_input(window, cx, "10");
+        let db_form_note = db_form_input(window, cx, "可选");
+        let db_form_database = db_form_input(window, cx, "order_db");
+        let db_form_schema = db_form_input(window, cx, "public");
+        let db_form_service = db_form_input(window, cx, "ORCL");
+        let db_form_sid = db_form_input(window, cx, "ORCL");
+        let db_form_file = db_form_input(window, cx, "选择 SQLite / DuckDB 数据库文件");
+        let db_form_db_index = db_form_input(window, cx, "0");
+        let db_form_endpoints = db_form_input(window, cx, "http://10.0.1.81:2379");
+        let db_form_endpoint = db_form_input(window, cx, "https://s3.internal.example.com");
+        let db_form_region = db_form_input(window, cx, "cn-north-1");
+        let db_form_bucket = db_form_input(window, cx, "acme-assets");
+        let db_form_access_key = db_form_input(window, cx, "Access Key ID");
+        let db_form_secret = db_form_input(window, cx, "Secret Access Key");
+        let db_form_bootstrap = db_form_input(window, cx, "10.0.1.61:9092,10.0.1.62:9092");
+        let db_form_nameserver = db_form_input(window, cx, "10.0.1.51:9876");
+        let db_form_vhost = db_form_input(window, cx, "/");
         let settings_lsp_inputs: Vec<Entity<InputState>> = openstark_lsp::ServerKind::ALL
             .iter()
             .map(|kind| {
@@ -812,6 +883,7 @@ impl AppShell {
         let _ = std::fs::create_dir_all(&knowledge_root);
         let shelves = list_shelves(&knowledge_root);
         let remote = RemotePanelState::load(data_dir.as_deref());
+        let db = DbPanelState::load(data_dir.as_deref());
 
         let sidebar_width = settings.appearance.sidebar_width.clamp(180., 460.);
         let mut shell = Self {
@@ -856,6 +928,30 @@ impl AppShell {
                 search_results: Vec::new(),
                 searching: false,
             },
+            db,
+            db_search_input,
+            db_form_name,
+            db_form_host,
+            db_form_port,
+            db_form_user,
+            db_form_password,
+            db_form_timeout,
+            db_form_note,
+            db_form_database,
+            db_form_schema,
+            db_form_service,
+            db_form_sid,
+            db_form_file,
+            db_form_db_index,
+            db_form_endpoints,
+            db_form_endpoint,
+            db_form_region,
+            db_form_bucket,
+            db_form_access_key,
+            db_form_secret,
+            db_form_bootstrap,
+            db_form_nameserver,
+            db_form_vhost,
             remote,
             remote_name_input,
             remote_group_input,
@@ -1100,6 +1196,7 @@ impl AppShell {
             && self.status_dropdown.is_none()
             && !self.memory_panel_open
             && self.remote.form.is_none()
+            && self.db.form.is_none()
             && self.git.rebase_todos.is_none()
             && self.references.is_none()
             && self.toast.is_none()
@@ -1195,6 +1292,20 @@ impl AppShell {
             },
         );
         self.subscriptions.push(sidebar_commit_sub);
+        let db_search_sub = cx.subscribe(
+            &self.db_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.db.search = this.db_search_input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(db_search_sub);
         let kb_search_sub = cx.subscribe(
             &self.knowledge_search_input,
             |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -1940,6 +2051,7 @@ impl Render for AppShell {
                     TabContent::Terminal { .. } => TabVisual::Terminal,
                     TabContent::Settings => TabVisual::Settings,
                     TabContent::GitCommit => TabVisual::GitCommit,
+                    TabContent::Database { .. } => TabVisual::Database,
                     TabContent::Welcome => TabVisual::Welcome,
                 },
             )
@@ -3059,6 +3171,21 @@ impl Render for AppShell {
                 .min_h(px(0.))
                 .child(self.render_git_commit(p, cx))
                 .into_any_element(),
+            TabVisual::Database => {
+                let connection_id = self
+                    .tabs
+                    .get(active)
+                    .and_then(|tab| match &tab.content {
+                        TabContent::Database { connection_id } => Some(connection_id.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_db_workspace(p, &connection_id, cx))
+                    .into_any_element()
+            }
             TabVisual::Welcome => div()
                 .flex_1()
                 .min_h(px(0.))
@@ -3076,6 +3203,7 @@ impl Render for AppShell {
             TabVisual::Terminal => "终端",
             TabVisual::Settings => "设置",
             TabVisual::GitCommit => "Git",
+            TabVisual::Database => "数据库",
             TabVisual::Welcome => "",
         };
         let diagnostic_counts = if let Some(target) = &tab_remote {
@@ -3613,6 +3741,10 @@ impl Render for AppShell {
 
         if self.remote.form.is_some() {
             let dialog = self.render_connect_dialog(p, cx);
+            root = root.child(dialog);
+        }
+        if self.db.form.is_some() {
+            let dialog = self.render_db_conn_dialog(p, cx);
             root = root.child(dialog);
         }
 

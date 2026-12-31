@@ -195,6 +195,11 @@ impl AppShell {
             cx.notify();
             return;
         }
+        if self.db.form.is_some() {
+            self.db.form = None;
+            cx.notify();
+            return;
+        }
         if self.prompt_state.is_some() {
             self.close_prompt(window, cx);
             return;
