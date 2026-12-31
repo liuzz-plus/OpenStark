@@ -62,6 +62,7 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+nucleo-matcher = "0.3"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
 git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }

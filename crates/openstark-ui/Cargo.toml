@@ -14,6 +14,7 @@ gpui-kit-assets.workspace = true
 image.workspace = true
 encoding_rs.workspace = true
 notify.workspace = true
+nucleo-matcher.workspace = true
 openstark-editor-core.workspace = true
 openstark-git.workspace = true
 openstark-lsp.workspace = true
