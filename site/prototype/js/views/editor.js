@@ -194,6 +194,8 @@
       var previewOn = !!(tab.payload && tab.payload.previewOn) && (lang === 'Markdown' || lang === 'HTML');
       var mdMode = (tab.payload && tab.payload.mdMode) || 'source';
 
+      // 切换文件时重置当前行跟踪（行号属于上一个文件，不能沿用）
+      if (OS.filemapLineFile !== name) { OS.filemapLineFile = name; OS.outlineCurrentLine = 1; }
       var wrap = document.createElement('div');
       wrap.className = wrapClass;
       wrap.dataset.view = name;
@@ -311,6 +313,7 @@
             if (OS.state.side === 'outline' && !OS.state.sideCollapsed) {
               OS.$$('#side-body .outline-item').forEach(function (b) { b.classList.toggle('is-current', +b.dataset.outlineLine === ln); });
             }
+            if (OS.filemapSyncView) OS.filemapSyncView();
           }
         }
         code.addEventListener('input', function () {
@@ -366,6 +369,7 @@
           if (cl) cl.classList.add('cur');
           OS.outlineCurrentLine = i + 1;
           if (OS.state.side === 'outline' && !OS.state.sideCollapsed) OS.render();
+          if (OS.filemapSyncView) OS.filemapSyncView();
         });
       });
     }
@@ -396,6 +400,7 @@
     if (OS.state.side === 'outline' && !OS.state.sideCollapsed) {
       OS.$$('#side-body .outline-item').forEach(function (b) { b.classList.toggle('is-current', +b.dataset.outlineLine === line); });
     }
+    if (OS.filemapSyncView) OS.filemapSyncView();
   };
 
   OS.toggleFindBar = function () {

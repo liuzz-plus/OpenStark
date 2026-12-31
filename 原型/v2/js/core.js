@@ -700,6 +700,7 @@
         { label: '转到数据库', icon: 'database', run: function () { OS.setStateScreen('db'); } },
         { label: '转到连接', icon: 'connections', run: function () { OS.setSide('connections', true); } },
         { sep: true },
+        { label: '文件地图', key: 'Ctrl+Shift+O', icon: 'layout-dashboard', run: function () { OS.toggleFilemap(true); } },
         { label: '问题面板', key: 'Ctrl+Shift+M', icon: 'circle-alert', run: function () { OS.toggleProblems(true); } },
         { label: '转到下一处问题', key: 'F8', icon: 'circle-alert', run: function () { if (OS.problemNext) OS.problemNext(1); } },
         { label: '转到上一处问题', key: 'Shift+F8', icon: 'circle-alert', run: function () { if (OS.problemNext) OS.problemNext(-1); } }
@@ -977,6 +978,7 @@
     { label: '设置', key: 'Ctrl+,', icon: 'settings-2', run: function () { OS.setStateScreen('settings'); } },
     { label: '向右拆分编辑器', key: 'Ctrl+\\', icon: 'panel-right', run: function () { var ct = OS.currentTab(); if (ct && ct.kind === 'editor') OS.toggleSplit(ct.id); else OS.toast('分屏', '仅编辑器标签支持分屏'); } },
     { label: '大纲', icon: 'list-tree', run: function () { OS.setSide('outline'); } },
+    { label: '文件地图', key: 'Ctrl+Shift+O', icon: 'layout-dashboard', run: function () { OS.toggleFilemap(true); } },
     { label: '问题面板', key: 'Ctrl+Shift+M', icon: 'circle-alert', run: function () { OS.toggleProblems(true); } },
     { label: '转到下一处问题', key: 'F8', icon: 'circle-alert', run: function () { if (OS.problemNext) OS.problemNext(1); } },
     { label: '切换专注模式', key: 'Ctrl+Shift+F', icon: 'crosshair', run: function () { OS.setFocus(!OS.state.focus); } },
@@ -1358,6 +1360,8 @@
     OS.renderStatusbar();
     // problems dock
     if (OS.renderProblemsDock) OS.renderProblemsDock();
+    // 文件地图（底部导航面板）
+    if (OS.renderFilemap) OS.renderFilemap();
     // proto panel
     OS.renderProto();
     // overlay restore not needed
@@ -1990,7 +1994,9 @@
           ? '<button class="sb-lsp-toggle" data-lsp-toggle="' + OS.esc(lsp.id) + '" title="停止 ' + OS.esc(lspShort) + '" aria-label="停止语言服务器">' + OS.icon('square', 'ico-sm') + '</button>'
           : '<button class="sb-lsp-toggle" data-lsp-toggle="' + OS.esc(lsp.id) + '" title="启动 ' + OS.esc(lspShort) + '" aria-label="启动语言服务器">' + OS.icon('play', 'ico-sm') + '</button>';
       }
-      html += '<button data-action="toggle-wrap" aria-pressed="' + wrapOn + '" title="自动换行（仅当前文件）">' + OS.icon('text-wrap', 'ico-sm') + '自动换行</button>' +
+      var fmOpen = !!(OS.filemapState && OS.filemapState.open);
+      html += '<button data-action="toggle-filemap" aria-pressed="' + fmOpen + '" title="文件地图（Ctrl+Shift+O）· 以空间方式定位代码">' + OS.icon('layout-dashboard', 'ico-sm') + '文件地图</button>' +
+        '<button data-action="toggle-wrap" aria-pressed="' + wrapOn + '" title="自动换行（仅当前文件）">' + OS.icon('text-wrap', 'ico-sm') + '自动换行</button>' +
         '<button data-pop="lsp" class="sb-lsp" title="' + OS.esc(lspTip) + '">' + OS.icon('code', 'ico-sm') + '<span class="sb-lsp-name">' + OS.esc(lspShort) + '</span><span class="lsp-dot ' + lspDot + '"></span></button>' + lspToggle +
         '<button data-pop="indent">空格: 4</button>' +
         '<button data-pop="charset">UTF-8</button>' +
@@ -2188,6 +2194,8 @@
     if (lspTog) { OS.toggleLspServer(lspTog.dataset.lspToggle); return; }
     var popBtn = t.closest('[data-pop]');
     if (popBtn) { OS.openStatusPop(popBtn); return; }
+    var fmAct = t.closest('[data-action="toggle-filemap"]');
+    if (fmAct) { if (OS.toggleFilemap) OS.toggleFilemap(); return; }
     var wrapAct = t.closest('[data-action="toggle-wrap"]');
     if (wrapAct) {
       var ctab = OS.currentTab();
@@ -2269,6 +2277,7 @@
       if (OS.$$('.menu-pop').length || OS.$('#main-menu')) { OS.closeMenus(); return; }
       var np = OS.$('#notif-pop'); if (np) { np.remove(); return; }
       if (OS.problemsState && OS.problemsState.open) { OS.closeProblems(); return; }
+      if (OS.filemapState && OS.filemapState.open) { OS.closeFilemap(); return; }
       if (OS.state.focus) { OS.setFocus(false); return; }
     }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); OS.openPalette('command'); return; }
@@ -2279,6 +2288,7 @@
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); OS.setFocus(!OS.state.focus); return; }
     if (e.ctrlKey && !e.shiftKey && e.key === '\\') { e.preventDefault(); var ct = OS.currentTab(); if (ct && ct.kind === 'editor') OS.toggleSplit(ct.id); return; }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); if (OS.toggleProblems) OS.toggleProblems(); return; }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); if (OS.toggleFilemap) OS.toggleFilemap(); return; }
     if (e.key === 'F8' && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); if (OS.problemNext) OS.problemNext(e.shiftKey ? -1 : 1); return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'f' && !OS.$$('.overlay[data-open]').length) {
       var tab = OS.currentTab();
