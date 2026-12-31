@@ -512,52 +512,21 @@ pub fn relative_path(root: &Path, path: &Path) -> String {
 
 /// 模糊匹配：返回得分，`None` 表示不匹配。
 ///
-/// 连续匹配、词首匹配与路径靠后的文件名命中得分更高。
+/// 使用 `nucleo-matcher` 的子序列匹配（不区分大小写、词首与连续命中加权），
+/// 得分统一为 `i32`，越高越靠前。
 pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
+    use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+    use nucleo_matcher::{Config, Matcher};
     if query.is_empty() {
         return Some(0);
     }
-    let candidate_lower: Vec<char> = candidate.to_lowercase().chars().collect();
-    let query_lower: Vec<char> = query.to_lowercase().chars().collect();
-    let mut score = 0i32;
-    let mut ci = 0usize;
-    let mut last_match: Option<usize> = None;
-    for &qc in &query_lower {
-        let mut found = None;
-        while ci < candidate_lower.len() {
-            if candidate_lower[ci] == qc {
-                found = Some(ci);
-                break;
-            }
-            ci += 1;
-        }
-        let idx = found?;
-        score += 10;
-        // 词首或路径分隔后的字符
-        if idx == 0 || !candidate_lower[idx - 1].is_alphanumeric() {
-            score += 15;
-        }
-        if let Some(last) = last_match {
-            if idx == last + 1 {
-                score += 20;
-            } else {
-                score -= ((idx - last - 1) as i32).min(10);
-            }
-        }
-        last_match = Some(idx);
-        ci = idx + 1;
-    }
-    // 文件名命中比目录路径命中更重要
-    if let Some(pos) = candidate_lower.iter().rposition(|c| *c == '/') {
-        let name_start = pos + 1;
-        if last_match.is_some_and(|last| last >= name_start) {
-            score += 25;
-        }
-    }
-    if candidate_lower.len() <= query_lower.len() + 4 {
-        score += 10;
-    }
-    Some(score)
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let mut buf = Vec::new();
+    let haystack = nucleo_matcher::Utf32Str::new(candidate, &mut buf);
+    pattern
+        .score(haystack, &mut matcher)
+        .map(|score| score as i32)
 }
 
 #[cfg(test)]
