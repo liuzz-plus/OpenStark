@@ -170,6 +170,7 @@
 - [x] 拆分 `shell.rs`（约 1.95 万行、258 个函数）：按面板把状态与渲染拆为独立模块（`crates/openstark-ui/src/shell/`：git / search / settings / knowledge / remote / notifications / workspace / editor / panels），`mod.rs` 约 3900 行，保持行为不变
 - [ ] 收敛 shell 事件入口：把分散在面板模块外的动作处理与快捷键分发归入对应模块，`mod.rs` 仅保留外壳骨架与跨模块编排
 - [x] tokio 承载层：`openstark-ui/src/tokio_rt.rs`（惰性单例后台 tokio runtime + `spawn` / `spawn_blocking` / `spawn_job` / `spawn_blocking_job` 通道回传 + 退出时 `shutdown`）
+- [x] 阶段 B1 数据库连接模型与配置：`openstark-db` crate（12 种类型元数据、多级分组、连接增删改复制移动、凭据 keyring/Memory 存储、`data/databases/databases.toml` 读写与 schemaVersion 迁移）；UI `src/db.rs` 表单状态 + `shell/db.rs` 数据库侧栏（搜索、多级分组树、连接行状态点、权威右键菜单、新建/编辑/删除/复制/移动连接与分组）、连接对话框（按类型显示参数区、保存/保存并打开）、数据库一级标签页占位工作区、Esc 与遮罩关闭
 - [x] 各模块技术选型定稿（统一 tokio 运行时、数据库 sqlx + oracledb + sidecar、连接 russh + keyring、Markdown 编辑体验与生态调研），写入 `docs/技术栈选型.md`
 - [ ] AI 工作台外壳协议（后期再做）
 - [ ] 补齐 GitHub Actions CI：发版与合并前运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test`（排除需实机环境的 SSH 测试）与性能基准（冷启动、空载内存、100MB 搜索、编辑器首屏与输入延迟），作为合并与发版前必过检查

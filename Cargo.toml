@@ -11,6 +11,7 @@ members = [
   "crates/openstark-preview",
   "crates/openstark-agent",
   "crates/openstark-remote",
+  "crates/openstark-db",
 ]
 
 [workspace.package]
@@ -28,6 +29,7 @@ openstark-remote = { path = "crates/openstark-remote" }
 openstark-search = { path = "crates/openstark-search" }
 openstark-terminal = { path = "crates/openstark-terminal" }
 openstark-ui = { path = "crates/openstark-ui" }
+openstark-db = { path = "crates/openstark-db" }
 
 # GUI：锁定 gpui 0.3 与 gpui-component 1.1（Windows 使用 DX11 后端）
 gpui = "=0.3.0"
@@ -67,6 +69,10 @@ nucleo-matcher = "0.3"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
 git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
+
+# 数据库与连接
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+zeroize = "1"
 
 # 预览与系统
 webview2-com = "0.39"

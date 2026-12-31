@@ -6,6 +6,11 @@
 pub mod actions;
 pub mod assets;
 pub mod clipboard_files;
+pub mod db;
+/// 数据库凭据存储入口（见 [`db::credentials`]）。
+pub mod db_credentials {
+    pub use crate::db::credentials::*;
+}
 pub mod editor;
 pub mod git_diff;
 pub mod knowledge;
