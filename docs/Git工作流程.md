@@ -21,7 +21,7 @@
 - 短分支合并前先 rebase 到最新 `main`，解决冲突后再合并
 - `main` 由仓库保护规则强制禁止 force push 与删除；`release/*` 的同等限制属于团队约定，仓库层面未配置规则；标签推送后禁止移动或重打
 - 所有改动通过 Pull Request（个人仓库可自审）：描述写清变更内容与验证方式，PR 标题沿用提交规范
-- 仓库接入 CI 前，合并前在本地完成 `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`
+- 合并前由 GitHub Actions（`.github/workflows/ci.yml`）运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo test --workspace -- --skip ssh_ --skip wsl_`；本地仍按 `WORKFLOW.md` 跑同样检查
 
 ## 提交规范
 
@@ -95,4 +95,4 @@ docs: 补充 Git 工作流程
 - Topics：`code-editor`、`rust`、`windows`、`gpui`、`ide`、`java`
 - Releases 附件统一 MSI + `SHA256SUMS.txt`，`openstark-agent` 随安装包内置
 - 国内镜像仓库 https://gitee.com/PlusLZZ/OpenStark （镜像仓库仅作分发，开发与 PR 仍在 GitHub）
-- 接入 CI 后开启合并前检查通过要求
+- 合并前检查通过要求（CI fmt / clippy / test 通过）

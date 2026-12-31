@@ -1044,6 +1044,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let repo = Repository::init(&dir).unwrap();
+        // 测试仓库自带提交身份，避免依赖本机 git 全局配置（CI / 干净环境）
+        {
+            let mut config = repo.config().unwrap();
+            config.set_str("user.name", "OpenStark").unwrap();
+            config.set_str("user.email", "openstark@localhost").unwrap();
+        }
         drop(repo);
         dir
     }
