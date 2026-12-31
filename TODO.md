@@ -168,4 +168,6 @@
 ## 架构与发布质量
 
 - [ ] 拆分 `shell.rs`（约 1.95 万行、258 个函数）：按面板把状态与渲染拆为独立模块（如 Git、搜索、资源管理器、设置、通知），先移状态与渲染、再收敛事件入口，保持行为不变
+- [x] 各模块技术选型定稿（统一 tokio 运行时、数据库 sqlx + oracledb + sidecar、连接 russh + keyring、Markdown 编辑体验与生态调研），写入 `docs/技术栈选型.md`
+- [ ] AI 工作台外壳协议（后期再做）
 - [ ] 补齐 GitHub Actions CI：发版与合并前运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test`（排除需实机环境的 SSH 测试）与性能基准（冷启动、空载内存、100MB 搜索、编辑器首屏与输入延迟），作为合并与发版前必过检查
