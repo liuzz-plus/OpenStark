@@ -22,6 +22,7 @@ pub mod tasks;
 pub mod terminal;
 pub mod text_io;
 pub mod theme;
+pub mod tokio_rt;
 pub mod upgrade;
 pub mod workspace;
 pub mod workspace_config;
