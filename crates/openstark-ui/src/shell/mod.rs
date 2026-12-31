@@ -973,6 +973,12 @@ impl AppShell {
             async {}
         })
         .detach();
+        // 退出时回收后台 tokio runtime（未启动过数据库 / 连接模块时为空操作）。
+        cx.on_app_quit(|_this, _cx| {
+            crate::tokio_rt::shutdown(std::time::Duration::from_secs(2));
+            async {}
+        })
+        .detach();
         if let Some(data_dir) = shell.data_dir.clone() {
             shell.session = SessionState::load(&data_dir);
         }
