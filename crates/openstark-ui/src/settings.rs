@@ -72,7 +72,7 @@ impl Default for EditorSettings {
         Self {
             font_family: String::new(),
             font_size: 13.0,
-            line_height: 1.55,
+            line_height: 1.6154,
             type_overrides: Vec::new(),
             tab_size: 4,
             word_wrap: false,
@@ -420,8 +420,8 @@ impl Default for AppearanceSettings {
             ui_font_size: 13.0,
             ui_line_height: 1.5,
             explorer_indent: 12.0,
-            explorer_row_height: 24.0,
-            sidebar_width: 248.0,
+            explorer_row_height: 22.0,
+            sidebar_width: 240.0,
         }
     }
 }

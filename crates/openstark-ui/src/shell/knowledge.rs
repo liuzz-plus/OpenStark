@@ -203,8 +203,10 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .gap(px(4.))
             .text_size(ui_px(12.));
 
         if self.knowledge.shelf.is_none() {
@@ -222,12 +224,12 @@ impl AppShell {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(8.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(5.))
+                        .text_color(p.fg2)
                         .cursor_pointer()
-                        .bg(p.surface)
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover).text_color(p.fg))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_shelf(relative.clone(), window, cx);
                         }))
@@ -255,10 +257,10 @@ impl AppShell {
                         .justify_center()
                         .gap(px(6.))
                         .py(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_knowledge_new_note(window, cx);
                         }))
@@ -272,10 +274,10 @@ impl AppShell {
                         .justify_center()
                         .gap(px(6.))
                         .py(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.backup_knowledge_dialog(cx);
                         }))
@@ -298,10 +300,10 @@ impl AppShell {
                             .gap(px(4.))
                             .px(px(6.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .text_color(p.accent_text)
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.knowledge.shelf = None;
                                 this.knowledge.tag = None;
@@ -334,11 +336,11 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .bg(p.surface2)
                     .text_size(ui_px(11.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.backup_knowledge_dialog(cx);
                     }))
@@ -379,9 +381,9 @@ impl AppShell {
                         .gap(px(1.))
                         .px(px(6.))
                         .py(px(4.))
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_note(relative.clone(), window, cx);
                         }))
@@ -444,10 +446,10 @@ impl AppShell {
                         .gap(px(6.))
                         .px(px(6.))
                         .py(px(4.))
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .cursor_pointer()
-                        .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
-                        .hover(move |style| style.bg(p.surface3))
+                        .when(selected, |this| this.bg(p.row_selected).text_color(p.fg))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_knowledge_note(relative_click.clone(), window, cx);
                         }))
@@ -512,11 +514,12 @@ impl AppShell {
                             .id(("kb-tag", index))
                             .px(px(6.))
                             .py(px(2.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .text_size(ui_px(11.))
                             .cursor_pointer()
-                            .bg(if active { p.surface3 } else { p.surface2 })
-                            .text_color(if active { p.fg } else { p.fg2 })
+                            .bg(if active { p.surface } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg_muted })
+                            .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.knowledge.tag.as_deref() == Some(tag_click.as_str()) {
                                     this.knowledge.tag = None;
@@ -553,10 +556,10 @@ impl AppShell {
                             .id(("kb-backlink", index))
                             .px(px(6.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .text_color(p.accent_text)
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_knowledge_note(relative.clone(), window, cx);
                             }))
@@ -744,5 +747,41 @@ impl KnowledgeState {
                 self.search_results = self.kb.search(&self.search_query);
             }
         }
+    }
+}
+
+impl AppShell {
+    /// 知识库搜索框的输入订阅：实时过滤笔记列表，回车打开首条结果。
+    pub(super) fn subscribe_knowledge_inputs(&mut self, cx: &mut Context<Self>) {
+        let kb_search_sub = cx.subscribe(
+            &self.knowledge_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = this.knowledge_search_input.read(cx).value().to_string();
+                    this.knowledge.search_query = query.clone();
+                    this.knowledge.search_results = if query.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        this.knowledge.kb.search(&query)
+                    };
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(result) = this
+                        .knowledge
+                        .search_results
+                        .first()
+                        .map(|r| r.relative.clone())
+                    {
+                        let path = this.knowledge.note_path(&result);
+                        this.pending_preview = Some(path);
+                        this.knowledge.selected = Some(result);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(kb_search_sub);
     }
 }

@@ -171,8 +171,9 @@ impl AppShell {
                     hard_tabs: false,
                 })
                 .soft_wrap(wrap_default)
-                .folding(true)
-                .line_number(true)
+                .folding(false)
+                .indent_guides(false)
+                .line_number(false)
                 .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
@@ -434,6 +435,57 @@ impl AppShell {
         }
     }
 
+    /// 状态栏语言服务器按钮：运行中点击停止，已停止点击启动，未检测到服务器时不显示。
+    pub(super) fn toggle_status_lsp(
+        &mut self,
+        kind: openstark_lsp::ServerKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lsp.has_server(kind) {
+            self.lsp.stop_server(kind);
+            cx.notify();
+            return;
+        }
+        let overrides = self.effective_lsp();
+        let Some((state, language, path, _, _)) = self.active_editor(cx) else {
+            return;
+        };
+        let text = state.read(cx).text().to_string();
+        if lsp_bridge::sync_document_open(&mut self.lsp, language, &path, &text, &overrides)
+            .is_some()
+            && let Some((client, ready)) = lsp_bridge::server_handle(&self.lsp, kind)
+        {
+            lsp_bridge::install_providers(&state, client, ready, path, cx);
+        } else {
+            self.show_toast("未检测到该语言的语言服务器");
+        }
+        cx.notify();
+    }
+
+    /// 切换当前标签的自动换行（仅当前文件，状态栏开关与编辑器头部开关共用）。
+    pub(super) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let global = self.settings.editor.word_wrap;
+        let next = !tab.effective_word_wrap(global);
+        tab.word_wrap = Some(next);
+        if next == global {
+            tab.word_wrap = None;
+        }
+        let target = match &tab.content {
+            TabContent::Editor { state, .. } => Some(state.clone()),
+            TabContent::SplitEditor { left, .. } => Some(left.clone()),
+            _ => None,
+        };
+        if let Some(state) = target {
+            state.update(cx, |state, cx| {
+                state.set_soft_wrap(next, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// 关闭指定下标右侧的全部标签。
     pub(super) fn close_tabs_right(
         &mut self,
@@ -604,13 +656,14 @@ impl AppShell {
             .id(id)
             .flex()
             .items_center()
-            .gap(px(3.))
-            .rounded(px(4.))
-            .px(px(3.))
+            .h(px(20.))
+            .gap(px(5.))
+            .px(px(6.))
+            .rounded(px(3.))
             .cursor_pointer()
-            .text_color(if open { p.fg } else { p.fg2 })
-            .when(open, |this| this.bg(p.surface3))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .text_color(p.fg2)
+            .when(open, |this| this.bg(p.tint).text_color(p.accent_text))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.status_dropdown = if this.status_dropdown == Some(kind) {
                     None
@@ -665,10 +718,10 @@ impl AppShell {
             }))
             .min_w(px(120.))
             .p(px(4.))
-            .rounded(px(10.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
             .shadow_lg()
             .flex()
             .flex_col()
@@ -682,13 +735,13 @@ impl AppShell {
                     .id(SharedString::from(format!("status-option-{kind}-{item}")))
                     .px(px(8.))
                     .py(px(5.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .text_size(ui_px(12.))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .text_color(if selected { p.fg } else { p.fg2 })
-                    .when(selected, |this| this.bg(p.surface3))
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .when(selected, |this| this.bg(p.row_selected))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_status_choice(kind, &value);
                         this.status_dropdown = None;
@@ -747,13 +800,14 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let dark = self.dark;
+        // 原型 v2：工具栏顶部 34×34 按钮内嵌 28×28 应用图标（圆角 6），整块即专注模式入口。
         let logo = div()
             .id("focus-enter")
             .flex()
             .items_center()
             .justify_center()
-            .size(px(32.))
-            .rounded(px(8.))
+            .size(px(34.))
+            .rounded(px(6.))
             .cursor_pointer()
             .hover(move |style| style.opacity(0.85))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -761,8 +815,8 @@ impl AppShell {
                 this.focus_handle.focus(window, cx);
                 cx.notify();
             }))
-            .tooltip(|window, cx| Tooltip::new("进入专注模式").build(window, cx))
-            .child(gpui::img(app_icon_image(dark)).size(px(32.)));
+            .tooltip(|window, cx| Tooltip::new("专注模式").build(window, cx))
+            .child(gpui::img(app_icon_image(dark)).size(px(28.)));
 
         let mut column = div()
             .flex()
@@ -771,48 +825,104 @@ impl AppShell {
             .gap(px(4.))
             .w(px(ACTIVITY_WIDTH))
             .h_full()
-            .p(px(10.))
-            .bg(p.side_bg)
+            .px(px(9.))
+            .pt(px(10.))
+            .pb(px(8.))
             .border_r_1()
             .border_color(p.border)
             .flex_shrink_0()
             .child(logo)
             .child(
-                // 分隔符：加粗，上下留白与图标边距一致，整块区域可拖动窗口
+                // 分隔符：22×1 细线，上下留白 4px，整块区域可拖动窗口
                 div()
                     .w(px(ACTIVITY_WIDTH))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .py(px(8.))
+                    .py(px(4.))
                     .window_control_area(WindowControlArea::Drag)
-                    .child(div().w(px(20.)).h(px(2.)).rounded_full().bg(p.border)),
+                    .child(div().w(px(22.)).h(px(1.)).bg(p.border)),
             );
 
-        for (index, panel) in Panel::ALL.into_iter().enumerate() {
+        // 原型 v2 工具栏顺序：资源管理器 / 大纲 / 搜索 / 源代码管理 / 知识库 / 数据库 / 连接；
+        // 任务与问题面板不占工具栏入口（由状态栏问题计数、主菜单与命令面板打开）。
+        let panels = [
+            Panel::Files,
+            Panel::Outline,
+            Panel::Search,
+            Panel::Git,
+            Panel::Knowledge,
+            Panel::Database,
+            Panel::Remote,
+        ];
+        let git_change_count = self.git.changes.len();
+        for panel in panels {
             let active = self.panel == panel && self.side_open;
-            column = column.child(
-                div()
-                    .id(("act", index))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .text_color(if active { p.fg } else { p.fg2 })
-                    .when(active, |this| this.bg(p.surface3))
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.notifications_open = false;
-                        this.handle_toggle_panel(panel, window, cx)
-                    }))
-                    .tooltip(move |window, cx| Tooltip::new(panel.title()).build(window, cx))
-                    .child(Icon::new(panel.icon()).with_size(px(24.))),
-            );
+            let id = match panel {
+                Panel::Files => "act-files",
+                Panel::Outline => "act-outline",
+                Panel::Search => "act-search",
+                Panel::Git => "act-git",
+                Panel::Knowledge => "act-knowledge",
+                Panel::Database => "act-database",
+                Panel::Remote => "act-connections",
+                _ => "act-other",
+            };
+            let mut button = div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(34.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if active { p.accent_text } else { p.fg_muted })
+                .when(active, |this| this.bg(p.tint))
+                .hover(move |style| {
+                    if active {
+                        style
+                    } else {
+                        style.bg(p.hover).text_color(p.fg)
+                    }
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.notifications_open = false;
+                    this.handle_toggle_panel(panel, window, cx)
+                }))
+                .tooltip(move |window, cx| Tooltip::new(panel.title()).build(window, cx))
+                .child(panel_icon(panel));
+            if panel == Panel::Git && git_change_count > 0 {
+                button = button.child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .right(px(1.))
+                        .min_w(px(15.))
+                        .h(px(15.))
+                        .px(px(3.))
+                        .rounded(px(8.))
+                        .bg(p.danger)
+                        .text_color(gpui::white())
+                        .text_size(ui_px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if git_change_count > 9 {
+                            "9+".to_owned()
+                        } else {
+                            git_change_count.to_string()
+                        }),
+                );
+            }
+            column = column.child(button);
         }
 
+        column = column.child(div().flex_1());
+
+        // 终端：位于底部（分隔符上方）
         let terminal_active = self
             .tabs
             .get(self.active_tab)
@@ -823,24 +933,43 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
+                .size(px(34.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if terminal_active { p.fg } else { p.fg2 })
-                .when(terminal_active, |this| this.bg(p.surface3))
-                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                .text_color(if terminal_active {
+                    p.accent_text
+                } else {
+                    p.fg_muted
+                })
+                .when(terminal_active, |this| this.bg(p.tint))
+                .hover(move |style| {
+                    if terminal_active {
+                        style
+                    } else {
+                        style.bg(p.hover).text_color(p.fg)
+                    }
+                })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.open_terminal(window, cx)
                 }))
                 .tooltip(|window, cx| Tooltip::new("终端").build(window, cx))
-                .child(Icon::new(IconName::SquareTerminal).with_size(px(24.))),
+                .child(Icon::new(IconName::SquareTerminal).with_size(px(21.))),
         );
-
-        column = column.child(div().flex_1());
+        column = column.child(
+            div()
+                .w(px(ACTIVITY_WIDTH))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .py(px(4.))
+                .child(div().w(px(22.)).h(px(1.)).bg(p.border)),
+        );
 
         // 通知中心：显示未读数量徽标
         let notification_count = self.notifications.len();
+        let notifications_open = self.notifications_open;
         column = column.child(
             div()
                 .id("act-notifications")
@@ -848,12 +977,22 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
+                .size(px(34.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if self.notifications_open { p.fg } else { p.fg2 })
-                .when(self.notifications_open, |this| this.bg(p.surface3))
-                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                .text_color(if notifications_open {
+                    p.accent_text
+                } else {
+                    p.fg_muted
+                })
+                .when(notifications_open, |this| this.bg(p.tint))
+                .hover(move |style| {
+                    if notifications_open {
+                        style
+                    } else {
+                        style.bg(p.hover).text_color(p.fg)
+                    }
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notifications_open = !this.notifications_open;
                     this.menu_open = false;
@@ -861,19 +1000,19 @@ impl AppShell {
                     cx.notify();
                 }))
                 .tooltip(|window, cx| Tooltip::new("通知").build(window, cx))
-                .child(Icon::new(IconName::Bell).with_size(px(24.)))
+                .child(Icon::new(IconName::Bell).with_size(px(21.)))
                 .when(notification_count > 0, |this| {
                     this.child(
                         div()
                             .absolute()
-                            .top(px(0.))
-                            .right(px(0.))
-                            .min_w(px(16.))
-                            .h(px(16.))
+                            .top(px(1.))
+                            .right(px(1.))
+                            .min_w(px(15.))
+                            .h(px(15.))
                             .px(px(3.))
                             .rounded(px(8.))
                             .bg(p.danger)
-                            .text_color(p.bg)
+                            .text_color(gpui::white())
                             .text_size(ui_px(10.))
                             .font_weight(FontWeight::BOLD)
                             .flex()
@@ -895,31 +1034,38 @@ impl AppShell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
+                .size(px(34.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(p.fg2)
-                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                .text_color(p.fg_muted)
+                .hover(move |style| style.bg(p.hover).text_color(p.fg))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.open_overlay(OverlayMode::Command, window, cx)
                 }))
                 .tooltip(|window, cx| Tooltip::new("命令面板").build(window, cx))
-                .child(Icon::new(IconName::Command).with_size(px(24.))),
+                .child(Icon::new(IconName::Command).with_size(px(21.))),
         );
         // 菜单与设置
+        let menu_open = self.menu_open;
         column = column.child(
             div()
                 .id("act-settings")
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
+                .size(px(34.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if self.menu_open { p.fg } else { p.fg2 })
-                .when(self.menu_open, |this| this.bg(p.surface3))
-                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                .text_color(if menu_open { p.accent_text } else { p.fg_muted })
+                .when(menu_open, |this| this.bg(p.tint))
+                .hover(move |style| {
+                    if menu_open {
+                        style
+                    } else {
+                        style.bg(p.hover).text_color(p.fg)
+                    }
+                })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.notifications_open = false;
                     this.menu_open = !this.menu_open;
@@ -931,7 +1077,7 @@ impl AppShell {
                     cx.notify();
                 }))
                 .tooltip(|window, cx| Tooltip::new("菜单与设置").build(window, cx))
-                .child(Icon::new(IconName::Settings).with_size(px(24.))),
+                .child(Icon::new(IconName::Settings).with_size(px(21.))),
         );
 
         column
@@ -1466,7 +1612,7 @@ impl AppShell {
             }
         }
         // 菜单底部超出窗口时改为在光标上方展开（高度按条目数估算）
-        let estimated_height = 12. + items.len() as f32 * 29.;
+        let estimated_height = 12. + items.len() as f32 * 25.;
         let top = if self.viewport_height > 0. && menu.y + estimated_height > self.viewport_height {
             (menu.y - 16. - estimated_height).max(4.)
         } else {
@@ -1478,11 +1624,12 @@ impl AppShell {
             .left(px(menu.x))
             .top(px(top))
             .w(px(190.))
-            .p(px(6.))
-            .rounded(px(12.))
+            .p(px(5.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
+            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(1.))
@@ -1501,13 +1648,13 @@ impl AppShell {
     ) -> gpui::AnyElement {
         div()
             .id(id)
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .text_size(ui_px(12.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(3.))
+            .text_size(ui_px(13.))
             .text_color(p.fg)
             .cursor_pointer()
-            .hover(move |style| style.bg(p.surface3))
+            .hover(move |style| style.bg(p.hover))
             .on_click(on_click)
             .child(label)
             .into_any_element()
@@ -1551,7 +1698,7 @@ impl AppShell {
                 .id("ws-switch-cancel")
                 .px(px(12.))
                 .py(px(5.))
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .bg(p.surface2)
                 .text_size(ui_px(12.))
                 .cursor_pointer()
@@ -1564,7 +1711,7 @@ impl AppShell {
                     .id("ws-switch-new-window")
                     .px(px(12.))
                     .py(px(5.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .bg(p.surface2)
                     .text_size(ui_px(12.))
                     .cursor_pointer()
@@ -1577,7 +1724,7 @@ impl AppShell {
                 .id("ws-switch-here")
                 .px(px(12.))
                 .py(px(5.))
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .bg(p.accent)
                 .text_color(gpui::white())
                 .text_size(ui_px(12.))
@@ -1593,7 +1740,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(120.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1606,11 +1753,12 @@ impl AppShell {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .p(px(16.))
-                    .rounded(px(16.))
+                    .p(px(12.))
+                    .rounded(px(7.))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
+                    .shadow_lg()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("切换工作区"))
                     .child(
                         div()
@@ -1645,10 +1793,10 @@ impl AppShell {
     ) -> gpui::AnyElement {
         div()
             .id(id)
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .text_size(ui_px(12.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(3.))
+            .text_size(ui_px(13.))
             .text_color(p.fg_muted)
             .child(label)
             .into_any_element()
@@ -1758,16 +1906,17 @@ impl AppShell {
             .id("main-menu")
             .absolute()
             .left(px(ACTIVITY_WIDTH + 4.))
-            .bottom(px(40.))
-            .w(px(220.))
-            .p(px(6.))
+            .bottom(px(32.))
+            .w(px(206.))
+            .p(px(5.))
             .rounded(px(12.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
+            .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(1.));
         for (label, _actions) in groups {
             let open = self.menu_sub == Some(label);
             panel = panel.child(
@@ -1776,13 +1925,18 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .text_color(p.fg)
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .text_size(ui_px(13.))
+                    .text_color(p.fg2)
                     .cursor_pointer()
-                    .when(open, |this| this.bg(p.surface3))
-                    .hover(move |style| style.bg(p.surface3))
+                    .when(open, |this| {
+                        this.bg(p.surface3)
+                            .text_color(p.accent_text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered && this.menu_sub != Some(label) {
                             this.menu_sub = Some(label);
@@ -1802,12 +1956,15 @@ impl AppShell {
             panel = panel.child(
                 div()
                     .id(SharedString::from(format!("menu-{label}")))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .text_color(p.fg)
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .text_size(ui_px(13.))
+                    .text_color(p.fg2)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if *hovered && this.menu_sub.is_some() {
                             this.menu_sub = None;
@@ -1877,13 +2034,14 @@ impl AppShell {
             .absolute()
             .left(px(ACTIVITY_WIDTH + 4. + 220. + 6.))
             .bottom(px(40. + sub_offset))
-            .w(px(232.))
-            .max_h(px(420.))
-            .p(px(6.))
+            .w(px(244.))
+            .max_h(px(460.))
+            .p(px(5.))
             .rounded(px(12.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
+            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(1.))
@@ -1902,12 +2060,13 @@ impl AppShell {
                     .id(SharedString::from(format!("menu-sub-{label}")))
                     .flex()
                     .items_center()
+                    .h(px(26.))
                     .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
+                    .rounded(px(3.))
+                    .text_size(ui_px(12.))
                     .text_color(p.fg2)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu_open = false;
                         this.menu_sub = None;
@@ -1926,11 +2085,15 @@ impl AppShell {
     ) -> impl IntoElement {
         let mut header = h_flex()
             .id("sidebar-drag-header")
-            .h(px(48.))
-            .px(px(16.))
+            .h(px(40.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .pt(px(4.))
             .justify_between()
+            .border_b_1()
+            .border_color(p.border)
             .text_color(p.fg)
-            .text_size(ui_px(15.))
+            .text_size(ui_px(13.))
             .font_weight(FontWeight::SEMIBOLD)
             .window_control_area(WindowControlArea::Drag)
             .child(
@@ -1943,6 +2106,43 @@ impl AppShell {
                     .child(self.panel.title()),
             );
         match self.panel {
+            Panel::Files => {
+                // 原型 v2 资源管理器头部动作：定位当前文件 / 全部折叠 / 刷新（26×26 图标按钮，间距 2px）。
+                let actions = h_flex()
+                    .gap(px(2.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(tool_button_with_tip(
+                        "files-reveal",
+                        IconName::Crosshair,
+                        "定位当前文件",
+                        p,
+                        cx.listener(|this, _, _, cx| this.reveal_active_file(cx)),
+                    ))
+                    .child(tool_button_with_tip(
+                        "files-collapse",
+                        IconName::ListCollapse,
+                        "全部折叠",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.workspace.collapse_all();
+                            this.explorer_selected = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tool_button_with_tip(
+                        "files-refresh",
+                        IconName::RefreshCw,
+                        "刷新",
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.workspace.refresh_file_index();
+                            this.refresh_git(cx);
+                            cx.notify();
+                        }),
+                    ));
+                header = header.child(actions);
+            }
             Panel::Knowledge => {
                 header = header.child(tool_button(
                     "kb-new-note-header",
@@ -2013,7 +2213,7 @@ impl AppShell {
             .w(px(self.sidebar_width))
             .h_full()
             .flex_shrink_0()
-            .bg(p.side_bg)
+            .bg(p.surface)
             .border_r_1()
             .border_color(p.border)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -2104,10 +2304,6 @@ impl AppShell {
             .clamp(20.0, 36.0);
         let side_hovered = self.side_hovered;
         let selected_path = self.explorer_selected.clone();
-        let active_path = self
-            .tabs
-            .get(self.active_tab)
-            .and_then(|tab| tab.path.clone());
         // 待定位行：渲染后滚动到该行
         let reveal_index = self
             .reveal_target
@@ -2122,62 +2318,61 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
+            .pt(px(4.))
+            .pb(px(14.))
             .overflow_hidden();
 
-        // 工作区根行 + 操作按钮
-        let mut root_row = h_flex()
-            .px(px(12.))
-            .py(px(6.))
-            .gap(px(6.))
+        // 工作区根行（原型 v2：高度 24、半粗 13px；箭头槽 + 统一文件夹图标 + 名称 + 弱化路径；
+        // 定位 / 折叠 / 刷新按钮位于侧栏头部，见 render_sidebar）。
+        let root_path_label = self
+            .workspace
+            .root()
+            .map(|root| root.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let root_row = h_flex()
+            .pl(px(2.))
+            .pr(px(3.))
+            .h(px(24.))
+            .gap(px(3.))
             .items_center()
             .text_color(p.fg)
-            .text_size(ui_px(12.))
+            .text_size(ui_px(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_1().child(root_name));
-        root_row = root_row
-            .child(tool_button_with_tip(
-                "files-reveal",
-                IconName::Crosshair,
-                "定位当前打开文件在文件树中的位置",
-                p,
-                cx.listener(|this, _, _, cx| this.reveal_active_file(cx)),
-            ))
-            .child(tool_button_with_tip(
-                "files-new-file",
-                IconName::FilePlus,
-                "新建文件",
-                p,
-                cx.listener(|this, _, window, cx| this.prompt_new_file(window, cx)),
-            ))
-            .child(tool_button_with_tip(
-                "files-new-folder",
-                IconName::FolderPlus,
-                "新建文件夹",
-                p,
-                cx.listener(|this, _, window, cx| this.prompt_new_folder(window, cx)),
-            ))
-            .child(tool_button_with_tip(
-                "files-collapse",
-                IconName::ListCollapse,
-                "折叠全部文件夹",
-                p,
-                cx.listener(|this, _, _, cx| {
-                    this.workspace.collapse_all();
-                    this.explorer_selected = None;
-                    cx.notify();
-                }),
-            ))
-            .child(tool_button_with_tip(
-                "files-refresh",
-                IconName::RefreshCw,
-                "刷新文件树",
-                p,
-                cx.listener(|this, _, _, cx| {
-                    this.workspace.refresh_file_index();
-                    this.refresh_git(cx);
-                    cx.notify();
-                }),
-            ));
+            .child(
+                div()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .with_size(px(11.))
+                            .text_color(p.fg_muted),
+                    ),
+            )
+            .child(folder_icon(FolderKind::Normal, p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .min_w(px(0.))
+                    .flex_1()
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(root_name))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(ui_px(11.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(p.fg_muted)
+                            .child(root_path_label),
+                    ),
+            );
         body = body.child(root_row);
 
         let mut list = div()
@@ -2190,7 +2385,6 @@ impl AppShell {
             .min_h(px(0.))
             .overflow_y_scroll()
             .scrollbar_width(px(0.))
-            .pr(px(8.))
             .track_scroll(&self.explorer_scroll)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2292,25 +2486,22 @@ impl AppShell {
                 self.explorer_scroll.scroll_to_item(index);
             }
             let selected = selected_path.as_deref() == Some(path.as_path());
-            let opened = active_path.as_deref() == Some(path.as_path());
             let full_name = row.name.clone();
             let show_tooltip = self.context_menu.is_none();
             let mut row_el = h_flex()
                 .id(("tree-row", index))
-                .pl(px(8. + depth as f32 * indent))
-                .pr(px(6.))
+                .pl(px(2. + depth as f32 * indent))
+                .pr(px(3.))
                 .h(px(row_height))
                 .min_h(px(row_height))
                 .max_h(px(row_height))
                 .flex_shrink_0()
-                .gap(px(4.))
+                .gap(px(3.))
                 .items_center()
-                .rounded(px(6.))
                 .cursor_pointer()
-                .text_color(p.fg2)
-                .when(selected, |this| this.bg(p.surface3))
-                .when(opened && !selected, |this| this.bg(p.surface2))
-                .hover(move |style| style.bg(p.surface3))
+                .text_color(p.fg)
+                .when(selected, |this| this.bg(p.row_selected))
+                .hover(move |style| style.bg(p.hover))
                 .when(show_tooltip, |this| {
                     this.tooltip(move |window, cx| {
                         Tooltip::new(full_name.clone()).build(window, cx)
@@ -2361,30 +2552,32 @@ impl AppShell {
                         }
                     }),
                 );
+            // 固定列槽：箭头 16px → 图标 16px → 名称；叶节点保留空箭头槽保证同父级列对齐。
+            let arrow_slot = div()
+                .w(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0();
             if is_dir {
+                let kind = folder_kind(&relative, &row.name);
                 row_el = row_el
                     .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .with_size(px(13.)),
+                        arrow_slot.child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .with_size(px(12.))
+                            .text_color(p.fg_muted),
+                        ),
                     )
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        })
-                        .with_size(px(14.))
-                        .text_color(p.accent_text),
-                    );
+                    .child(folder_icon(kind, p));
             } else {
-                row_el = row_el
-                    .child(div().w(px(13.)))
-                    .child(file_type_icon(&row.name, p));
+                row_el = row_el.child(arrow_slot).child(file_type_icon(&row.name));
             }
+            // 选中行文字保持 --fg，优先级高于 Git 状态色。
             row_el = row_el.child(
                 div()
                     .flex_1()
@@ -2392,7 +2585,10 @@ impl AppShell {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .when_some(name_color, |this, color| this.text_color(color))
+                    .text_color(p.fg)
+                    .when(!selected, |this| {
+                        this.when_some(name_color, |this, color| this.text_color(color))
+                    })
                     .child(row.name.clone()),
             );
             if let Some(letter) = status_letter {
@@ -2400,7 +2596,11 @@ impl AppShell {
                     div()
                         .text_size(ui_px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(git_status_color(letter, p))
+                        .text_color(if selected {
+                            p.fg
+                        } else {
+                            git_status_color(letter, p)
+                        })
                         .child(letter.to_string()),
                 );
             }
@@ -2454,35 +2654,6 @@ impl AppShell {
     }
 
     /// 当前编辑文件的概览：大小 · 行数 · 字数（非文本标签返回空）。
-    pub(super) fn active_file_info(&self, cx: &Context<Self>) -> String {
-        let Some(tab) = self.tabs.get(self.active_tab) else {
-            return String::new();
-        };
-        let state = match &tab.content {
-            TabContent::Editor { state, .. } => Some(state.clone()),
-            TabContent::SplitEditor { left, .. } => Some(left.clone()),
-            _ => None,
-        };
-        let Some(state) = state else {
-            return String::new();
-        };
-        let text = state.read(cx).text().to_string();
-        let lines = text.lines().count().max(1);
-        let chars = text.chars().filter(|ch| !ch.is_whitespace()).count();
-        let bytes = tab
-            .path
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| meta.len())
-            .unwrap_or(text.len() as u64);
-        format!(
-            "{} · {} 行 · {} 字",
-            human_size(bytes),
-            lines,
-            format_count(chars)
-        )
-    }
-
     /// 定位当前打开文件：展开其父目录链并选中、滚动到对应行。
     pub(super) fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self
@@ -2541,7 +2712,7 @@ impl AppShell {
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(7.))
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .border_1()
                 .border_color(if selected {
                     p.accent.opacity(0.7)
@@ -2551,7 +2722,7 @@ impl AppShell {
                 .bg(if selected { p.tint } else { p.surface2 })
                 .cursor_pointer()
                 .text_size(ui_px(12.))
-                .hover(move |style| style.bg(p.surface3))
+                .hover(move |style| style.bg(p.hover))
                 .child(
                     div()
                         .flex()
@@ -2599,7 +2770,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(120.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -2612,11 +2783,12 @@ impl AppShell {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .p(px(16.))
-                    .rounded(px(16.))
+                    .p(px(12.))
+                    .rounded(px(7.))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
+                    .shadow_lg()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(request.title))
                     .child(div().text_size(ui_px(12.)).child(request.message))
                     .when(choose, |this| {
@@ -2636,7 +2808,7 @@ impl AppShell {
                                     .id("confirm-cancel")
                                     .px(px(12.))
                                     .py(px(5.))
-                                    .rounded(px(8.))
+                                    .rounded(px(5.))
                                     .bg(p.surface2)
                                     .text_size(ui_px(12.))
                                     .cursor_pointer()
@@ -2650,7 +2822,7 @@ impl AppShell {
                                     .id("confirm-ok")
                                     .px(px(12.))
                                     .py(px(5.))
-                                    .rounded(px(8.))
+                                    .rounded(px(5.))
                                     .bg(p.accent)
                                     .text_color(gpui::white())
                                     .text_size(ui_px(12.))
@@ -2686,16 +2858,16 @@ impl AppShell {
     /// 按窗口实际宽度计算标签栏能放下几个标签（至少 1 个），记录到 `visible_tab_count`。
     pub(super) fn fit_tab_limit(&mut self, window: &mut Window) -> (usize, bool, f32) {
         let total = f32::from(window.viewport_size().width);
-        // 固定占用：首端留白 5 + 竖杠 11 + 窗口按钮组 88（3×24 + 2×8）+ 右边距 20
-        let mut reserved = 5. + 11. + 88. + 20.;
+        // 固定占用：标签栏左内边距 8 + 窗口按钮组 88（3×28 + 2×2 间距）+ 右内边距 4
+        let mut reserved = 8. + 88. + 4.;
         if !self.focus_mode {
             reserved += ACTIVITY_WIDTH;
             if self.side_open {
                 reserved += self.sidebar_width;
             }
         }
-        // 标签条内边距 3×2 与相邻标签间距 2
-        let base_overhead = 6. + 2.;
+        // 标签条相邻标签间距 2
+        let base_overhead = 2.;
         let font_size = ui_px(12.);
         let widths: Vec<f32> = self
             .tabs
@@ -2760,10 +2932,7 @@ impl AppShell {
             .items_center()
             .justify_start()
             .gap(px(2.))
-            .h(px(34.))
-            .p(px(3.))
-            .rounded(px(8.))
-            .bg(p.surface2);
+            .h_full();
 
         for index in 0..self.tabs.len().min(visible_limit) {
             let active = self.active_tab == index;
@@ -2784,6 +2953,7 @@ impl AppShell {
             };
             let title = fit_tab_title(window, &label, max_width, title_font.clone(), ui_px(12.));
             let can_close = true;
+            let tab_icon = tab_icon_element(&self.tabs[index], p);
             strip = strip.child(
                 div()
                     .id(("tab", index))
@@ -2792,15 +2962,29 @@ impl AppShell {
                     .when(squeeze, |this| this.flex_none().w(px(squeeze_width)))
                     .when(!squeeze, |this| this.flex_none())
                     .items_center()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .h(px(28.))
                     .pl(px(10.))
-                    .pr(px(4.))
-                    .rounded(px(8.))
+                    .pr(px(6.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if active {
+                        p.accent
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .cursor_pointer()
-                    .text_color(if active { p.fg } else { p.fg2 })
-                    .when(active, |this| this.bg(p.surface3))
-                    .hover(move |style| style.text_color(p.fg))
+                    .text_color(if active { p.accent } else { p.fg_muted })
+                    .when(active, |this| {
+                        this.bg(p.accent_soft).font_weight(FontWeight::MEDIUM)
+                    })
+                    .hover(move |style| {
+                        if !active {
+                            style.bg(p.hover).text_color(p.fg2)
+                        } else {
+                            style
+                        }
+                    })
                     .tooltip(move |window, cx| Tooltip::new(tip_title.clone()).build(window, cx))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2849,6 +3033,7 @@ impl AppShell {
                         this.reorder_tabs(drag.from, index, cx);
                         cx.notify();
                     }))
+                    .child(tab_icon)
                     .child(
                         div()
                             .when(squeeze, |this| this.flex_1().min_w(px(0.)))
@@ -2861,18 +3046,21 @@ impl AppShell {
                             .child(title),
                     )
                     .when(can_close, |this| {
-                        if hovered {
+                        // v2：悬停或选中标签时都显示关闭按钮
+                        if hovered || active {
                             this.child(
                                 div()
                                     .id(("tab-close", index))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(20.))
-                                    .rounded_full()
+                                    .size(px(18.))
+                                    .rounded(px(6.))
                                     .cursor_pointer()
                                     .text_color(p.fg_muted)
-                                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                                    .hover(move |style| {
+                                        style.bg(p.accent.opacity(0.14)).text_color(p.fg)
+                                    })
                                     .on_click(cx.listener(
                                         move |this, event: &gpui::ClickEvent, window, cx| {
                                             // 双击不关闭标签（避免双击固定时误关闭）
@@ -2887,7 +3075,7 @@ impl AppShell {
                             )
                         } else {
                             // 预留关闭按钮位置，悬停时标签宽度不跳动
-                            this.child(div().size(px(20.)))
+                            this.child(div().size(px(18.)))
                         }
                     }),
             );
@@ -2902,7 +3090,7 @@ impl AppShell {
                     .justify_center()
                     .size(px(32.))
                     .m(px(6.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .hover(move |style| style.opacity(0.85))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2916,27 +3104,19 @@ impl AppShell {
             None
         };
 
-        // 首标签左边距 = 标签条上下边距（3px 内边距 + 5px 居中留白）；
-        // 末标签到「更多标签」图标 = 该边距的两倍（3 + 10 + 3）。
+        // 首标签左边距 = 标签条左侧内边距（8px），窗口按钮组贴右并保留 4px 内边距。
         h_flex()
             .id("tabbar")
             .relative()
             .w_full()
             .h(px(TABBAR_HEIGHT))
             .flex_shrink_0()
-            .pr(px(20.))
-            .bg(p.side_bg)
+            .pl(px(8.))
+            .pr(px(14.))
+            .bg(p.bg)
             .border_b_1()
-            .border_color(p.border)
+            .border_color(p.border.opacity(0.7))
             .when_some(left, |this, left| this.child(left))
-            .child(
-                // 标签栏首端留白：可拖动窗口
-                div()
-                    .w(px(5.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .window_control_area(WindowControlArea::Drag),
-            )
             .child(
                 // 标签条：可收缩，空间不足时由它让位，不挤压右侧按钮
                 div()
@@ -2975,31 +3155,34 @@ impl AppShell {
             )
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(2.))
                     .flex_shrink_0()
                     .child(window_button(
                         "win-min",
                         WindowControlArea::Min,
                         IconName::Minus,
-                        p.surface2,
+                        gpui::transparent_black(),
                         p.fg2,
-                        p.surface3,
+                        p.hover,
+                        p.fg,
                     ))
                     .child(window_button(
                         "win-max",
                         WindowControlArea::Max,
                         IconName::Square,
-                        p.surface2,
+                        gpui::transparent_black(),
                         p.fg2,
-                        p.surface3,
+                        p.hover,
+                        p.fg,
                     ))
                     .child(window_button(
                         "win-close",
                         WindowControlArea::Close,
                         IconName::X,
+                        gpui::transparent_black(),
+                        p.fg2,
                         p.danger,
-                        p.bg,
-                        p.danger,
+                        gpui::white(),
                     )),
             )
     }
@@ -3017,12 +3200,12 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(26.))
-            .rounded(px(8.))
+            .rounded(px(5.))
             .cursor_pointer()
             .occlude()
             .text_color(if open { p.fg } else { p.fg2 })
-            .when(open, |this| this.bg(p.surface3))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .when(open, |this| this.bg(p.tint).text_color(p.accent_text))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.tab_overflow_open = !this.tab_overflow_open;
                 this.sync_preview_visibility(cx);
@@ -3038,12 +3221,20 @@ impl AppShell {
         visible_limit: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hidden: Vec<(usize, String, bool, bool)> = self
+        let hidden: Vec<(usize, String, bool, bool, gpui::AnyElement)> = self
             .tabs
             .iter()
             .enumerate()
             .skip(visible_limit)
-            .map(|(index, tab)| (index, tab.title.clone(), tab.dirty, tab.transient))
+            .map(|(index, tab)| {
+                (
+                    index,
+                    tab.title.clone(),
+                    tab.dirty,
+                    tab.transient,
+                    tab_icon_element(tab, p),
+                )
+            })
             .collect();
         let mut menu = div()
             .id("tab-overflow-menu")
@@ -3051,19 +3242,19 @@ impl AppShell {
             .top(px(TABBAR_HEIGHT + 2.))
             .right(px(108.))
             .w(px(220.))
-            .max_h(px(300.))
+            .max_h(px(360.))
             .overflow_y_scroll()
             .p(px(4.))
-            .rounded(px(12.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
             .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(1.))
             .occlude();
-        for (index, title, dirty, transient) in hidden {
+        for (index, title, dirty, transient, icon) in hidden {
             let active = index == self.active_tab;
             let hovered = self.tab_overflow_hover == Some(index);
             let label = if dirty { format!("● {title}") } else { title };
@@ -3077,12 +3268,16 @@ impl AppShell {
                     .pl(px(8.))
                     .pr(px(4.))
                     .py(px(5.))
-                    .rounded(px(6.))
-                    .text_size(ui_px(12.))
+                    .rounded(px(3.))
+                    .text_size(ui_px(12.5))
                     .cursor_pointer()
-                    .text_color(if active { p.fg } else { p.fg2 })
-                    .when(active, |this| this.bg(p.surface3))
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .text_color(p.fg)
+                    .when(active, |this| {
+                        this.bg(p.tint)
+                            .text_color(p.accent_text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
                             if this.tab_overflow_hover != Some(index) {
@@ -3111,6 +3306,7 @@ impl AppShell {
                         this.tab_overflow_hover = None;
                         this.switch_tab(index, window, cx);
                     }))
+                    .child(icon)
                     .child(
                         div()
                             .flex_1()
@@ -3131,10 +3327,10 @@ impl AppShell {
                                 .size(px(20.))
                                 .ml(px(2.))
                                 .flex_shrink_0()
-                                .rounded_full()
+                                .rounded(px(3.))
                                 .cursor_pointer()
                                 .text_color(p.fg_muted)
-                                .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                                .hover(move |style| style.bg(p.hover).text_color(p.fg))
                                 .on_click(cx.listener(
                                     move |this, event: &gpui::ClickEvent, window, cx| {
                                         if event.click_count() > 1 {
@@ -3202,10 +3398,11 @@ impl AppShell {
             .max_h(px(460.))
             .flex()
             .flex_col()
-            .rounded(px(16.))
+            .rounded(px(9.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
+            .shadow_lg()
             .p(px(10.))
             .gap(px(8.))
             .occlude()
@@ -3237,11 +3434,20 @@ impl AppShell {
                     list = list.child(
                         div()
                             .id(("quick-item", index))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(3.))
+                            .text_size(ui_px(13.))
                             .cursor_pointer()
-                            .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
+                            .when(selected, |this| {
+                                this.bg(p.tint)
+                                    .text_color(p.accent_text)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let split = this.overlay == OverlayMode::SplitOpen;
                                 this.overlay = OverlayMode::None;
@@ -3277,9 +3483,9 @@ impl AppShell {
                             .gap(px(8.))
                             .px(px(10.))
                             .py(px(6.))
-                            .rounded(px(8.))
+                            .rounded(px(5.))
                             .cursor_pointer()
-                            .when(selected, |this| this.bg(p.surface3).text_color(p.fg))
+                            .when(selected, |this| this.bg(p.row_selected).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.overlay = OverlayMode::None;
                                 this.run_command(action, cx);
@@ -3306,7 +3512,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(80.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -3824,4 +4030,562 @@ pub(super) enum TabVisual {
     GitCommit,
     Database,
     Welcome,
+}
+
+/// 工作区切换、文件监听与命令面板/覆盖层入口。
+impl AppShell {
+    /// 当前是否已打开工作区（本地目录、远程会话或仍有标签页）。
+    pub(super) fn has_open_workspace(&self) -> bool {
+        self.workspace.root().is_some() || self.remote.session.is_some() || !self.tabs.is_empty()
+    }
+
+    /// 请求打开本地工作区：当前没有打开任何工作区时直接打开；
+    /// 否则弹确认框，由用户选择在此窗口替换还是在新窗口打开。
+    pub(super) fn request_open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.workspace.root() == Some(root.as_path()) {
+            return;
+        }
+        if !self.has_open_workspace() {
+            self.open_folder(root, cx);
+            return;
+        }
+        self.workspace_switch = Some(WorkspaceTarget::Local(root));
+        cx.notify();
+    }
+
+    pub(super) fn cancel_workspace_switch(&mut self, cx: &mut Context<Self>) {
+        self.workspace_switch = None;
+        cx.notify();
+    }
+
+    /// 确认在此窗口打开：替换当前工作区。
+    pub(super) fn open_workspace_here(&mut self, cx: &mut Context<Self>) {
+        match self.workspace_switch.take() {
+            Some(WorkspaceTarget::Local(root)) => self.open_folder(root, cx),
+            Some(WorkspaceTarget::Remote(connection)) => self.connect_remote(connection, cx),
+            None => (),
+        }
+    }
+
+    /// 确认在新窗口打开：启动新进程打开目标工作区，当前窗口保持不变。
+    pub(super) fn open_workspace_in_new_window(&mut self, cx: &mut Context<Self>) {
+        let Some(WorkspaceTarget::Local(root)) = self.workspace_switch.take() else {
+            return;
+        };
+        let launched = std::env::current_exe()
+            .map_err(|err| err.to_string())
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(&root)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = launched {
+            self.show_toast(format!("打开新窗口失败：{err}"));
+        }
+        cx.notify();
+    }
+
+    /// 设置工作区根目录并加载文件树。
+    pub fn open_folder(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.remote.session.is_some() {
+            self.disconnect_remote(cx);
+        }
+        self.workspace = Workspace::open_in(self.data_dir.as_deref(), &root);
+        self.lsp.set_root(Some(root.clone()));
+        self.git.root = Some(root.clone());
+        self.git.loaded = false;
+        self.panel = Panel::Files;
+        self.side_open = true;
+        self.refresh_git(cx);
+        self.start_workspace_watch(cx);
+        self.remember_recent(&root);
+        self.refresh_tasks();
+        self.outline_symbols.clear();
+        self.outline_path = None;
+        self.persist_session();
+        cx.notify();
+    }
+
+    pub(super) fn start_workspace_watch(&mut self, cx: &mut Context<Self>) {
+        let Some(events) = self.workspace.events() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let got = events.try_recv().is_ok();
+                if !got {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                while events.try_recv().is_ok() {}
+                let _ = this.update(cx, |shell, cx| {
+                    shell.workspace.refresh_file_index();
+                    shell.refresh_git(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn commands(&self) -> Vec<CommandEntry> {
+        vec![
+            CommandEntry::new("文件：打开文件夹…", "Ctrl+O", CommandAction::OpenFolder),
+            CommandEntry::new("文件：保存", "Ctrl+S", CommandAction::Save),
+            CommandEntry::new(
+                "搜索：在文件中查找…",
+                "Ctrl+Shift+F",
+                CommandAction::SearchPanel,
+            ),
+            CommandEntry::new(
+                "查看：切换专注模式",
+                "Ctrl+Shift+F",
+                CommandAction::ToggleFocusMode,
+            ),
+            CommandEntry::new("查看：切换侧栏", "Ctrl+B", CommandAction::ToggleSidebar),
+            CommandEntry::new(
+                "查看：切换主题（深色/亮色）",
+                "",
+                CommandAction::ToggleTheme,
+            ),
+            CommandEntry::new("终端：新建终端", "", CommandAction::NewTerminal),
+            CommandEntry::new("Git：查看变更", "Ctrl+Shift+K", CommandAction::GitCommit),
+            CommandEntry::new("设置：打开设置", "Ctrl+,", CommandAction::OpenSettings),
+            CommandEntry::new("知识库：打开知识库", "", CommandAction::OpenKnowledge),
+            CommandEntry::new("远程：连接到 WSL / SSH…", "", CommandAction::OpenRemote),
+            CommandEntry::new("查看：大纲", "", CommandAction::OpenOutline),
+            CommandEntry::new("查看：任务", "", CommandAction::OpenTasks),
+            CommandEntry::new("查看：切换分屏", "Ctrl+Alt+S", CommandAction::ToggleSplit),
+            CommandEntry::new(
+                "Git：切换行 Blame",
+                "Ctrl+Alt+B",
+                CommandAction::ToggleBlame,
+            ),
+            CommandEntry::new("帮助：检查更新", "", CommandAction::CheckUpgrade),
+            CommandEntry::new("文件：最近工作区", "", CommandAction::OpenRecent),
+            CommandEntry::new("帮助：关于 OpenStark", "", CommandAction::About),
+        ]
+    }
+
+    pub(super) fn filter_commands(&self, query: &str) -> Vec<CommandEntry> {
+        let all = self.commands();
+        if query.trim().is_empty() {
+            return all;
+        }
+        let mut matched: Vec<(i32, CommandEntry)> = all
+            .into_iter()
+            .filter_map(|entry| {
+                let score = fuzzy_score(entry.label, query).or_else(|| {
+                    entry
+                        .shortcut
+                        .to_lowercase()
+                        .contains(&query.to_lowercase())
+                        .then_some(10)
+                })?;
+                Some((score, entry))
+            })
+            .collect();
+        matched.sort_by_key(|item| std::cmp::Reverse(item.0));
+        matched.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// 快速打开候选项：远端会话时按远端文件过滤，否则按本地工作区。
+    pub(super) fn quick_open_items(&self, query: &str) -> Vec<QuickOpenItem> {
+        if self.remote.session.is_some() {
+            let mut items: Vec<QuickOpenItem> = self
+                .remote
+                .files
+                .iter()
+                .filter_map(|relative| {
+                    let score = fuzzy_score(relative, query)?;
+                    Some(QuickOpenItem {
+                        path: PathBuf::from(relative),
+                        relative: relative.clone(),
+                        score,
+                    })
+                })
+                .collect();
+            items.sort_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| a.relative.cmp(&b.relative))
+            });
+            items.truncate(200);
+            return items;
+        }
+        self.workspace.fuzzy_files(query)
+    }
+
+    pub(super) fn open_overlay(
+        &mut self,
+        mode: OverlayMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = mode;
+        self.sync_preview_visibility(cx);
+        self.overlay_selected = 0;
+        self.overlay_query.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        if matches!(mode, OverlayMode::QuickOpen | OverlayMode::SplitOpen) {
+            self.quick_items = self.quick_open_items("");
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = OverlayMode::None;
+        self.sync_preview_visibility(cx);
+        self.overlay_query.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tabs.get(self.active_tab).map(|tab| &tab.content) {
+            Some(TabContent::Editor { state, .. }) => {
+                let state = state.clone();
+                state.update(cx, |state, cx| state.focus(window, cx));
+            }
+            Some(TabContent::SplitEditor { left, .. }) => {
+                let state = left.clone();
+                state.update(cx, |state, cx| state.focus(window, cx));
+            }
+            _ => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    pub(super) fn overlay_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.overlay_query.read(cx).value().to_string();
+        match self.overlay {
+            OverlayMode::QuickOpen | OverlayMode::SplitOpen => {
+                self.quick_items = self.quick_open_items(&query);
+                self.overlay_selected = 0;
+            }
+            OverlayMode::Command => {
+                let count = self.filter_commands(&query).len();
+                self.overlay_selected = self.overlay_selected.min(count.saturating_sub(1));
+            }
+            OverlayMode::None => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn execute_overlay(&mut self, cx: &mut Context<Self>) {
+        match self.overlay {
+            OverlayMode::QuickOpen => {
+                if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
+                    self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
+                    if self.remote.session.is_some() {
+                        let relative = item.relative;
+                        self.open_remote_file(relative, cx);
+                    } else {
+                        self.pending_open = Some(item.path);
+                    }
+                }
+            }
+            OverlayMode::SplitOpen => {
+                if let Some(item) = self.quick_items.get(self.overlay_selected).cloned() {
+                    self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
+                    self.pending_split_right = Some(item.path);
+                }
+            }
+            OverlayMode::Command => {
+                let query = self.overlay_query.read(cx).value().to_string();
+                let commands = self.filter_commands(&query);
+                if let Some(entry) = commands.get(self.overlay_selected) {
+                    let action = entry.action;
+                    self.overlay = OverlayMode::None;
+                    self.sync_preview_visibility(cx);
+                    self.run_command(action, cx);
+                }
+            }
+            OverlayMode::None => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn run_command(&mut self, action: CommandAction, cx: &mut Context<Self>) {
+        match action {
+            CommandAction::OpenFolder => self.prompt_open_folder(cx),
+            CommandAction::Save => self.save_active(cx),
+            CommandAction::SearchPanel => {
+                self.panel = Panel::Search;
+                self.side_open = true;
+            }
+            CommandAction::ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            CommandAction::ToggleSidebar => self.side_open = !self.side_open,
+            CommandAction::ToggleTheme => {
+                let next = if self.dark {
+                    ThemePreference::Light
+                } else {
+                    ThemePreference::Dark
+                };
+                self.set_theme_preference(next, cx);
+            }
+            CommandAction::NewTerminal => {
+                self.show_toast("请使用左侧终端图标或 Ctrl+Shift+` 打开终端")
+            }
+            CommandAction::GitCommit => self.open_git_commit(cx),
+            CommandAction::OpenSettings => self.open_settings_tab(cx),
+            CommandAction::OpenKnowledge => {
+                self.panel = Panel::Knowledge;
+                self.side_open = true;
+                self.knowledge.reload();
+            }
+            CommandAction::OpenRemote => {
+                self.panel = Panel::Remote;
+                self.side_open = true;
+            }
+            CommandAction::OpenOutline => {
+                self.panel = Panel::Outline;
+                self.side_open = true;
+                self.refresh_outline(cx);
+            }
+            CommandAction::OpenTasks => {
+                self.panel = Panel::Tasks;
+                self.side_open = true;
+                self.refresh_tasks();
+            }
+            CommandAction::ToggleSplit => self.toggle_split_editor(cx),
+            CommandAction::ToggleBlame => self.toggle_blame(cx),
+            CommandAction::CheckUpgrade => {
+                self.open_settings_at(SETTINGS_UPDATES, cx);
+                self.check_upgrade_async(cx);
+            }
+            CommandAction::OpenRecent => self.open_settings_at(SETTINGS_RECENT, cx),
+            CommandAction::About => self.open_settings_at(SETTINGS_ABOUT, cx),
+        }
+        cx.notify();
+    }
+}
+
+impl AppShell {
+    /// 侧栏右缘拖动改宽。
+    pub(super) fn drag_sidebar_resize(
+        &mut self,
+        event: &gpui::DragMoveEvent<SidebarDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((origin_x, origin_width)) = self.sidebar_drag_origin {
+            let next =
+                (origin_width + f32::from(event.event.position.x) - origin_x).clamp(180., 460.);
+            if (next - self.sidebar_width).abs() > 0.5 {
+                self.sidebar_width = next;
+                cx.notify();
+            }
+        }
+    }
+
+    /// 根容器左键按下：关闭通知弹层、右键菜单、下拉与主菜单等根层浮层。
+    ///
+    /// 标签栏内的点击（标签、更多标签按钮）不在这里关闭标签溢出下拉，
+    /// 否则会在按钮 `on_click` 之前把刚打开的下拉立刻复位。
+    pub(super) fn dismiss_floating_layers(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let in_tabbar = f32::from(event.position.y) <= TABBAR_HEIGHT;
+        self.notif_resize_origin = None;
+        if self.notifications_open {
+            self.notifications_open = false;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            cx.notify();
+        }
+        if self.git.diff_menu_open {
+            self.git.diff_menu_open = false;
+            cx.notify();
+        }
+        if self.tab_overflow_open && !in_tabbar {
+            self.tab_overflow_open = false;
+            cx.notify();
+        }
+        if self.status_dropdown.is_some() {
+            self.status_dropdown = None;
+            cx.notify();
+        }
+        if self.memory_panel_open {
+            self.memory_panel_open = false;
+            cx.notify();
+        }
+        if self.font_dropdown.is_some() {
+            self.font_dropdown = None;
+            cx.notify();
+        }
+        if self.menu_open {
+            self.menu_open = false;
+            self.menu_sub = None;
+            self.sync_preview_visibility(cx);
+            cx.notify();
+        }
+    }
+
+    /// 打开命令面板（根容器快捷键入口）。
+    pub(super) fn handle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay(OverlayMode::Command, window, cx);
+    }
+
+    /// 打开快速打开（根容器快捷键入口）。
+    pub(super) fn handle_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay(OverlayMode::QuickOpen, window, cx);
+    }
+
+    /// 新建文件：未打开工作区时先选择文件夹。
+    pub(super) fn handle_new_file(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.root().is_none() {
+            self.prompt_open_folder(cx);
+        }
+    }
+}
+
+impl AppShell {
+    /// 文本输入弹窗（新建文件 / 重命名 / 浏览器地址等）。
+    pub(super) fn render_prompt_dialog(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        self.prompt_state.as_ref()?;
+        let title = self
+            .prompt_state
+            .as_ref()
+            .map(|prompt| prompt.title.clone())
+            .unwrap_or_else(|| "".into());
+        let prompt_el = div()
+            .id("prompt-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(120.))
+            .bg(p.overlay)
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_prompt(window, cx)),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(12.))
+                    .rounded(px(7.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(Input::new(&self.prompt_input))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("prompt-cancel")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .bg(p.surface2)
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_prompt(window, cx)
+                                    }))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("prompt-ok")
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .bg(p.accent)
+                                    .text_color(gpui::white())
+                                    .text_size(ui_px(12.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.confirm_prompt(cx);
+                                    }))
+                                    .child("确定"),
+                            ),
+                    ),
+            );
+        Some(prompt_el.into_any_element())
+    }
+}
+
+impl Render for SidebarDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::ActiveTheme as _;
+        div()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(ui_px(12.))
+            .text_color(cx.theme().foreground)
+            .opacity(0.85)
+            .child(self.label.clone())
+    }
+}
+
+impl AppShell {
+    /// 全局快捷键动作转发（根容器 `on_action` 入口）：按动作所属模块调用处理函数。
+    pub(super) fn handle_toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side_open = !self.side_open;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 全局快捷键动作转发（根容器 `on_action` 入口）。
+    pub(super) fn handle_toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_mode = !self.focus_mode;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+}
+
+/// 工具栏 / 面板标题图标：连接（Remote）使用 Ant `connections` 链环图标，其余用 `Panel::icon`。
+pub(super) fn panel_icon(panel: Panel) -> gpui::AnyElement {
+    if panel == Panel::Remote {
+        return gpui::svg()
+            .path(SharedString::from("icons/ant/connections.svg"))
+            .size(px(21.))
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    Icon::new(panel.icon())
+        .with_size(px(21.))
+        .into_any_element()
 }

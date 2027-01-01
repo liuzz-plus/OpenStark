@@ -458,8 +458,9 @@ impl AppShell {
                     hard_tabs: false,
                 })
                 .soft_wrap(editor_settings.word_wrap)
-                .folding(true)
-                .line_number(true)
+                .folding(false)
+                .indent_guides(false)
+                .line_number(false)
                 .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
@@ -915,10 +916,10 @@ impl AppShell {
                 .py(px(4.))
                 .gap(px(6.))
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .text_color(p.fg2)
-                .hover(move |style| style.bg(p.surface3))
+                .hover(move |style| style.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_dir {
                         this.toggle_remote_dir(relative_click.clone(), cx);
@@ -948,7 +949,7 @@ impl AppShell {
             } else {
                 row_el = row_el
                     .child(div().w(px(13.)))
-                    .child(file_type_icon(&row.name, p));
+                    .child(file_type_icon(&row.name));
             }
             row_el = row_el.child(
                 div()
@@ -1050,8 +1051,10 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(8.))
+            .gap(px(4.))
             .text_size(ui_px(12.));
 
         if let Some(error) = self.remote.error.clone() {
@@ -1059,7 +1062,7 @@ impl AppShell {
                 div()
                     .px(px(8.))
                     .py(px(5.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .bg(p.diff_del_bg)
                     .text_color(p.danger)
                     .text_size(ui_px(11.))
@@ -1089,14 +1092,15 @@ impl AppShell {
                     .id(("remote-group", group_index))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(6.))
+                    .gap(px(3.))
+                    .pl(px(2.))
+                    .pr(px(4.))
+                    .h(px(22.))
+                    .rounded(px(3.))
                     .cursor_pointer()
+                    .text_size(ui_px(12.))
                     .text_color(p.fg2)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.remote.collapsed.remove(&group_toggle) {
                             this.remote.collapsed.insert(group_toggle.clone());
@@ -1111,7 +1115,7 @@ impl AppShell {
                         })
                         .with_size(px(12.)),
                     )
-                    .child(Icon::new(IconName::Folder).with_size(px(13.)))
+                    .child(folder_icon(FolderKind::Normal, p))
                     .child(div().flex_1().child(group_name.clone()))
                     .child(
                         div()
@@ -1146,11 +1150,11 @@ impl AppShell {
                         .gap(px(6.))
                         .px(px(8.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .cursor_pointer()
-                        .bg(if connected { p.surface3 } else { p.surface })
+                        .bg(if connected { p.row_selected } else { p.surface })
                         .text_color(p.fg)
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.request_connect_remote(connection_click.clone(), cx);
                         }))
@@ -1198,10 +1202,10 @@ impl AppShell {
                 .justify_center()
                 .gap(px(6.))
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .bg(p.surface2)
                 .cursor_pointer()
-                .hover(move |style| style.bg(p.surface3))
+                .hover(move |style| style.bg(p.hover))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_connect_form(None, window, cx);
                 }))
@@ -1227,7 +1231,7 @@ impl AppShell {
                                     .id("remote-new-terminal")
                                     .px(px(6.))
                                     .py(px(2.))
-                                    .rounded(px(6.))
+                                    .rounded(px(5.))
                                     .bg(p.surface2)
                                     .text_size(ui_px(11.))
                                     .cursor_pointer()
@@ -1241,7 +1245,7 @@ impl AppShell {
                                     .id("remote-disconnect")
                                     .px(px(6.))
                                     .py(px(2.))
-                                    .rounded(px(6.))
+                                    .rounded(px(5.))
                                     .bg(p.surface2)
                                     .text_size(ui_px(11.))
                                     .cursor_pointer()
@@ -1297,9 +1301,9 @@ impl AppShell {
                         .pl(px(6. + row.depth as f32 * 14.))
                         .pr(px(6.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if is_dir {
                                 this.toggle_remote_dir(relative.clone(), cx);
@@ -1344,7 +1348,7 @@ impl AppShell {
                     .gap(px(4.))
                     .px(px(8.))
                     .py(px(10.))
-                    .rounded(px(10.))
+                    .rounded(px(7.))
                     .bg(p.surface)
                     .child(
                         div()
@@ -1382,11 +1386,12 @@ impl AppShell {
                 .justify_center()
                 .flex_1()
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .text_size(ui_px(12.))
                 .cursor_pointer()
-                .bg(if active { p.surface3 } else { p.surface2 })
-                .text_color(if active { p.fg } else { p.fg2 })
+                .bg(if active { p.surface } else { p.surface2 })
+                .text_color(if active { p.fg } else { p.fg_muted })
+                .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let mut next = this.read_connect_form(cx);
                     next.set_kind(kind);
@@ -1428,11 +1433,12 @@ impl AppShell {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .p(px(18.))
-            .rounded(px(16.))
+            .p(px(16.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .shadow_lg()
             .child(
                 div()
                     .text_size(ui_px(15.))
@@ -1520,7 +1526,7 @@ impl AppShell {
                         .id("connect-cancel")
                         .px(px(12.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .text_size(ui_px(12.))
                         .cursor_pointer()
@@ -1535,7 +1541,7 @@ impl AppShell {
                         .id("connect-submit")
                         .px(px(14.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.accent)
                         .text_color(gpui::white())
                         .text_size(ui_px(12.))
@@ -1554,7 +1560,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(90.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,

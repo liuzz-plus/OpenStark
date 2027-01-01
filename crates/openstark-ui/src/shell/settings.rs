@@ -206,15 +206,16 @@ impl AppShell {
             .scrollbar_width(px(0.))
             .gap(px(2.))
             .p(px(12.))
-            .bg(p.side_bg)
+            .bg(p.bg)
             .border_r_1()
-            .border_color(p.border)
+            .border_color(p.border.opacity(0.7))
             .child(
                 div()
-                    .px(px(8.))
+                    .px(px(10.))
                     .pb(px(8.))
-                    .text_size(ui_px(12.))
-                    .text_color(p.fg_muted)
+                    .text_size(ui_px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
                     .child("设置"),
             );
         for (index, (label, icon, subs)) in SETTINGS_CATEGORIES.into_iter().enumerate() {
@@ -225,13 +226,18 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(8.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(5.))
+                    .text_size(ui_px(12.))
                     .cursor_pointer()
-                    .bg(if active { p.surface3 } else { p.side_bg })
-                    .text_color(if active { p.fg } else { p.fg2 })
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .when(active, |this| {
+                        this.bg(p.tint)
+                            .text_color(p.accent_text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |this| this.text_color(p.fg2))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // 点击当前分类：切换其子项展开/收起；点击其它分类：切换当前分类并展开
                         if this.settings_category == index {
@@ -245,7 +251,7 @@ impl AppShell {
                         }
                         cx.notify();
                     }))
-                    .child(Icon::new(icon).with_size(px(16.)))
+                    .child(Icon::new(icon).with_size(px(14.)))
                     .child(label)
                     .when(!subs.is_empty(), |this| {
                         this.child(div().flex_1()).child(
@@ -274,12 +280,12 @@ impl AppShell {
                             .id(SharedString::from(format!("settings-sub-{index}-{sub}")))
                             .px(px(8.))
                             .py(px(4.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .text_size(ui_px(12.))
                             .cursor_pointer()
                             .text_color(if sub_active { p.fg } else { p.fg_muted })
-                            .when(sub_active, |this| this.bg(p.surface3))
-                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .when(sub_active, |this| this.bg(p.surface2))
+                            .hover(move |style| style.bg(p.hover).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // 点击任意分类的子项：切换到该分类并定位该子分类
                                 this.settings_sub_jump = Some((index, sub));
@@ -309,18 +315,20 @@ impl AppShell {
             .min_h(px(0.))
             .overflow_y_scroll()
             .track_scroll(&self.settings_scroll)
-            .p(px(24.))
+            .px(px(28.))
+            .pt(px(20.))
+            .pb(px(40.))
             .gap(px(16.))
             .bg(p.bg)
             .child(
                 div()
-                    .max_w(px(760.))
+                    .max_w(px(920.))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(ui_px(20.))
+                            .text_size(ui_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SETTINGS_CATEGORIES[category].0),
                     )
@@ -342,7 +350,7 @@ impl AppShell {
                 let mut options = h_flex()
                     .gap(px(4.))
                     .p(px(2.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .bg(p.surface2);
                 for pref in ThemePreference::ALL {
                     let active = settings.appearance.theme == pref;
@@ -351,11 +359,12 @@ impl AppShell {
                             .id(SharedString::from(format!("theme-{pref:?}")))
                             .px(px(10.))
                             .py(px(4.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .text_size(ui_px(12.))
                             .cursor_pointer()
-                            .bg(if active { p.surface3 } else { p.surface2 })
-                            .text_color(if active { p.fg } else { p.fg2 })
+                            .bg(if active { p.surface } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg_muted })
+                            .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_theme_preference(pref, cx);
                             }))
@@ -386,15 +395,15 @@ impl AppShell {
                     .justify_between()
                     .gap(px(8.))
                     .min_w(px(200.))
+                    .h(px(32.))
                     .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .bg(p.surface2)
+                    .rounded(px(5.))
+                    .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
                     .text_size(ui_px(12.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover).border_color(p.border_strong))
                     .on_prepaint(move |bounds, _, _| ui_anchor.set(Some(bounds)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -431,11 +440,12 @@ impl AppShell {
                             .id(SharedString::from(format!("ui-size-{size}")))
                             .px(px(8.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .text_size(ui_px(12.))
                             .cursor_pointer()
-                            .bg(if active { p.surface3 } else { p.surface2 })
-                            .text_color(if active { p.fg } else { p.fg2 })
+                            .bg(if active { p.surface } else { p.surface2 })
+                            .text_color(if active { p.fg } else { p.fg_muted })
+                            .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings.appearance.ui_font_size = size as f32;
                                 apply_editor_font(&this.settings, cx);
@@ -543,16 +553,16 @@ impl AppShell {
                     .justify_between()
                     .gap(px(8.))
                     .min_w(px(200.))
+                    .h(px(32.))
                     .px(px(10.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .bg(p.surface2)
+                    .rounded(px(5.))
+                    .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
                     .text_size(ui_px(12.))
                     .cursor_pointer()
                     .font_family(current_font.clone())
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover).border_color(p.border_strong))
                     .on_prepaint(move |bounds, _, _| editor_anchor.set(Some(bounds)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -655,7 +665,7 @@ impl AppShell {
                     ));
                 group = group.child(settings_row(
                     "行高",
-                    "相对字号的倍数，1.55 为默认值",
+                    "相对字号的倍数，1.62 为默认值",
                     line_stepper.into_any_element(),
                     p,
                 ));
@@ -1054,7 +1064,7 @@ impl AppShell {
                                 .flex_col()
                                 .gap(px(2.))
                                 .p(px(10.))
-                                .rounded(px(10.))
+                                .rounded(px(7.))
                                 .bg(p.surface2)
                                 .text_size(ui_px(12.))
                                 .text_color(p.fg2);
@@ -1133,7 +1143,7 @@ impl AppShell {
                                 .px(px(12.))
                                 .py(px(8.))
                                 .cursor_pointer()
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.request_open_folder(target.clone(), cx);
                                 }))
@@ -1155,7 +1165,7 @@ impl AppShell {
                                     div()
                                         .px(px(10.))
                                         .py(px(4.))
-                                        .rounded(px(6.))
+                                        .rounded(px(5.))
                                         .bg(p.surface2)
                                         .text_size(ui_px(12.))
                                         .child("打开"),
@@ -1275,7 +1285,7 @@ impl AppShell {
                             .px(px(12.))
                             .py(px(8.))
                             .cursor_pointer()
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let current = this.settings.shortcuts.get(action).to_owned();
                                 this.prompt_state = Some(InputPrompt {
@@ -1345,6 +1355,7 @@ impl AppShell {
             .items_center()
             .justify_center()
             .gap(px(14.))
+            .p(px(32.))
             .bg(p.bg)
             .text_color(p.fg)
             .child(
@@ -1352,43 +1363,58 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(64.))
-                    .child(gpui::img(app_icon_image(self.dark)).size(px(64.))),
+                    .size(px(60.))
+                    .rounded(px(7.))
+                    .child(gpui::img(app_icon_image(self.dark)).size(px(60.))),
             )
             .child(
                 div()
-                    .text_size(ui_px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(ui_px(24.))
+                    .font_weight(FontWeight::BOLD)
                     .child("OpenStark"),
             )
             .child(
                 div()
+                    .text_size(ui_px(14.))
                     .text_color(p.fg_muted)
                     .child("打开文件夹开始编辑，或按 Ctrl+P 快速打开文件"),
             )
             .child(
                 h_flex()
+                    .mt(px(6.))
                     .gap(px(10.))
                     .child(
                         div()
                             .id("welcome-open-folder")
-                            .px(px(14.))
-                            .py(px(7.))
-                            .rounded(px(8.))
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .px(px(12.))
+                            .rounded(px(5.))
                             .bg(p.accent)
                             .text_color(gpui::white())
+                            .text_size(ui_px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
+                            .hover(move |style| style.bg(p.accent.opacity(0.88)))
                             .on_click(cx.listener(|this, _, _, cx| this.prompt_open_folder(cx)))
                             .child("打开文件夹"),
                     )
                     .child(
                         div()
                             .id("welcome-quick-open")
-                            .px(px(14.))
-                            .py(px(7.))
-                            .rounded(px(8.))
-                            .bg(p.surface2)
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .px(px(12.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .text_size(ui_px(12.))
+                            .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_overlay(OverlayMode::QuickOpen, window, cx)
                             }))
@@ -1406,11 +1432,11 @@ impl AppShell {
         if !recent.is_empty() {
             let mut list = div()
                 .id("welcome-recent")
-                .mt(px(10.))
-                .w(px(420.))
+                .mt(px(22.))
+                .w(px(480.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(2.))
                 .child(
                     div()
                         .px(px(4.))
@@ -1430,13 +1456,13 @@ impl AppShell {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(p.surface)
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(5.))
                         .text_size(ui_px(12.))
+                        .text_color(p.fg2)
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover).text_color(p.fg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.request_open_folder(target.clone(), cx);
                         }))
@@ -1460,18 +1486,20 @@ pub(super) fn settings_group(title: &str, p: Palette) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(16.))
+        .rounded(px(7.))
         .bg(p.surface)
         .border_1()
-        .border_color(p.border)
+        .border_color(p.border.opacity(0.55))
+        .shadow_sm()
         .overflow_hidden()
         .child(
             div()
-                .px(px(12.))
-                .py(px(8.))
+                .px(px(16.))
+                .py(px(12.))
                 .border_b_1()
-                .border_color(p.border)
-                .text_size(ui_px(12.))
+                .border_color(p.border.opacity(0.6))
+                .text_size(ui_px(11.))
+                .font_weight(FontWeight::BOLD)
                 .text_color(p.fg_muted)
                 .child(title.to_owned()),
         )
@@ -1486,8 +1514,8 @@ pub(super) fn settings_row(
     h_flex()
         .items_center()
         .gap(px(16.))
-        .px(px(12.))
-        .py(px(10.))
+        .px(px(16.))
+        .py(px(12.))
         .border_b_1()
         .border_color(p.border)
         .child(
@@ -1497,11 +1525,17 @@ pub(super) fn settings_row(
                 .gap(px(2.))
                 .w(px(210.))
                 .flex_shrink_0()
-                .child(div().child(label.to_owned()))
+                .child(
+                    div()
+                        .text_size(ui_px(13.))
+                        .text_color(p.fg)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label.to_owned()),
+                )
                 .when(!desc.is_empty(), |this| {
                     this.child(
                         div()
-                            .text_size(ui_px(12.))
+                            .text_size(ui_px(11.))
                             .text_color(p.fg_muted)
                             .child(desc.to_owned()),
                     )
@@ -1529,14 +1563,14 @@ pub(super) fn settings_icon_button(
         .items_center()
         .justify_center()
         .size(px(26.))
-        .rounded(px(8.))
+        .rounded(px(5.))
         .bg(p.surface2)
         .border_1()
         .border_color(p.border)
         .text_color(p.fg2)
         .text_size(ui_px(12.))
         .cursor_pointer()
-        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+        .hover(move |style| style.bg(p.hover).text_color(p.fg))
         .on_click(on_click)
         .child(label)
 }
@@ -1551,13 +1585,13 @@ pub(super) fn settings_action_button(
         .id(id)
         .px(px(10.))
         .py(px(5.))
-        .rounded(px(8.))
+        .rounded(px(5.))
         .bg(p.surface2)
         .border_1()
         .border_color(p.border)
         .text_size(ui_px(12.))
         .cursor_pointer()
-        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+        .hover(move |style| style.bg(p.hover).text_color(p.fg))
         .on_click(on_click)
         .child(label)
 }
@@ -1747,4 +1781,195 @@ pub(super) struct UpgradeDownloadState {
     running: bool,
     /// 结束后的结果：成功为目标路径，失败为错误信息。
     outcome: Option<Result<PathBuf, String>>,
+}
+
+impl AppShell {
+    pub(super) fn set_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.appearance.theme = preference;
+        let system_dark = matches!(
+            cx.window_appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        self.dark = preference.is_dark(system_dark);
+        let mode = if self.dark {
+            gpui_component::ThemeMode::Dark
+        } else {
+            gpui_component::ThemeMode::Light
+        };
+        gpui_component::Theme::change(mode, None, cx);
+        apply_editor_theme(self.dark, cx);
+        apply_editor_font(&self.settings, cx);
+        self.persist_settings();
+        for tab in &self.tabs {
+            if let TabContent::Preview { view, .. } = &tab.content {
+                view.update(cx, |view, _| view.set_dark(self.dark));
+            }
+            if let Some(view) = &tab.md_preview {
+                view.update(cx, |view, _| view.set_dark(self.dark));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn persist_settings(&self) {
+        if let Some(data_dir) = &self.data_dir {
+            let _ = self.settings.save(data_dir);
+        }
+    }
+}
+
+impl AppShell {
+    /// 设置页输入框订阅：语言服务器路径、终端 Shell 与编辑器字体修改后立即持久化。
+    pub(super) fn subscribe_settings_inputs(&mut self, cx: &mut Context<Self>) {
+        for (index, kind) in openstark_lsp::ServerKind::ALL.iter().enumerate() {
+            let input = self.settings_lsp_inputs[index].clone();
+            let kind = *kind;
+            let sub = cx.subscribe(&input, move |this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let value = this.settings_lsp_inputs[index]
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_owned();
+                    *this.settings.lsp.get_mut(kind) = value;
+                    this.persist_settings();
+                }
+            });
+            self.subscriptions.push(sub);
+        }
+        let shell_input = self.settings_shell_input.clone();
+        let shell_sub = cx.subscribe(
+            &shell_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    this.settings.terminal.shell =
+                        this.settings_shell_input.read(cx).value().trim().to_owned();
+                    this.persist_settings();
+                }
+            },
+        );
+        self.subscriptions.push(shell_sub);
+        let font_input = self.settings_font_input.clone();
+        let font_sub = cx.subscribe(&font_input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                this.settings.editor.font_family =
+                    this.settings_font_input.read(cx).value().trim().to_owned();
+                apply_editor_font(&this.settings, cx);
+                this.persist_settings();
+            }
+        });
+        self.subscriptions.push(font_sub);
+    }
+}
+
+impl AppShell {
+    /// 字体下拉候选（编辑器字体 / 界面字体）：按触发器 bounds 定位在下方，避让窗口边缘。
+    pub(super) fn render_font_dropdown(
+        &self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let kind = self.font_dropdown?;
+        if !self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|tab| matches!(tab.content, TabContent::Settings))
+        {
+            return None;
+        }
+        let anchor = match kind {
+            FontDropdown::Editor => self.editor_font_anchor.get(),
+            FontDropdown::Ui => self.ui_font_anchor.get(),
+        }?;
+        let (options, current, is_editor) = match kind {
+            FontDropdown::Editor => {
+                let default_family = default_mono_font(cx);
+                let current =
+                    editor_font_family(&self.settings, &self.available_mono_fonts, &default_family);
+                let mut options = self.available_mono_fonts.clone();
+                if options.is_empty() {
+                    options.push(current.clone());
+                }
+                (options, current, true)
+            }
+            FontDropdown::Ui => {
+                let current = ui_font_family(&self.settings, &self.available_ui_fonts);
+                let mut options = self.available_ui_fonts.clone();
+                if options.is_empty() {
+                    options.push(current.clone());
+                }
+                (options, current, false)
+            }
+        };
+        let width = f32::from(anchor.size.width).max(200.);
+        let window_width = f32::from(window.viewport_size().width);
+        let left = f32::from(anchor.left()).min((window_width - width - 8.).max(8.));
+        let top = f32::from(anchor.bottom()) + 4.;
+        let mut list = div()
+            .id("font-menu")
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .w(px(width))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .p(px(4.))
+            .rounded(px(7.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for family in options.iter().cloned() {
+            let active = current == family;
+            let label = if family.is_empty() {
+                "系统默认".to_owned()
+            } else {
+                family.clone()
+            };
+            let family_for_click = family.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "font-option-{}",
+                        if family.is_empty() { "system" } else { &family }
+                    )))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(3.))
+                    .text_size(ui_px(13.))
+                    .font_family(if family.is_empty() {
+                        ".SystemUIFont".into()
+                    } else {
+                        family.clone()
+                    })
+                    .cursor_pointer()
+                    .text_color(if active { p.fg } else { p.fg2 })
+                    .when(active, |this| this.bg(p.tint).text_color(p.accent_text))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_editor {
+                            this.settings.editor.font_family = family_for_click.clone();
+                        } else {
+                            this.settings.appearance.ui_font_family = family_for_click.clone();
+                        }
+                        this.font_dropdown = None;
+                        apply_editor_font(&this.settings, cx);
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        Some(list.into_any_element())
+    }
 }
