@@ -265,11 +265,7 @@ fn line_highlights(
     if !highlighter.update(None, &rope, None) {
         // 首次解析超时仍返回已解析的树；为空则无高亮。
     }
-    let theme = if dark {
-        gpui_component::highlighter::HighlightTheme::default_dark()
-    } else {
-        gpui_component::highlighter::HighlightTheme::default_light()
-    };
+    let theme = crate::theme::syntax_highlight_theme(dark);
     let styles = highlighter.styles(&(0..text.len()), &*theme);
     let mut line_ix = 0usize;
     for (range, style) in styles {

@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 SemVer。发布时按 [Git 工作流程](docs/Git工作流程.md) 更新本文件。
 
+## [0.0.14] - 2027-01-02
+
+### Added
+
+- 数据库连接模型与侧栏（阶段 B1）：`openstark-db` crate（12 种类型元数据、多级分组、连接增删改复制移动、keyring / Memory 凭据存储、`data/databases/databases.toml` 读写与 schemaVersion 迁移）；数据库侧栏（搜索、分组树、连接行状态点、右键菜单）、按类型显示参数区的连接对话框、数据库一级标签页占位工作区
+- 后台 tokio 运行时承载层（`openstark-ui/src/tokio_rt.rs`）：惰性单例 runtime、`spawn` / `spawn_blocking` 与回传通道，退出时回收
+- GitHub Actions CI（`.github/workflows/ci.yml`）：fmt、clippy、test 与手动触发的性能基准
+
+### Changed
+
+- 界面按原型 v2 重做并逐像素对齐：两套 Palette 迁到 v2 token（统一近白画布、克莱因蓝 `#002FA7`、圆角 3/5/7/9）；窗口骨架工具栏 52px、侧栏默认 240px、标签栏顶栏 40px（36+4）、状态栏 24px；界面字体 Noto Sans SC 优先；默认值按原型运行时（侧栏 240、资源管理器树行 22、根行 24、编辑器行高 1.6154 即 13px/21px）
+- 应用图标换为系列主产品 OS 圆角方块（`原型/v2/brand/app-os.svg`）：`app.svg` / `app-light.svg`、`app.ico` 导出 16/20/24/32/40/48/64/128/256 九帧、运行时 256 PNG、官网 favicon 与 icon-light / icon-dark、安装向导 `banner.bmp` / `dialog.bmp`
+- 编辑器细节复刻原型：关闭折叠箭头、缩进引导线与内置行号，自绘 gutter 槽（槽宽 50.34px、1px 分隔线、行号 12px 右对齐、诊断圆点、当前行 `--accent-text` 600），当前行 9% accent 底色与左侧 2px 竖线，注释斜体，诊断波浪线与状态色
+- 资源管理器头部三按钮（定位当前文件 / 全部折叠 / 刷新）与树行样式；标签栏右内边距 14px、关闭按钮 6px 圆角；工具栏按原型顺序补大纲入口、连接改用链环图标；侧栏滚动条、查找条、搜索面板、设置页、Git 侧栏、问题面板与欢迎页同步原型样式
+- 模糊匹配换用 nucleo-matcher 0.3（快速打开与命令面板）
+- 拆分 `shell.rs` 为按面板组织的 `shell/` 模块并收敛事件入口（`mod.rs` 约 2940 行）
+- 同步视觉、交互、设计系统、开发环境文档与 `TODO.md`
+
 ## [0.0.13] - 2026-12-28
 
 ### Added

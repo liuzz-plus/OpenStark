@@ -214,6 +214,13 @@ impl LspManager {
         (errors, warnings)
     }
 
+    /// 停止指定语言的服务器（状态栏原状态图标点击停止）。
+    pub fn stop_server(&mut self, kind: ServerKind) {
+        if let Some(server) = self.servers.remove(&kind) {
+            server.client.shutdown();
+        }
+    }
+
     /// 关闭所有服务器。
     pub fn shutdown_all(&mut self) {
         for (_, server) in self.servers.drain() {

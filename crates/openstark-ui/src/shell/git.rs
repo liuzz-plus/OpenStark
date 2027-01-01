@@ -494,12 +494,10 @@ impl AppShell {
                     .min_w(px(0.))
                     .items_center()
                     .gap(px(6.))
-                    .h(px(30.))
+                    .h(px(26.))
                     .px(px(8.))
-                    .rounded(px(8.))
-                    .bg(p.surface2)
-                    .border_1()
-                    .border_color(p.fg_muted.opacity(0.55))
+                    .border_b_1()
+                    .border_color(p.border)
                     .child(
                         Icon::new(IconName::Search)
                             .with_size(px(14.))
@@ -520,10 +518,10 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .size(px(26.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .text_color(p.fg_muted)
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .tooltip(|window, cx| Tooltip::new("刷新").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_git(cx);
@@ -538,10 +536,10 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .size(px(26.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .text_color(p.fg_muted)
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .tooltip(|window, cx| Tooltip::new("分支设置").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_toast("分支设置暂不可用");
@@ -575,11 +573,11 @@ impl AppShell {
                     .gap(px(8.))
                     .h(px(28.))
                     .px(px(8.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .text_size(ui_px(12.))
                     .text_color(p.fg)
-                    .hover(move |style| style.bg(p.tint))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.branch_popup_action(&action_id, window, cx);
                     }))
@@ -662,7 +660,7 @@ impl AppShell {
                     .cursor_pointer()
                     .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.git.branch_collapsed.remove(&toggle_key) {
                             this.git.branch_collapsed.insert(toggle_key.clone());
@@ -713,8 +711,8 @@ impl AppShell {
                         .id(SharedString::from(format!("branch-row-{key}-{id_name}")))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
-                        .hover(move |style| style.bg(p.tint))
+                        .rounded(px(5.))
+                        .hover(move |style| style.bg(p.hover))
                         .child(
                             div()
                                 .id(SharedString::from(format!("branch-item-{key}-{id_name}")))
@@ -776,9 +774,7 @@ impl AppShell {
                                 .cursor_pointer()
                                 .text_color(p.fg_muted)
                                 .opacity(0.35)
-                                .hover(move |style| {
-                                    style.opacity(1.).bg(p.surface3).text_color(p.fg)
-                                })
+                                .hover(move |style| style.opacity(1.).bg(p.hover).text_color(p.fg))
                                 .on_prepaint(move |bounds, _, _| menu_anchor.set(Some(bounds)))
                                 .on_click(cx.listener({
                                     let menu_name = menu_name.clone();
@@ -823,7 +819,7 @@ impl AppShell {
                     .cursor_pointer()
                     .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
-                    .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.git.branch_collapsed.remove(&toggle) {
                             this.git.branch_collapsed.insert(toggle.clone());
@@ -870,11 +866,11 @@ impl AppShell {
                             .gap(px(5.))
                             .px(px(8.))
                             .py(px(4.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .text_size(ui_px(12.))
                             .text_color(p.fg)
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.git.branch_collapsed.remove(&dir_toggle) {
                                     this.git.branch_collapsed.insert(dir_toggle.clone());
@@ -915,8 +911,8 @@ impl AppShell {
                                     .id(SharedString::from(format!("branch-row-{key}-{id_full}")))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(6.))
-                                    .hover(move |style| style.bg(p.tint))
+                                    .rounded(px(5.))
+                                    .hover(move |style| style.bg(p.hover))
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
@@ -974,7 +970,7 @@ impl AppShell {
                                             .text_color(p.fg_muted)
                                             .opacity(0.35)
                                             .hover(move |style| {
-                                                style.opacity(1.).bg(p.surface3).text_color(p.fg)
+                                                style.opacity(1.).bg(p.hover).text_color(p.fg)
                                             })
                                             .on_prepaint(move |bounds, _, _| {
                                                 menu_anchor.set(Some(bounds))
@@ -1029,11 +1025,11 @@ impl AppShell {
             .w(px(width))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .p(px(6.))
-            .rounded(px(12.))
+            .p(px(5.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
             .shadow_lg()
             .flex()
             .flex_col()
@@ -1116,7 +1112,7 @@ impl AppShell {
                     .left(px(left))
                     .w(px(menu_width))
                     .p(px(5.))
-                    .rounded(px(10.))
+                    .rounded(px(7.))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
@@ -1147,13 +1143,19 @@ impl AppShell {
                             .gap(px(8.))
                             .h(px(27.))
                             .px(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .text_size(ui_px(12.))
                             .whitespace_nowrap()
-                            .when(selected, |this| this.bg(p.tint))
+                            .when(selected, |this| {
+                                this.bg(p.tint).text_color(if danger {
+                                    p.danger
+                                } else {
+                                    p.accent_text
+                                })
+                            })
                             .text_color(if danger { p.danger } else { p.fg })
-                            .hover(move |style| style.bg(p.tint))
+                            .hover(move |style| style.bg(p.hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let id = action_id.clone();
                                 this.git.branch_menu = None;
@@ -1373,8 +1375,10 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(8.));
+            .px(px(4.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .gap(px(6.));
 
         // 分支选择器：带底色与描边，点击在根层弹出 VS Code 风格分支/操作弹框
         let branch_label = if self.git.branch.is_empty() {
@@ -1388,16 +1392,20 @@ impl AppShell {
                 .id("git-branch-button")
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .bg(p.surface2)
+                .gap(px(4.))
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .bg(p.surface)
                 .border_1()
-                .border_color(p.fg_muted.opacity(0.35))
+                .border_color(p.border)
+                .text_size(ui_px(13.))
+                .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .text_color(p.fg)
-                .hover(move |style| style.bg(p.surface3))
+                .text_color(p.fg2)
+                .hover(move |style| style.border_color(p.border_strong).text_color(p.fg))
                 .on_prepaint(move |bounds, _, _| branch_anchor.set(Some(bounds)))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.git.branch_popover = !this.git.branch_popover;
@@ -1453,11 +1461,7 @@ impl AppShell {
                 .size(px(14.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if checked {
-                    p.accent
-                } else {
-                    p.fg_muted.opacity(0.35)
-                })
+                .border_color(if checked { p.accent } else { p.border_strong })
                 .bg(if checked { p.accent } else { p.surface })
                 .text_size(ui_px(10.))
                 .text_color(gpui::white())
@@ -1481,9 +1485,9 @@ impl AppShell {
                 .min_h(px(metrics.row_height))
                 .max_h(px(metrics.row_height))
                 .flex_shrink_0()
-                .rounded(px(6.))
+                .rounded(px(5.))
                 .cursor_pointer()
-                .hover(move |style| style.bg(p.surface3))
+                .hover(move |style| style.bg(p.hover))
                 .text_size(ui_px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.fg)
@@ -1504,7 +1508,7 @@ impl AppShell {
                         .min_w(px(18.))
                         .h(px(16.))
                         .px(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .flex()
                         .items_center()
@@ -1525,7 +1529,7 @@ impl AppShell {
             .overflow_y_scroll()
             .scrollbar_width(px(0.))
             .track_scroll(&self.git_scroll)
-            .rounded(px(10.))
+            .rounded(px(7.))
             .border_1()
             .border_color(p.border)
             .bg(p.surface)
@@ -1641,7 +1645,7 @@ impl AppShell {
                 .flex_col()
                 .max_h(px(140.))
                 .overflow_y_scroll()
-                .rounded(px(8.))
+                .rounded(px(5.))
                 .border_1()
                 .border_color(p.border)
                 .bg(p.surface);
@@ -1654,7 +1658,7 @@ impl AppShell {
                         .py(px(5.))
                         .text_size(ui_px(11.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_commit_suggestion(candidate_click.clone(), window, cx);
                         }))
@@ -1665,9 +1669,9 @@ impl AppShell {
         }
         footer = footer.child(
             div()
-                .rounded(px(10.))
+                .rounded(px(7.))
                 .border_1()
-                .border_color(p.fg_muted.opacity(0.35))
+                .border_color(p.border)
                 .bg(p.surface)
                 .p(px(8.))
                 .flex()
@@ -1677,10 +1681,10 @@ impl AppShell {
                     div()
                         .h(px(84.))
                         .w_full()
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .border_1()
                         .border_color(p.border)
-                        .bg(p.surface2)
+                        .bg(p.bg)
                         .overflow_hidden()
                         .child(Textarea::new(&self.git_sidebar_message).size_full()),
                 )
@@ -1696,7 +1700,7 @@ impl AppShell {
                                 .justify_center()
                                 .h(px(28.))
                                 .px(px(12.))
-                                .rounded(px(7.))
+                                .rounded(px(5.))
                                 .bg(p.accent)
                                 .text_color(gpui::white())
                                 .text_size(ui_px(12.))
@@ -1813,7 +1817,7 @@ impl AppShell {
                     .when(prev_enabled, |this| {
                         this.cursor_pointer()
                             .text_color(p.fg2)
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                     })
                     .when(!prev_enabled, |this| {
                         this.text_color(p.fg_muted.opacity(0.4))
@@ -1829,7 +1833,7 @@ impl AppShell {
                     .when(next_enabled, |this| {
                         this.cursor_pointer()
                             .text_color(p.fg2)
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                     })
                     .when(!next_enabled, |this| {
                         this.text_color(p.fg_muted.opacity(0.4))
@@ -1849,7 +1853,7 @@ impl AppShell {
                         .when(edit_enabled, |this| {
                             this.cursor_pointer()
                                 .text_color(p.fg2)
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                         })
                         .when(!edit_enabled, |this| {
                             this.text_color(p.fg_muted.opacity(0.4))
@@ -1885,7 +1889,7 @@ impl AppShell {
                         .when(total > 0, |this| {
                             this.cursor_pointer()
                                 .text_color(p.fg2)
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                         })
                         .when(total == 0, |this| this.text_color(p.fg_muted.opacity(0.4)))
                         .when(total > 0, |this| {
@@ -1908,7 +1912,7 @@ impl AppShell {
                         .when(total > 0, |this| {
                             this.cursor_pointer()
                                 .text_color(p.fg2)
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                         })
                         .when(total == 0, |this| this.text_color(p.fg_muted.opacity(0.4)))
                         .when(total > 0, |this| {
@@ -1924,7 +1928,7 @@ impl AppShell {
                         .text_color(p.fg2)
                         .cursor_pointer()
                         .when(all_expanded, |this| this.bg(p.diff_mod_inline))
-                        .hover(move |style| style.bg(p.surface3))
+                        .hover(move |style| style.bg(p.hover))
                         .tooltip(|window, cx| {
                             Tooltip::new("展开/折叠所有未改动片段").build(window, cx)
                         })
@@ -1957,7 +1961,7 @@ impl AppShell {
                     h_flex()
                         .items_center()
                         .h(px(24.))
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .border_1()
                         .border_color(p.border)
                         .overflow_hidden()
@@ -1976,7 +1980,7 @@ impl AppShell {
                                     gpui::transparent_black()
                                 })
                                 .text_color(if split { p.fg } else { p.fg2 })
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                                 .tooltip(|window, cx| Tooltip::new("并排视图").build(window, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git.side_by_side = true;
@@ -2000,7 +2004,7 @@ impl AppShell {
                                     gpui::transparent_black()
                                 })
                                 .text_color(if !split { p.fg } else { p.fg2 })
-                                .hover(move |style| style.bg(p.surface3))
+                                .hover(move |style| style.bg(p.hover))
                                 .tooltip(|window, cx| Tooltip::new("统一视图").build(window, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.git.side_by_side = false;
@@ -2017,15 +2021,17 @@ impl AppShell {
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded(px(6.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .text_color(if self.git.diff_menu_open {
                     p.fg
                 } else {
                     p.fg_muted
                 })
-                .when(self.git.diff_menu_open, |this| this.bg(p.surface3))
-                .hover(move |style| style.bg(p.surface3))
+                .when(self.git.diff_menu_open, |this| {
+                    this.bg(p.tint).text_color(p.accent_text)
+                })
+                .hover(move |style| style.bg(p.hover))
                 .tooltip(|window, cx| Tooltip::new("更多").build(window, cx))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2047,7 +2053,7 @@ impl AppShell {
                     .top(px(30.))
                     .w(px(150.))
                     .p(px(5.))
-                    .rounded(px(10.))
+                    .rounded(px(7.))
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
@@ -2367,10 +2373,14 @@ impl AppShell {
                 div()
                     .id("git-log-search-open")
                     .flex_1()
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
                     .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(8.))
-                    .bg(p.surface2)
+                    .rounded(px(5.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
                     .text_size(ui_px(12.))
                     .text_color(if self.git.log_query.trim().is_empty() {
                         p.fg_muted
@@ -2378,6 +2388,7 @@ impl AppShell {
                         p.fg
                     })
                     .cursor_pointer()
+                    .hover(move |style| style.border_color(p.border_strong))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let current = this.git.log_query.clone();
                         this.prompt_state = Some(InputPrompt {
@@ -2400,8 +2411,10 @@ impl AppShell {
                         .id("git-log-search-clear")
                         .px(px(8.))
                         .py(px(4.))
-                        .rounded(px(6.))
-                        .bg(p.surface2)
+                        .rounded(px(5.))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border_strong)
                         .text_size(ui_px(11.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2444,11 +2457,12 @@ impl AppShell {
                 h_flex()
                     .id(("git-log-row", index))
                     .gap(px(10.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
                     .items_center()
-                    .hover(move |style| style.bg(p.surface3))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .hover(move |style| style.bg(p.hover))
                     .child(div().text_color(p.accent_text).child(graph))
                     .child(
                         div()
@@ -2561,7 +2575,7 @@ impl AppShell {
                     .px(px(8.))
                     .py(px(1.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.goto_outline_line(line_no.saturating_sub(1), window, cx);
                     }))
@@ -2743,11 +2757,11 @@ fn git_folder_elements(
             .min_h(px(metrics.row_height))
             .max_h(px(metrics.row_height))
             .flex_shrink_0()
-            .rounded(px(6.))
+            .rounded(px(5.))
             .cursor_pointer()
             .text_size(ui_px(12.))
             .text_color(p.fg2)
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.git.collapsed_folders.remove(&path_toggle) {
                     this.git.collapsed_folders.insert(path_toggle.clone());
@@ -2763,15 +2777,7 @@ fn git_folder_elements(
                 .with_size(px(13.))
                 .text_color(p.fg_muted),
             )
-            .child(
-                Icon::new(if collapsed {
-                    IconName::Folder
-                } else {
-                    IconName::FolderOpen
-                })
-                .with_size(px(14.))
-                .text_color(p.accent_text),
-            )
+            .child(folder_icon(FolderKind::Normal, p))
             .child(
                 div()
                     .flex_1()
@@ -2790,7 +2796,7 @@ fn git_folder_elements(
                     .min_w(px(18.))
                     .h(px(16.))
                     .px(px(5.))
-                    .rounded(px(8.))
+                    .rounded(px(5.))
                     .text_size(ui_px(11.))
                     .text_color(p.fg_muted)
                     .child(count.to_string()),
@@ -2841,13 +2847,7 @@ fn git_change_row(
     let name = file.rsplit('/').next().unwrap_or(&file).to_owned();
     let letter = change.letter();
     let is_selected = git.selected_file.as_deref() == Some(file.as_str());
-    let color = match letter {
-        'A' => p.success,
-        'M' => p.accent_text,
-        'D' => p.danger,
-        'C' => p.danger,
-        _ => p.warn,
-    };
+    let color = git_status_color(letter, p);
     let is_checked = git.checked.contains(&file);
     let file_for_click = file.clone();
     let file_for_check = file.clone();
@@ -2864,10 +2864,11 @@ fn git_change_row(
         .min_h(px(metrics.row_height))
         .max_h(px(metrics.row_height))
         .flex_shrink_0()
-        .rounded(px(6.))
-        .when(is_selected, |this| this.bg(p.tint))
+        .rounded(px(5.))
+        .text_color(p.fg)
+        .when(is_selected, |this| this.bg(p.row_selected))
         .cursor_pointer()
-        .hover(move |style| style.bg(p.surface3))
+        .hover(move |style| style.bg(p.hover))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_git_file(file_for_click.clone(), cx);
             if !matches!(
@@ -2904,7 +2905,7 @@ fn git_change_row(
                 .border_color(if is_checked {
                     p.accent
                 } else {
-                    p.fg_muted.opacity(0.35)
+                    p.border_strong
                 })
                 .bg(if is_checked { p.accent } else { p.surface })
                 .cursor_pointer()
@@ -2919,7 +2920,7 @@ fn git_change_row(
                 }))
                 .when(is_checked, |this| this.child("✓")),
         )
-        .child(file_type_icon(&name, p).text_color(color))
+        .child(file_type_icon(&name))
         .child(
             div()
                 .flex_1()
@@ -2928,7 +2929,7 @@ fn git_change_row(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(ui_px(12.))
-                .text_color(color)
+                .text_color(if is_selected { p.fg } else { color })
                 .child(name),
         )
         .child(
@@ -3028,7 +3029,7 @@ fn diff_toolbar_button(id: &'static str, _p: Palette) -> gpui::Stateful<gpui::Di
         .items_center()
         .justify_center()
         .size(px(24.))
-        .rounded(px(6.))
+        .rounded(px(5.))
 }
 
 /// 「更多」菜单条目。
@@ -3042,12 +3043,12 @@ fn diff_menu_item(
         .id(id)
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(6.))
+        .rounded(px(5.))
         .cursor_pointer()
         .text_size(ui_px(12.))
         .text_color(if active { p.fg } else { p.fg2 })
-        .when(active, |this| this.bg(p.surface3))
-        .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+        .when(active, |this| this.bg(p.tint).text_color(p.accent_text))
+        .hover(move |style| style.bg(p.hover).text_color(p.fg))
         .child(label)
 }
 
@@ -4000,11 +4001,12 @@ impl AppShell {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .p(px(18.))
-            .rounded(px(16.))
+            .p(px(16.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .shadow_lg()
             .child(
                 div()
                     .text_size(ui_px(15.))
@@ -4028,10 +4030,10 @@ impl AppShell {
                     .gap(px(8.))
                     .px(px(8.))
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .bg(p.surface2)
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.cycle_rebase_action(index, cx);
                     }))
@@ -4064,7 +4066,7 @@ impl AppShell {
                         .id("rebase-cancel")
                         .px(px(12.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .text_size(ui_px(12.))
                         .cursor_pointer()
@@ -4080,7 +4082,7 @@ impl AppShell {
                         .id("rebase-abort")
                         .px(px(12.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .text_size(ui_px(12.))
                         .cursor_pointer()
@@ -4094,7 +4096,7 @@ impl AppShell {
                         .id("rebase-apply")
                         .px(px(14.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.accent)
                         .text_color(gpui::white())
                         .text_size(ui_px(12.))
@@ -4113,7 +4115,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(70.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -4128,5 +4130,52 @@ impl AppShell {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(dialog),
             )
+    }
+}
+
+impl AppShell {
+    /// Git 提交信息框与分支过滤框的输入订阅：双向同步侧栏/提交窗口文本并刷新 `@` 补全候选。
+    pub(super) fn subscribe_git_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let commit_sub = cx.subscribe_in(
+            &self.git_message,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    let text = this.git_message.read(cx).value().to_string();
+                    if this.git_sidebar_message.read(cx).value() != text.as_str() {
+                        this.git_sidebar_message.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                    }
+                    this.refresh_commit_suggestions(cx);
+                }
+            },
+        );
+        self.subscriptions.push(commit_sub);
+        let sidebar_commit_sub = cx.subscribe_in(
+            &self.git_sidebar_message,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    let text = this.git_sidebar_message.read(cx).value().to_string();
+                    if this.git_message.read(cx).value() != text.as_str() {
+                        this.git_message.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                    }
+                    this.refresh_commit_suggestions(cx);
+                }
+            },
+        );
+        self.subscriptions.push(sidebar_commit_sub);
+        let branch_filter_sub = cx.subscribe(
+            &self.git_branch_filter,
+            |_this: &mut Self, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            },
+        );
+        self.subscriptions.push(branch_filter_sub);
     }
 }

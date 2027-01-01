@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define ProductVersion = "0.0.13" ?>
+  <?define ProductVersion = "0.0.14" ?>
   <?define UpgradeCode = "70D2BB3F-F591-4FC3-9123-153B9A6F9FA2" ?>
 
   <Package
@@ -21,6 +21,10 @@
     <MajorUpgrade AllowDowngrades="yes" />
 
     <MediaTemplate EmbedCab="yes" />
+
+    <!-- 安装向导位图：用新版 OS 图标合成的 banner / dialog 覆盖 WiX UI 扩展内置位图 -->
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.WixUIBannerBmp)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.WixUIDialogBmp)" />
 
     <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />

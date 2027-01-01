@@ -4,18 +4,24 @@ impl AppShell {
     /// 主动操作的即时反馈：只弹浮动提示，不写入通知历史。
     pub(super) fn show_toast(&mut self, message: impl Into<String>) {
         let (title, message) = split_notification(&message.into());
+        let kind = toast_kind_for(&title, &message);
         self.toast = Some(ToastState {
             title,
             message,
             expanded: false,
             expires_at: std::time::Instant::now() + Duration::from_millis(3200),
+            kind,
         });
     }
 
     /// Git 等错误反馈：弹浮动错误提示并写入通知历史，避免在侧栏下方常驻报错文本。
     pub(super) fn show_error_notification(&mut self, message: impl Into<String>) {
         let message = message.into();
-        self.push_notification(&message, true);
+        self.show_toast(message.clone());
+        self.push_notification(&message, false);
+        if let Some(toast) = self.toast.as_mut() {
+            toast.kind = ToastKind::Danger;
+        }
     }
 
     /// 后台事件通知：写入通知历史（如远端连接、后台检查结果）。
@@ -27,11 +33,13 @@ impl AppShell {
     pub(super) fn push_notification(&mut self, message: &str, toast: bool) {
         let (title, body) = split_notification(message);
         if toast {
+            let kind = toast_kind_for(&title, &body);
             self.toast = Some(ToastState {
                 title: title.clone(),
                 message: body.clone(),
                 expanded: false,
                 expires_at: std::time::Instant::now() + Duration::from_millis(3200),
+                kind,
             });
         }
         self.notification_seq += 1;
@@ -58,6 +66,22 @@ impl AppShell {
             return true;
         }
         false
+    }
+}
+
+/// 按提示文案推断类型：失败 / 错误 / 无法 / 未检测 等归为错误，警告归为警告，其余为普通提示。
+pub(super) fn toast_kind_for(title: &str, message: &str) -> ToastKind {
+    let text = format!("{title} {message}");
+    if text.contains("失败")
+        || text.contains("错误")
+        || text.contains("无法")
+        || text.contains("未检测")
+    {
+        ToastKind::Danger
+    } else if text.contains("警告") || text.contains("未保存") || text.contains("不支持") {
+        ToastKind::Warn
+    } else {
+        ToastKind::Info
     }
 }
 
@@ -192,8 +216,8 @@ impl AppShell {
                     .gap(px(6.))
                     .px(px(8.))
                     .py(px(6.))
-                    .rounded(px(8.))
-                    .hover(move |style| style.bg(p.surface3))
+                    .rounded(px(3.))
+                    .hover(move |style| style.bg(p.hover))
                     .child(body)
                     .child(
                         div()
@@ -205,7 +229,7 @@ impl AppShell {
                             .rounded_full()
                             .cursor_pointer()
                             .text_color(p.fg_muted)
-                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .hover(move |style| style.bg(p.hover).text_color(p.fg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.notifications.retain(|entry| entry.id != id);
                                 cx.notify();
@@ -230,7 +254,7 @@ impl AppShell {
                     .rounded(px(16.))
                     .bg(p.surface)
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(p.border_strong)
                     .shadow_lg()
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -249,11 +273,11 @@ impl AppShell {
                                     .id("notifications-clear")
                                     .px(px(6.))
                                     .py(px(2.))
-                                    .rounded(px(6.))
+                                    .rounded(px(5.))
                                     .text_size(ui_px(12.))
                                     .text_color(p.accent_text)
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(p.surface3))
+                                    .hover(move |style| style.bg(p.hover))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.notifications.clear();
                                         cx.notify();
@@ -343,7 +367,18 @@ impl AppShell {
     }
 }
 
-/// 右上角浮动通知状态。
+/// 浮动通知类型（原型 v2 `toast[data-kind]`）：决定左侧图标颜色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToastKind {
+    /// 普通提示。
+    Info,
+    /// 警告。
+    Warn,
+    /// 错误。
+    Danger,
+}
+
+/// 右下角浮动通知状态。
 pub(super) struct ToastState {
     /// 通知标题。
     pub(super) title: String,
@@ -353,6 +388,8 @@ pub(super) struct ToastState {
     pub(super) expanded: bool,
     /// 自动关闭时间点。
     pub(super) expires_at: std::time::Instant,
+    /// 通知类型。
+    pub(super) kind: ToastKind,
 }
 
 /// 通知历史条目。
@@ -379,5 +416,154 @@ pub(super) struct NotifResizePreview;
 impl Render for NotifResizePreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+    }
+}
+
+impl AppShell {
+    /// 通知弹层拖动改尺寸：按拖动轴（宽 / 高 / 宽高）更新尺寸。
+    pub(super) fn drag_notif_resize(
+        &mut self,
+        event: &gpui::DragMoveEvent<NotifResize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((origin_x, origin_y, origin_w, origin_h, axis)) = self.notif_resize_origin {
+            let dx = f32::from(event.event.position.x) - origin_x;
+            let dy = f32::from(event.event.position.y) - origin_y;
+            let mut next_w = origin_w;
+            let mut next_h = origin_h;
+            if axis == 0 || axis == 2 {
+                next_w = (origin_w + dx).clamp(240., 760.);
+            }
+            if axis == 1 || axis == 2 {
+                next_h = (origin_h - dy).clamp(200., 640.);
+            }
+            if (next_w - self.notif_size.0).abs() > 0.5 || (next_h - self.notif_size.1).abs() > 0.5
+            {
+                self.notif_size = (next_w, next_h);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl AppShell {
+    /// 右下角浮动通知（类型图标 + 标题 + 两行截断正文 + 展开/收起）。
+    pub(super) fn render_toast(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let toast = self.toast.as_ref()?;
+        let title = toast.title.clone();
+        let message = toast.message.clone();
+        let expanded = toast.expanded;
+        let long = notification_is_long(&message);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(ui_px(12.5))
+                    .text_color(p.fg)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(ui_px(12.))
+                    .line_height(relative(1.55))
+                    .text_color(p.fg2)
+                    .child(if expanded {
+                        message.clone()
+                    } else {
+                        notification_preview(&message)
+                    }),
+            );
+        if long {
+            body = body.child(
+                div()
+                    .id("toast-toggle")
+                    .self_start()
+                    .text_size(ui_px(11.))
+                    .text_color(p.accent_text)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(p.accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(toast) = this.toast.as_mut() {
+                            toast.expanded = !toast.expanded;
+                            if !toast.expanded {
+                                toast.expires_at =
+                                    std::time::Instant::now() + Duration::from_millis(3200);
+                            }
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .child(if expanded { "收起" } else { "展开" }),
+            );
+        }
+        let kind = toast.kind;
+        let (icon, icon_color) = match kind {
+            ToastKind::Danger => (IconName::CircleAlert, p.danger),
+            ToastKind::Warn => (IconName::TriangleAlert, p.warn),
+            ToastKind::Info => (IconName::Info, p.accent_text),
+        };
+        let toast_el = div()
+            .id("toast")
+            .absolute()
+            .bottom(px(STATUS_HEIGHT + 40.))
+            .right(px(16.))
+            .flex()
+            .items_start()
+            .gap(px(9.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .py(px(11.))
+            .w(px(360.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .text_color(p.fg)
+            .text_size(ui_px(12.5))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(16.))
+                    .h(px(20.))
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).with_size(px(14.)).text_color(icon_color)),
+            )
+            .child(body)
+            .child(
+                div()
+                    .id("toast-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_color(p.fg_muted)
+                    .hover(move |style| style.bg(p.hover).text_color(p.fg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toast = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(Icon::new(IconName::X).with_size(px(11.))),
+            );
+        Some(toast_el.into_any_element())
     }
 }

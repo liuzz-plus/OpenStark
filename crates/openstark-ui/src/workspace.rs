@@ -235,17 +235,33 @@ impl Workspace {
                 .unwrap_or_default();
             // 空目录链：先算出整条链的最深目录，收起与展开以最深路径为键。
             let mut merged_path = path.clone();
-            let mut merged_name = base_name.clone();
+            let mut chain: Vec<String> = vec![base_name.clone()];
             if is_dir {
                 while let Some(child) = single_child_dir(&merged_path) {
                     let child_name = child
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    merged_name = format!("{merged_name}/{child_name}");
+                    chain.push(child_name);
                     merged_path = child;
                 }
             }
+            // 原型 v2：合并链位于 Java 包路径（src/main/java、src/test/java 及其下）时用点号连接，
+            // 其余目录用斜杠连接（如 src/main/java 合并链仍显示 java.com.acme.order，src 链显示 src/main）。
+            let top_rel = relative_path(root, &path);
+            let deep_rel = relative_path(root, &merged_path);
+            let is_pkg = |rel: &str| {
+                rel == "src/main/java"
+                    || rel == "src/test/java"
+                    || rel.starts_with("src/main/java/")
+                    || rel.starts_with("src/test/java/")
+            };
+            let join = if is_pkg(&top_rel) || is_pkg(&deep_rel) {
+                "."
+            } else {
+                "/"
+            };
+            let merged_name = chain.join(join);
             let expanded = is_dir && self.expanded.contains(&merged_path);
             rows.push(TreeRow {
                 relative: relative_path(root, &merged_path),
@@ -573,10 +589,12 @@ mod tests {
         assert_eq!(src.depth, 0);
         workspace.toggle_dir(&src.path);
         let rows = workspace.tree_rows();
+        // 原型 v2：合并链的链首或链尾位于 Java 包路径（src/main/java、src/test/java 及其下）时
+        // 用点号连接，其余目录用斜杠连接；src→main→java 合并后显示 src.main.java。
         let merged = rows
             .iter()
-            .find(|row| row.name == "src/main/java")
-            .expect("merged src/main/java")
+            .find(|row| row.name == "src.main.java")
+            .expect("merged src.main.java")
             .clone();
         assert_eq!(merged.depth, 0);
         assert!(merged.expanded);

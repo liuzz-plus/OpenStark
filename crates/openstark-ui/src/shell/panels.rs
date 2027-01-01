@@ -47,7 +47,7 @@ impl AppShell {
                     .gap(px(8.))
                     .px(px(8.))
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .child(
                         div()
                             .flex_1()
@@ -73,7 +73,7 @@ impl AppShell {
             .right(px(12.))
             .w(px(320.))
             .p(px(6.))
-            .rounded(px(12.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
@@ -110,7 +110,7 @@ impl AppShell {
                             .items_center()
                             .justify_center()
                             .text_color(p.fg_muted)
-                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .hover(move |style| style.bg(p.hover).text_color(p.fg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.memory_panel_open = false;
                                 cx.notify();
@@ -286,7 +286,9 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(8.))
             .gap(px(4.))
             .text_size(ui_px(12.));
         let symbols = self.outline_symbols.clone();
@@ -323,12 +325,12 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .pl(px(6. + symbol.depth as f32 * 12.))
-                    .pr(px(6.))
-                    .py(px(3.))
-                    .rounded(px(6.))
+                    .pl(px(2. + symbol.depth as f32 * 12.))
+                    .pr(px(4.))
+                    .h(px(26.))
+                    .rounded(px(3.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.goto_outline_line(line, window, cx);
                     }))
@@ -454,39 +456,73 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let problems = self.collect_problems(cx);
+        let errors = problems.iter().filter(|p| p.severity == 1).count();
+        let warnings = problems.iter().filter(|p| p.severity == 2).count();
         let mut body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(4.))
+            .px(px(4.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .gap(px(2.))
             .text_size(ui_px(12.));
-        let errors = problems
-            .iter()
-            .filter(|problem| problem.severity == 1)
-            .count();
-        let warnings = problems
-            .iter()
-            .filter(|problem| problem.severity == 2)
-            .count();
         body = body.child(
-            div()
+            h_flex()
+                .items_center()
+                .gap(px(6.))
                 .px(px(6.))
+                .py(px(2.))
                 .text_size(ui_px(11.))
                 .text_color(p.fg_muted)
+                .child(Icon::new(IconName::CircleAlert).with_size(px(12.)))
                 .child(format!("错误 {errors} · 警告 {warnings}")),
         );
         if problems.is_empty() {
             return body.child(
                 div()
-                    .px(px(6.))
-                    .py(px(4.))
-                    .text_size(ui_px(11.))
-                    .text_color(p.fg_muted)
-                    .child("当前没有诊断问题"),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(16.))
+                    .py(px(28.))
+                    .text_center()
+                    .child(
+                        Icon::new(IconName::CircleCheck)
+                            .with_size(px(28.))
+                            .text_color(p.success),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg2)
+                            .child("没有问题"),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_px(12.))
+                            .text_color(p.fg_muted)
+                            .child("工作区未发现诊断问题"),
+                    ),
             );
         }
+        // 按文件分组（保持 path 字典序稳定）
+        let mut groups: Vec<(PathBuf, String, Vec<ProblemItem>)> = Vec::new();
+        for problem in problems {
+            if let Some(group) = groups.iter_mut().find(|(path, _, _)| *path == problem.path) {
+                group.2.push(problem);
+            } else {
+                groups.push((
+                    problem.path.clone(),
+                    problem.relative.clone(),
+                    vec![problem],
+                ));
+            }
+        }
+        groups.sort_by(|a, b| a.1.cmp(&b.1));
         let mut list = div()
             .id("problems-list")
             .flex()
@@ -495,56 +531,147 @@ impl AppShell {
             .min_h(px(0.))
             .overflow_y_scroll()
             .gap(px(2.));
-        for (index, problem) in problems.into_iter().enumerate() {
-            let (color, icon) = match problem.severity {
-                1 => (p.danger, IconName::CircleAlert),
-                2 => (p.warn, IconName::TriangleAlert),
-                _ => (p.fg_muted, IconName::TriangleAlert),
-            };
-            let path = problem.path.clone();
-            let relative = problem.relative.clone();
-            let line = problem.line;
-            let remote = problem.remote;
-            list = list.child(
-                div()
-                    .id(("problem-item", index))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface3))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if remote {
-                            this.open_remote_file_at(relative.clone(), line, cx);
-                        } else {
-                            this.jump_to_location(path.clone(), line, window, cx);
-                        }
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(Icon::new(icon).with_size(px(12.)).text_color(color))
-                            .child(div().text_size(ui_px(11.)).text_color(p.fg_muted).child(
-                                format!(
-                                    "{}:{}:{}",
-                                    problem.relative,
-                                    problem.line + 1,
-                                    problem.column + 1
-                                ),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .pl(px(18.))
-                            .text_size(ui_px(12.))
-                            .text_color(p.fg2)
-                            .child(problem.message),
-                    ),
-            );
+        for (group_index, (_, relative, items)) in groups.into_iter().enumerate() {
+            let collapsed = self.problems_collapsed.contains(&relative);
+            let relative_click = relative.clone();
+            let file_name = relative.rsplit('/').next().unwrap_or(&relative).to_owned();
+            let dir = relative
+                .rsplit_once('/')
+                .map(|(dir, _)| format!("{dir}/"))
+                .unwrap_or_default();
+            let header = h_flex()
+                .id(("problem-group", group_index))
+                .items_center()
+                .gap(px(3.))
+                .w_full()
+                .min_h(px(26.))
+                .pl(px(2.))
+                .pr(px(6.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_size(ui_px(12.))
+                .text_color(p.fg2)
+                .hover(move |style| style.bg(p.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.problems_collapsed.remove(&relative_click) {
+                        this.problems_collapsed.insert(relative_click.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .with_size(px(11.))
+                            .text_color(p.fg_muted),
+                        ),
+                )
+                .child(file_type_icon(&file_name))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg)
+                        .whitespace_nowrap()
+                        .child(file_name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_px(10.5))
+                        .text_color(p.fg_muted)
+                        .child(dir),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(18.))
+                        .min_w(px(18.))
+                        .px(px(4.))
+                        .rounded(px(9.))
+                        .bg(p.surface2)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(ui_px(10.))
+                        .text_color(p.fg_muted)
+                        .child(items.len().to_string()),
+                );
+            list = list.child(header);
+            if collapsed {
+                continue;
+            }
+            for (index, problem) in items.into_iter().enumerate() {
+                let (color, icon) = match problem.severity {
+                    1 => (p.danger, IconName::CircleAlert),
+                    2 => (p.warn, IconName::TriangleAlert),
+                    _ => (p.fg_muted, IconName::Info),
+                };
+                let path = problem.path.clone();
+                let relative = problem.relative.clone();
+                let line = problem.line;
+                let remote = problem.remote;
+                list = list.child(
+                    div()
+                        .id(("problem-item", group_index * 100 + index))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .w_full()
+                        .min_h(px(26.))
+                        .pl(px(14.))
+                        .pr(px(6.))
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .text_size(ui_px(12.))
+                        .text_color(p.fg2)
+                        .hover(move |style| style.bg(p.hover).text_color(p.fg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if remote {
+                                this.open_remote_file_at(relative.clone(), line, cx);
+                            } else {
+                                this.jump_to_location(path.clone(), line, window, cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_none()
+                                .child(Icon::new(icon).with_size(px(13.)).text_color(color)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(problem.message),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family("JetBrains Mono")
+                                .text_size(ui_px(11.))
+                                .text_color(p.fg_muted)
+                                .child(format!("{}:{}", problem.line + 1, problem.column + 1)),
+                        ),
+                );
+            }
         }
         body.child(list)
     }
@@ -562,8 +689,10 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(6.))
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(8.))
+            .gap(px(4.))
             .text_size(ui_px(12.));
         if self.workspace.root().is_none() {
             return body.child(
@@ -603,11 +732,10 @@ impl AppShell {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(8.))
+                    .h(px(30.))
+                    .rounded(px(3.))
                     .cursor_pointer()
-                    .bg(p.surface)
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_task(task_bg.clone(), cx);
                     }))
@@ -697,8 +825,9 @@ impl AppShell {
                             hard_tabs: false,
                         })
                         .soft_wrap(editor_settings.word_wrap)
-                        .folding(true)
-                        .line_number(true)
+                        .folding(false)
+                        .indent_guides(false)
+                        .line_number(false)
                         .searchable(false)
                         .auto_close(editor_settings.auto_close_brackets)
                         .smart_indent(editor_settings.smart_indent)
@@ -765,8 +894,9 @@ impl AppShell {
                     hard_tabs: false,
                 })
                 .soft_wrap(editor_settings.word_wrap)
-                .folding(true)
-                .line_number(true)
+                .folding(false)
+                .indent_guides(false)
+                .line_number(false)
                 .searchable(false)
                 .auto_close(editor_settings.auto_close_brackets)
                 .smart_indent(editor_settings.smart_indent)
@@ -938,5 +1068,49 @@ impl AppShell {
             };
             view.update(cx, |view, _| view.scroll_to(target as f32));
         }
+    }
+}
+
+impl AppShell {
+    /// 预览页滚动 → 反向同步对应的源编辑器（按滚动比例映射到编辑器内容高度）。
+    pub(super) fn sync_preview_scroll_to_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return false;
+        };
+        let (view, preview_path, locked) = match &tab.content {
+            TabContent::Preview { view, locked, .. } => (view.clone(), tab.path.clone(), *locked),
+            _ => return false,
+        };
+        let Some((scroll_top, scroll_height, client_height)) = view.read(cx).take_scroll_report()
+        else {
+            return false;
+        };
+        if locked {
+            return false;
+        }
+        let max_scroll = (scroll_height - client_height).max(1.0);
+        let ratio = (scroll_top / max_scroll).clamp(0.0, 1.0) as f64;
+        let Some(preview_path) = preview_path else {
+            return false;
+        };
+        let Some(state) = self.tabs.iter().find_map(|tab| {
+            if tab.path.as_deref() != Some(preview_path.as_path()) {
+                return None;
+            }
+            match &tab.content {
+                TabContent::Editor { state, .. } => Some(state.clone()),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let content_height = state.read(cx).content_height_f64();
+        if content_height <= 0.0 {
+            return false;
+        }
+        state.update(cx, |state, cx| {
+            state.set_scroll_y_f64(-(content_height * ratio), cx);
+        });
+        true
     }
 }

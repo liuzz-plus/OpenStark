@@ -401,19 +401,24 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(8.))
+            .gap(px(4.))
             .text_size(ui_px(12.));
 
         body = body.child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .h(px(30.))
-                .rounded(px(8.))
-                .bg(p.surface2)
+                .gap(px(4.))
+                .mx(px(4.))
+                .mt(px(4.))
+                .mb(px(2.))
+                .px(px(6.))
+                .h(px(26.))
+                .rounded(px(5.))
+                .bg(p.surface)
                 .border_1()
                 .border_color(p.border)
                 .child(
@@ -513,16 +518,14 @@ impl AppShell {
                 .id(SharedString::from(format!("db-group-{}", group.id)))
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(3.))
                 .pl(px(2. + depth as f32 * 12.))
-                .pr(px(6.))
-                .h(px(26.))
-                .rounded(px(6.))
+                .pr(px(4.))
+                .h(px(22.))
+                .rounded(px(3.))
                 .cursor_pointer()
-                .text_size(ui_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.fg2)
-                .hover(move |style| style.bg(p.surface3))
+                .text_size(ui_px(12.))
+                .hover(move |style| style.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.db.toggle_group(&group_id);
                     cx.notify();
@@ -550,11 +553,7 @@ impl AppShell {
                     .with_size(px(11.))
                     .text_color(p.fg_muted),
                 )
-                .child(
-                    Icon::new(IconName::Folder)
-                        .with_size(px(14.))
-                        .text_color(p.fg_muted),
-                )
+                .child(folder_icon(FolderKind::Normal, p))
                 .child(div().flex_1().child(group.name.clone()))
                 .child(
                     div()
@@ -627,14 +626,14 @@ impl AppShell {
             .id(SharedString::from(format!("db-conn-{}", conn.id)))
             .flex()
             .items_center()
-            .gap(px(5.))
-            .pl(px(14. + depth as f32 * 12.))
+            .gap(px(6.))
+            .pl(px(2. + depth as f32 * 12.))
             .pr(px(6.))
             .h(px(36.))
-            .rounded(px(7.))
+            .rounded(px(5.))
             .cursor_pointer()
-            .bg(if selected { p.surface3 } else { p.surface })
-            .hover(move |style| style.bg(p.surface3))
+            .when(selected, |this| this.bg(p.row_selected))
+            .hover(move |style| style.bg(p.hover))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 this.db.selected = Some(id_click.clone());
                 if event.click_count() >= 2 {
@@ -741,7 +740,7 @@ impl AppShell {
                 .items_center()
                 .justify_center()
                 .h(px(26.))
-                .rounded(px(6.))
+                .rounded(px(5.))
                 .text_size(ui_px(11.))
                 .cursor_pointer()
                 .bg(if active { p.accent } else { p.surface2 })
@@ -761,11 +760,12 @@ impl AppShell {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .p(px(18.))
-            .rounded(px(16.))
+            .p(px(16.))
+            .rounded(px(7.))
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            .shadow_lg()
             .overflow_hidden()
             .child(
                 div()
@@ -828,11 +828,12 @@ impl AppShell {
                     )))
                     .px(px(8.))
                     .py(px(3.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .text_size(ui_px(11.))
                     .cursor_pointer()
-                    .bg(if active { p.surface3 } else { p.surface2 })
-                    .text_color(if active { p.fg } else { p.fg2 })
+                    .bg(if active { p.surface } else { p.surface2 })
+                    .text_color(if active { p.fg } else { p.fg_muted })
+                    .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = this.db.form.as_mut() {
                             form.group_id = chosen.clone();
@@ -977,7 +978,7 @@ impl AppShell {
                                 .h(px(26.))
                                 .flex()
                                 .items_center()
-                                .rounded(px(6.))
+                                .rounded(px(5.))
                                 .bg(p.surface2)
                                 .text_size(ui_px(11.))
                                 .cursor_pointer()
@@ -1114,7 +1115,7 @@ impl AppShell {
                         .id("db-dialog-cancel")
                         .px(px(12.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .text_size(ui_px(12.))
                         .cursor_pointer()
@@ -1126,8 +1127,9 @@ impl AppShell {
                         .id("db-dialog-save")
                         .px(px(14.))
                         .py(px(5.))
-                        .rounded(px(8.))
-                        .bg(p.surface3)
+                        .rounded(px(5.))
+                        .bg(p.accent)
+                        .text_color(gpui::white())
                         .text_size(ui_px(12.))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.save_db_conn_form(false, cx)))
@@ -1138,7 +1140,7 @@ impl AppShell {
                         .id("db-dialog-save-open")
                         .px(px(14.))
                         .py(px(5.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.accent)
                         .text_color(gpui::white())
                         .text_size(ui_px(12.))
@@ -1156,7 +1158,7 @@ impl AppShell {
             .items_start()
             .justify_center()
             .pt(px(60.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(p.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1239,7 +1241,7 @@ impl AppShell {
                     div()
                         .px(px(8.))
                         .py(px(2.))
-                        .rounded(px(8.))
+                        .rounded(px(5.))
                         .bg(p.surface2)
                         .text_size(ui_px(10.))
                         .text_color(p.fg_muted)
@@ -1261,5 +1263,25 @@ impl AppShell {
                 )),
         );
         page
+    }
+}
+
+impl AppShell {
+    /// 数据库侧栏搜索框的输入订阅：同步搜索词到面板状态。
+    pub(super) fn subscribe_db_inputs(&mut self, cx: &mut Context<Self>) {
+        let db_search_sub = cx.subscribe(
+            &self.db_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.db.search = this.db_search_input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(db_search_sub);
     }
 }

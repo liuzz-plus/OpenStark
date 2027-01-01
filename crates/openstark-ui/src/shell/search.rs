@@ -455,8 +455,8 @@ impl AppShell {
             .rounded(px(5.))
             .cursor_pointer()
             .text_color(if case { p.accent_text } else { p.fg_muted })
-            .when(case, |el| el.bg(p.tint))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .when(case, |el| el.bg(p.accent_soft))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("区分大小写").build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.find.case_sensitive = !this.find.case_sensitive;
@@ -472,8 +472,8 @@ impl AppShell {
             .rounded(px(5.))
             .cursor_pointer()
             .text_color(if word { p.accent_text } else { p.fg_muted })
-            .when(word, |el| el.bg(p.tint))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .when(word, |el| el.bg(p.accent_soft))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("全词匹配").build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.find.whole_word = !this.find.whole_word;
@@ -486,15 +486,15 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .cursor_pointer()
             .text_color(if replace_open {
                 p.accent_text
             } else {
                 p.fg_muted
             })
-            .when(replace_open, |el| el.bg(p.tint))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .when(replace_open, |el| el.bg(p.accent_soft))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("切换替换").build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.find.replace_open = !this.find.replace_open;
@@ -519,11 +519,11 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .when(has_match, |el| el.cursor_pointer())
             .when(!has_match, |el| el.opacity(0.45))
             .text_color(p.fg_muted)
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("上一个匹配项 (Shift+Enter)").build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if has_match {
@@ -537,11 +537,11 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .when(has_match, |el| el.cursor_pointer())
             .when(!has_match, |el| el.opacity(0.45))
             .text_color(p.fg_muted)
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("下一个匹配项 (Enter)").build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if has_match {
@@ -555,10 +555,10 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .cursor_pointer()
             .text_color(p.fg_muted)
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(|window, cx| Tooltip::new("关闭查找 (Esc)").build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.close_find_bar(window, cx)))
             .child(Icon::new(IconName::Close).with_size(px(14.)));
@@ -569,12 +569,12 @@ impl AppShell {
             .min_w(px(0.))
             .items_center()
             .gap(px(2.))
-            .h(px(28.))
-            .pl(px(8.))
+            .h(px(26.))
+            .pl(px(10.))
             .pr(px(4.))
-            .rounded(px(7.))
+            .rounded(px(5.))
             .border_1()
-            .border_color(p.fg_muted.opacity(0.55))
+            .border_color(p.border)
             .bg(p.surface)
             .child(
                 Input::new(&self.find_query)
@@ -591,9 +591,9 @@ impl AppShell {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(8.))
+            .gap(px(4.))
+            .px(px(10.))
+            .py(px(6.))
             .bg(p.surface)
             .border_b_1()
             .border_color(p.border)
@@ -630,11 +630,11 @@ impl AppShell {
                             .flex_1()
                             .min_w(px(0.))
                             .items_center()
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(px(7.))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded(px(5.))
                             .border_1()
-                            .border_color(p.fg_muted.opacity(0.55))
+                            .border_color(p.border)
                             .bg(p.surface)
                             .child(
                                 Input::new(&self.find_replace)
@@ -652,7 +652,7 @@ impl AppShell {
                             .justify_center()
                             .h(px(24.))
                             .px(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface2)
@@ -660,7 +660,7 @@ impl AppShell {
                             .text_color(p.fg2)
                             .when(has_match, |el| el.cursor_pointer())
                             .when(!has_match, |el| el.opacity(0.45))
-                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .hover(move |style| style.bg(p.hover).text_color(p.fg))
                             .tooltip(|window, cx| Tooltip::new("替换当前匹配项").build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if has_match {
@@ -677,7 +677,7 @@ impl AppShell {
                             .justify_center()
                             .h(px(24.))
                             .px(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.surface2)
@@ -685,7 +685,7 @@ impl AppShell {
                             .text_color(p.fg2)
                             .when(has_match, |el| el.cursor_pointer())
                             .when(!has_match, |el| el.opacity(0.45))
-                            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+                            .hover(move |style| style.bg(p.hover).text_color(p.fg))
                             .tooltip(|window, cx| Tooltip::new("全部替换").build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if has_match {
@@ -706,14 +706,14 @@ impl AppShell {
             .flex()
             .items_center()
             .w_full()
-            .h(px(32.))
+            .h(px(30.))
             .px(px(2.))
-            .rounded(px(8.))
+            .rounded(px(5.))
             .bg(p.surface)
             .border_1()
-            .border_color(p.fg_muted.opacity(0.55))
+            .border_color(p.border)
             // 左右内边距由内部输入框控制，外层容器不再额外留白
-            .child(Input::new(input).appearance(false).w_full().px(px(5.)))
+            .child(Input::new(input).appearance(false).w_full().px(px(6.)))
     }
 
     /// 搜索选项开关（Aa 区分大小写 / ab 全词匹配 / .* 正则），带悬停气泡。
@@ -729,17 +729,23 @@ impl AppShell {
         let p = self.palette();
         div()
             .id(id)
-            .w(px(28.))
-            .h(px(24.))
+            .min_w(px(20.))
+            .h(px(22.))
+            .px(px(4.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(5.))
+            .rounded(px(3.))
             .cursor_pointer()
             .text_size(ui_px(11.))
-            .bg(if active { p.tint } else { p.surface2 })
-            .text_color(if active { p.accent_text } else { p.fg2 })
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .bg(if active {
+                p.tint
+            } else {
+                gpui::transparent_black()
+            })
+            .text_color(if active { p.accent_text } else { p.fg_muted })
+            .font_weight(FontWeight::BOLD)
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))
             .child(label)
@@ -762,11 +768,11 @@ impl AppShell {
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .cursor_pointer()
             .text_color(if active { p.accent_text } else { p.fg2 })
             .when(active, |this| this.bg(p.tint))
-            .hover(move |style| style.bg(p.surface3).text_color(p.fg))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
             .child(Icon::new(icon).with_size(px(14.)))
@@ -790,12 +796,12 @@ impl AppShell {
             .justify_center()
             .gap(px(6.))
             .px(px(10.))
-            .rounded(px(6.))
+            .rounded(px(5.))
             .cursor_pointer()
             .text_size(ui_px(12.))
             .bg(if primary { p.accent } else { p.surface2 })
             .text_color(if primary { gpui::white() } else { p.fg })
-            .hover(move |style| style.bg(if primary { p.accent } else { p.surface3 }))
+            .hover(move |style| style.bg(if primary { p.accent } else { p.hover }))
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
             .child(label)
     }
@@ -807,12 +813,12 @@ impl AppShell {
             .flex()
             .items_center()
             .justify_center()
-            .min_w(px(18.))
+            .min_w(px(16.))
             .h(px(16.))
             .px(px(5.))
             .rounded(px(8.))
             .bg(p.surface2)
-            .text_size(ui_px(11.))
+            .text_size(ui_px(10.))
             .text_color(p.fg_muted)
             .child(count.to_string())
     }
@@ -866,14 +872,11 @@ impl AppShell {
             .flex()
             .items_center()
             .gap(px(6.))
-            .pl(px(8. + indent))
-            .pr(px(8.))
-            .py(px(2.))
-            // 树形下作为文件分组的子项：左侧竖线表示层级
-            .when(indent > 0., |el| el.border_l_1().border_color(p.border))
-            .rounded(px(6.))
+            .pl(px(14. + indent))
+            .pr(px(3.))
+            .py(px(3.))
             .cursor_pointer()
-            .hover(move |style| style.bg(p.surface3))
+            .hover(move |style| style.bg(p.hover).text_color(p.fg))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.search_hit_open(path.clone(), line as usize - 1, window, cx);
@@ -883,7 +886,7 @@ impl AppShell {
                     .flex_1()
                     .min_w(px(0.))
                     .font_family(mono)
-                    .text_size(ui_px(12.))
+                    .text_size(ui_px(11.))
                     .text_color(p.fg2)
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -914,8 +917,10 @@ impl AppShell {
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .p(px(12.))
-            .gap(px(8.));
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(6.))
+            .gap(px(4.));
 
         // 查找 / 替换输入框：常规高度并带边框
         panel = panel.child(self.search_field(&self.search_query, p));
@@ -980,7 +985,7 @@ impl AppShell {
                 .items_center()
                 .justify_center()
                 .px(px(12.))
-                .rounded(px(6.))
+                .rounded(px(5.))
                 .text_size(ui_px(12.))
                 .bg(p.accent)
                 .text_color(gpui::white())
@@ -1077,7 +1082,9 @@ impl AppShell {
             h_flex()
                 .items_center()
                 .gap(px(4.))
-                .text_size(ui_px(12.))
+                .min_h(px(22.))
+                .pl(px(4.))
+                .text_size(ui_px(11.))
                 .text_color(p.fg_muted)
                 .child(
                     div()
@@ -1167,11 +1174,11 @@ impl AppShell {
                     .pr(px(6.))
                     .py(px(3.))
                     .min_h(px(24.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .text_size(ui_px(12.))
                     .text_color(p.fg)
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.search.names_collapsed = !this.search.names_collapsed;
                         cx.notify();
@@ -1215,14 +1222,14 @@ impl AppShell {
                             .min_h(px(22.))
                             .cursor_pointer()
                             .text_size(ui_px(12.))
-                            .hover(move |style| style.bg(p.surface3))
+                            .hover(move |style| style.bg(p.hover))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(name_tip.clone()).build(window, cx)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.search_hit_open(open_path.clone(), 0, window, cx);
                             }))
-                            .child(file_type_icon(open_file.as_ref(), p))
+                            .child(file_type_icon(open_file.as_ref()))
                             .child(
                                 div()
                                     .flex_none()
@@ -1292,11 +1299,11 @@ impl AppShell {
                     .pr(px(6.))
                     .py(px(3.))
                     .min_h(px(24.))
-                    .rounded(px(6.))
+                    .rounded(px(5.))
                     .cursor_pointer()
                     .text_size(ui_px(12.))
                     .text_color(p.fg)
-                    .hover(move |style| style.bg(p.surface3))
+                    .hover(move |style| style.bg(p.hover))
                     .tooltip(move |window, cx| Tooltip::new(file_tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.search.collapsed.remove(&toggle_file) {
@@ -1313,7 +1320,7 @@ impl AppShell {
                         .with_size(px(12.))
                         .text_color(p.fg_muted),
                     )
-                    .child(file_type_icon(fname.as_ref(), p))
+                    .child(file_type_icon(fname.as_ref()))
                     .child(
                         div()
                             .flex_none()
@@ -1395,5 +1402,32 @@ impl AppShell {
                             }),
                     ),
             )
+    }
+}
+
+impl AppShell {
+    /// 编辑器内查找条输入框订阅：实时匹配、回车切换/替换。
+    pub(super) fn subscribe_search_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find_sub = cx.subscribe(
+            &self.find_query,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => this.apply_find(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { -1 } else { 1 }, cx);
+                }
+                _ => {}
+            },
+        );
+        self.subscriptions.push(find_sub);
+        let find_replace_sub = cx.subscribe_in(
+            &self.find_replace,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.find_replace_one(window, cx);
+                }
+            },
+        );
+        self.subscriptions.push(find_replace_sub);
     }
 }
