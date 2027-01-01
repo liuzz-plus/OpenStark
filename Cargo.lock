@@ -4656,7 +4656,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openstark-agent"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4671,7 +4671,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-app"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -4687,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-db"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "keyring",
@@ -4700,14 +4700,14 @@ dependencies = [
 
 [[package]]
 name = "openstark-editor-core"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "ropey 1.6.1",
 ]
 
 [[package]]
 name = "openstark-git"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "git2",
  "thiserror 2.0.21",
@@ -4715,7 +4715,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-lsp"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-preview"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4738,7 +4738,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-remote"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4752,7 +4752,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-search"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-terminal"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4773,7 +4773,7 @@ dependencies = [
 
 [[package]]
 name = "openstark-ui"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "anyhow",
  "async-channel",
